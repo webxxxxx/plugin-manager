@@ -609,6 +609,37 @@ function run() {
       assert.ok(edgeHtml.includes(">" + option + "<"), "edge on option " + option);
     }
   }
+
+  // ---- 表达式参考 / 提示 / 插入算子 --------------------------------------
+  {
+    const ops = context.FlowV4Schema.EXPRESSIONS;
+    assert.ok(ops.length >= 15, "expression reference is complete");
+    for (const op of ["$from", "$exists", "$len", "$if", "$default", "$eq", "$and", "$add"]) {
+      assert.ok(
+        ops.some((item) => item.op === op),
+        "expression reference has " + op
+      );
+    }
+    for (const item of ops) {
+      assert.ok(item.op && item.label && item.detail && item.example, "reference row is full");
+    }
+    const state = newState();
+    const node = state.addNode("task");
+    state.selectNode(node.id);
+    state.doc.setNodePath(node.id, ["in", "y"], { $eq: [1, 1] });
+    const html = state.render().inspector;
+    assert.ok(html.includes('data-action="insert-expr"'), "insert-operator select");
+    assert.ok(html.includes("placeholder="), "expression placeholder");
+    const left = state.addNode("value");
+    const right = state.addNode("value");
+    state.beginConnect(left.id, 0, 0);
+    state.connectTo(right.id);
+    state.selectEdge(0);
+    assert.ok(
+      state.render().inspector.includes('data-action="insert-expr"'),
+      "edge when has insert-operator select"
+    );
+  }
 }
 
 run();
@@ -673,7 +704,7 @@ run();
       }
     };
   }
-  const ids = ["fv4Editor", "fv4Head", "fv4Catalog", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Run", "fv4Stop", "fv4Error", "fv4File"];
+  const ids = ["fv4Editor", "fv4Head", "fv4Catalog", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Run", "fv4Stop", "fv4Error", "fv4File", "fv4ExprHelp", "fv4ExprBody", "fv4ExprSuggest"];
   const elements = {};
   ids.forEach(function (id) {
     elements[id] = fakeElement(id);
@@ -733,6 +764,11 @@ run();
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas re-rendered");
   domContext.FlowV4EditorClose();
   assert.equal(elements.fv4Editor.classList.contains("hidden"), true, "close hid the shell");
+  domContext.FlowV4EditorExpressionHelp(true);
+  assert.equal(elements.fv4ExprHelp.hidden, false, "expression help opened");
+  assert.ok(elements.fv4ExprBody.innerHTML.includes("$from"), "reference panel rendered");
+  domContext.FlowV4EditorExpressionHelp(false);
+  assert.equal(elements.fv4ExprHelp.hidden, true, "expression help closed");
 }
 
 console.log("flow-v4-editor: ok");
@@ -793,6 +829,11 @@ if (process.argv.includes("--self-test")) {
     ""
   );
   if (noRegionNext === schemaSource) throw new Error("region-next mutation did not apply");
+  const noFrom = schemaSource.replace(
+    `{ op: '$from', label: '引用字段', detail: '按 JSON Pointer 取一个值', example: '{"$from": "/input/url"}' },`,
+    ""
+  );
+  if (noFrom === schemaSource) throw new Error("expression-ref mutation did not apply");
   const noPointer = source.replace('data-pointer="', 'data-pointer-off="');
   if (noPointer === source) throw new Error("mapping-pointer mutation did not apply");
   const noEdgeDelete = source.replace(
@@ -805,11 +846,13 @@ if (process.argv.includes("--self-test")) {
   const expandedPath = join(dir2, "view-expanded-default.js");
   const noRegionNextPath = join(dir2, "schema-no-region-next.js");
   const noPointerPath = join(dir2, "view-no-pointer.js");
+  const noFromPath = join(dir2, "schema-no-from.js");
   writeFileSync(noToolsPath, noTools);
   writeFileSync(noEdgeDeletePath, noEdgeDelete);
   writeFileSync(expandedPath, expandedDefault);
   writeFileSync(noRegionNextPath, noRegionNext);
   writeFileSync(noPointerPath, noPointer);
+  writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
   const noRestoreRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
@@ -840,6 +883,10 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noPointerPath }),
     encoding: "utf8"
   });
+  const noFromRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_SCHEMA_PATH: noFromPath }),
+    encoding: "utf8"
+  });
   rmSync(dir2, { recursive: true, force: true });
   if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
     throw new Error("self-test: a broken subflow restore still passed");
@@ -867,6 +914,9 @@ if (process.argv.includes("--self-test")) {
   }
   if (noPointerRun.status === 0 || !String(noPointerRun.stderr).includes("pointer chip value")) {
     throw new Error("self-test: missing mapping drag chips still passed");
+  }
+  if (noFromRun.status === 0 || !String(noFromRun.stderr).includes("expression reference has $from")) {
+    throw new Error("self-test: missing expression reference still passed");
   }
   console.log("flow-v4-editor: selftest ok");
 }

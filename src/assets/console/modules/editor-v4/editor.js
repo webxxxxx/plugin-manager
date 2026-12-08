@@ -29,6 +29,133 @@
     render();
   }
 
+  function esc(value) {
+    return String(value === undefined || value === null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /// 「表达式参考」面板：算子、说明、可直接复制的示例。
+  function renderExprHelp() {
+    var body = $('fv4ExprBody');
+    var schema = global.FlowV4Schema;
+    if (!body || !schema || !schema.EXPRESSIONS) return;
+    body.innerHTML =
+      '<table class="fv4-expr-table"><thead><tr><th>算子</th><th>说明</th><th>示例</th></tr></thead><tbody>' +
+      schema.EXPRESSIONS.map(function (item) {
+        return (
+          '<tr><td><code>' +
+          esc(item.op) +
+          '</code><br><small>' +
+          esc(item.label) +
+          '</small></td><td>' +
+          esc(item.detail) +
+          '</td><td><code class="fv4-expr-example" data-expr-example="' +
+          esc(item.example) +
+          '">' +
+          esc(item.example) +
+          '</code></td></tr>'
+        );
+      }).join('') +
+      '</tbody></table>';
+  }
+
+  function expressionHelp(force) {
+    var panel = $('fv4ExprHelp');
+    if (!panel) return;
+    var open = force === undefined ? panel.hidden : !!force;
+    panel.hidden = !open;
+    if (open) renderExprHelp();
+  }
+
+  function exprTemplate(op) {
+    var schema = global.FlowV4Schema;
+    var found = '';
+    ((schema && schema.EXPRESSIONS) || []).some(function (item) {
+      if (item.op === op) {
+        found = item.example;
+        return true;
+      }
+      return false;
+    });
+    return found;
+  }
+
+  function replaceSelection(textarea, text) {
+    if (!textarea) return;
+    var start = textarea.selectionStart === undefined ? textarea.value.length : textarea.selectionStart;
+    var end = textarea.selectionEnd === undefined ? start : textarea.selectionEnd;
+    textarea.value = textarea.value.slice(0, start) + text + textarea.value.slice(end);
+    textarea.selectionStart = textarea.selectionEnd = start + text.length;
+    textarea.focus();
+    if (typeof global.Event === 'function') {
+      textarea.dispatchEvent(new global.Event('change', { bubbles: true }));
+    }
+  }
+
+  /// 输入 `$`/`$e` 时按当前词补全算子名。
+  function suggestExpr(textarea) {
+    var box = $('fv4ExprSuggest');
+    if (!box) return;
+    var start = textarea.selectionStart === undefined ? textarea.value.length : textarea.selectionStart;
+    var match = /\$[a-z_]*$/i.exec(textarea.value.slice(0, start));
+    if (!match) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    var prefix = match[0].toLowerCase();
+    var rows = ((global.FlowV4Schema && global.FlowV4Schema.EXPRESSIONS) || []).filter(function (item) {
+      return item.op.toLowerCase().indexOf(prefix) === 0;
+    });
+    if (!rows.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    EDITOR.exprTarget = textarea;
+    box.innerHTML = rows
+      .map(function (item) {
+        return (
+          '<button type="button" data-expr-op="' +
+          esc(item.op) +
+          '"><code>' +
+          esc(item.op) +
+          '</code><small>' +
+          esc(item.label) +
+          '</small></button>'
+        );
+      })
+      .join('');
+    var rect = textarea.getBoundingClientRect
+      ? textarea.getBoundingClientRect()
+      : { left: 0, bottom: 0 };
+    box.style.left = rect.left + 'px';
+    box.style.top = rect.bottom + 2 + 'px';
+    box.hidden = false;
+  }
+
+  function completeExpr(textarea, op) {
+    if (!textarea) return;
+    var start = textarea.selectionStart === undefined ? textarea.value.length : textarea.selectionStart;
+    var match = /\$[a-z_]*$/i.exec(textarea.value.slice(0, start));
+    if (!match) return;
+    var begin = start - match[0].length;
+    textarea.value = textarea.value.slice(0, begin) + op + textarea.value.slice(start);
+    textarea.selectionStart = textarea.selectionEnd = begin + op.length;
+    textarea.focus();
+    var box = $('fv4ExprSuggest');
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = '';
+    }
+    if (typeof global.Event === 'function') {
+      textarea.dispatchEvent(new global.Event('change', { bubbles: true }));
+    }
+  }
+
   function render() {
     if (!EDITOR) return;
     var view = state().render();
@@ -39,6 +166,7 @@
     $('fv4Inspector').innerHTML = view.inspector;
     $('fv4Issues').innerHTML = view.issues;
     $('fv4Run').innerHTML = view.run;
+    renderExprHelp();
     var shell = $('fv4Editor');
     if (shell) shell.setAttribute('data-mobile-tab', state().mobileTab || 'canvas');
     Array.prototype.forEach.call(
@@ -149,6 +277,22 @@
     bound = true;
     var root = $('fv4Editor');
     root.addEventListener('click', function (event) {
+      var exprOp = event.target.closest('[data-expr-op]');
+      if (exprOp) {
+        completeExpr(EDITOR && EDITOR.exprTarget, exprOp.getAttribute('data-expr-op'));
+        return;
+      }
+      var example = event.target.closest('[data-expr-example]');
+      if (example) {
+        var text = example.getAttribute('data-expr-example') || '';
+        if (global.navigator && global.navigator.clipboard) {
+          global.navigator.clipboard.writeText(text).catch(function () {});
+        }
+        return;
+      }
+      if (!$('fv4ExprSuggest') || $('fv4ExprSuggest').hidden) {
+        // 点空白处收起补全。
+      }
       var mobileButton = event.target.closest('[data-mobile]');
       if (mobileButton) {
         state().setMobileTab(mobileButton.getAttribute('data-mobile'));
@@ -289,6 +433,18 @@
       var target = event.target;
       var action = target.getAttribute('data-action');
       var type = target.getAttribute('data-type');
+      if (action === 'insert-expr') {
+        var template = exprTemplate(target.value);
+        target.value = '';
+        var wrap = target.parentElement;
+        var textarea = wrap
+          ? wrap.querySelector(
+              'textarea[data-action="map-value"], textarea[data-action="edge-when"], textarea[data-action="map-fallback"]'
+            )
+          : null;
+        if (textarea && template) replaceSelection(textarea, template);
+        return;
+      }
       if (action === 'set-wait-kind') {
         state().setNodeValue(
           target.getAttribute('data-node'),
@@ -444,6 +600,14 @@
     }, { passive: false });
 
     root.addEventListener('input', function (event) {
+      var input = event.target;
+      if (input && input.getAttribute) {
+        var inputAction = input.getAttribute('data-action');
+        var inputMode = input.getAttribute('data-mode');
+        if (inputAction === 'edge-when' || (inputAction === 'map-value' && inputMode === 'expression')) {
+          suggestExpr(input);
+        }
+      }
       if (event.target && event.target.id === 'fv4Search') {
         var value = event.target.value;
         state().setQuery(value);
@@ -585,6 +749,16 @@
     document.addEventListener('keydown', function (event) {
       if (!EDITOR || !EDITOR.state || $('fv4Editor').classList.contains('hidden')) return;
       if (event.key === 'Escape') {
+        var suggest = $('fv4ExprSuggest');
+        if (suggest && !suggest.hidden) {
+          suggest.hidden = true;
+          return;
+        }
+        var helpPanel = $('fv4ExprHelp');
+        if (helpPanel && !helpPanel.hidden) {
+          helpPanel.hidden = true;
+          return;
+        }
         var tagName = (event.target.tagName || '').toLowerCase();
         if (tagName === 'input' || tagName === 'textarea' || tagName === 'select') return;
         if (state().connect) {
@@ -868,6 +1042,7 @@
     return open();
   };
   global.FlowV4EditorClose = close;
+  global.FlowV4EditorExpressionHelp = expressionHelp;
   global.FlowV4EditorSave = save;
   global.FlowV4EditorOpenFile = openFile;
   global.FlowV4EditorValidate = validate;

@@ -810,6 +810,21 @@
     return 'constant';
   }
 
+  /// 表达式输入旁的「插入算子」下拉；模板来自 schema.EXPRESSIONS。
+  function expressionInsert() {
+    return (
+      '<select class="fv4-expr-insert" data-action="insert-expr" data-type="string">' +
+      '<option value="">插入算子…</option>' +
+      options(
+        schemaOf().EXPRESSIONS.map(function (item) {
+          return item.op;
+        }),
+        ''
+      ) +
+      '</select>'
+    );
+  }
+
   function mappingRows(state, node, field, section, mapping) {
     if (!isObject(mapping)) {
       return (
@@ -839,7 +854,7 @@
             attr(section) +
             '" data-key="' +
             attr(key) +
-            '" data-type="json" data-mode="default">' +
+            '" data-type="json" data-mode="default" placeholder="主值：JSON 或 {&quot;$from&quot;: &quot;/input/x&quot;}">' +
             esc(jsonText(value.$default && value.$default[0])) +
             '</textarea>' +
             '<textarea class="fv4-json" rows="2" data-action="map-fallback" data-node="' +
@@ -848,7 +863,7 @@
             attr(section) +
             '" data-key="' +
             attr(key) +
-            '" data-type="json" data-mode="constant">' +
+            '" data-type="json" data-mode="constant" placeholder="回退值（常量）">' +
             esc(jsonText(value.$default && value.$default[1])) +
             '</textarea>';
         } else if (mode === 'constant') {
@@ -874,9 +889,10 @@
             attr(key) +
             '" data-type="json" data-mode="' +
             attr(mode) +
-            '">' +
+            '" placeholder=\'{&quot;$from&quot;: &quot;/input/x&quot;} 或 {&quot;$eq&quot;: [1, 1]}\'>' +
             esc(jsonText(value)) +
-            '</textarea>';
+            '</textarea>' +
+            expressionInsert();
         }
         var flagged =
           state.highlightField === section + '/' + key ||
@@ -980,9 +996,11 @@
       '</select>' +
       '<textarea class="fv4-json" rows="3" data-action="edge-when" data-edge="' +
       index +
-      '" data-type="json">' +
+      '" data-type="json" placeholder=\'{&quot;$from&quot;: &quot;/nodes/a/out&quot;} 或 {&quot;$eq&quot;: [...]}\'>' +
       esc(edge.when === undefined ? '' : jsonText(edge.when)) +
-      '</textarea></div>' +
+      '</textarea>' +
+      expressionInsert() +
+      '</div>' +
       '<p class="fv4-note">汇合 join 属于目标节点：' +
       (target
         ? '<button type="button" class="ghost fv4-mini" data-action="node" data-node="' + attr(target.id) + '">选中 ' + esc(target.id) + '</button>'
