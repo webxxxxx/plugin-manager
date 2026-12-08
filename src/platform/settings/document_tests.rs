@@ -153,3 +153,17 @@ fn an_unterminated_block_is_an_error_and_the_file_is_untouched() {
     assert!(error.contains("no \"# END\" line"), "{error}");
     assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
 }
+
+#[test]
+fn the_deployment_profile_parses_and_auto_means_unset() {
+    use crate::platform::profile::DeploymentProfile;
+
+    let settings = parse("profile = edge\n", Path::new("/etc/svcd")).expect("parse");
+    assert_eq!(settings.profile, Some(DeploymentProfile::Edge));
+
+    let settings = parse("profile = auto\n", Path::new("/etc/svcd")).expect("parse");
+    assert_eq!(settings.profile, None);
+
+    let error = parse("profile = gpu\n", Path::new("/etc/svcd")).expect_err("invalid profile");
+    assert!(error.contains("invalid profile"), "{error}");
+}

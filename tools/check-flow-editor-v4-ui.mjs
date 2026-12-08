@@ -19,7 +19,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIR = join(ROOT, "src/assets/console/modules/editor-v4");
 const FILES = {
   util: join(DIR, "util.js"),
-  schema: join(DIR, "schema.js"),
+  schema: process.env.FLOW_V4_SCHEMA_PATH || join(DIR, "schema.js"),
   mapping: join(DIR, "mapping.js"),
   model: join(DIR, "model.js"),
   validate: join(DIR, "validate.js"),
@@ -456,18 +456,29 @@ function run() {
     assert.deepEqual(plain({ x: state.viewport.x, y: state.viewport.y }), { x: 10, y: -5 });
   }
 
-  // ---- 左侧目录：节点类型 + 能力分组 / 搜索 / 点击添加 ---------------------
+  // ---- 左侧目录：节点 / 能力 / MCP 页签，分组默认折叠 ---------------------
   {
     const state = newState();
     let html = state.render();
-    assert.ok(html.catalog.includes("data-kind"), "node kinds in the left list");
-    assert.ok(html.catalog.includes('data-uses="http.get@1"'), "capability uses in the left list");
-    assert.ok(html.catalog.includes("http"), "capability grouped by service");
+    assert.ok(html.catalog.includes('data-kind="node"'), "node chip");
+    assert.ok(html.catalog.includes('data-kind="capability"'), "capability chip");
+    assert.ok(html.catalog.includes('data-kind="mcp"'), "mcp chip");
+    assert.ok(!html.catalog.includes(">全部<"), "all chip removed");
+    assert.ok(html.catalog.includes('aria-expanded="false"'), "groups start collapsed");
+    assert.ok(!html.catalog.includes('data-uses="http.get@1"'), "collapsed group hides rows");
+    state.toggleGroup("能力");
+    assert.ok(state.render().catalog.includes('data-uses="http.get@1"'), "expanded group shows uses");
+    assert.ok(state.render().catalog.includes('data-action="add-row"'), "explicit add button");
+    assert.ok(!state.render().catalog.includes('data-action="add-node"'), "row click no longer adds");
+    state.selectRow("capability", "http.get@1");
+    assert.ok(state.render().catalog.includes("fv4-row-selected"), "row click selects only");
     state.setQuery("zzz");
     assert.ok(!state.render().catalog.includes("http.get@1"), "search hides non-matches");
     state.setQuery("");
     state.setKind("node");
     assert.ok(!state.render().catalog.includes("http.get@1"), "node chip hides capabilities");
+    assert.ok(state.render().catalog.includes('data-kind="value"'), "node chip lists kinds");
+    assert.ok(state.render().catalog.includes('data-row="node"'), "node rows selectable");
     state.setKind("capability");
     assert.ok(!state.render().catalog.includes('data-kind="value"'), "capability chip hides kinds");
     const node = state.addFromRow({ uses: "http.get@1" });
@@ -484,8 +495,11 @@ function run() {
     connect(state, left.id, right.id);
     state.selectNode(right.id);
     let html = state.render();
-    assert.ok(html.inspector.includes("复制节点"), "node toolbar has duplicate");
-    assert.ok(html.inspector.includes("删除节点"), "node toolbar has delete");
+    assert.ok(html.inspector.includes("复制节点"), "node inspector has duplicate");
+    assert.ok(html.inspector.includes("删除节点"), "node inspector has delete");
+    assert.ok(html.canvas.includes("fv4-node-tools"), "node tools on the canvas");
+    assert.ok(html.canvas.includes('data-action="duplicate-node"'), "canvas copy button");
+    assert.ok(html.canvas.includes('data-action="delete-selection"'), "canvas delete button");
     const before = state.nodes().length;
     const copy = state.duplicateSelection();
     assert.ok(copy, "duplicate returns the new node");
@@ -493,14 +507,17 @@ function run() {
     assert.notEqual(copy.id, right.id);
     state.selectEdge(0);
     html = state.render();
-    assert.ok(html.inspector.includes("删除连线"), "edge toolbar has delete");
-    state.removeSelection();
+    assert.ok(html.inspector.includes("删除连线"), "edge inspector has delete");
+    assert.ok(html.canvas.includes("fv4-edge-hit"), "edge has a wide hit area");
+    assert.ok(html.canvas.includes('data-action="delete-edge"'), "edge middle delete button");
+    state.removeEdge(0);
     assert.equal(state.edges().length, 0, "edge deleted");
 
     const subflow = state.addNode("subflow");
     state.doc.setNodeField(subflow.id, "flow", "child");
     state.selectNode(subflow.id);
-    assert.ok(state.render().inspector.includes("展开子流"), "subflow toolbar enters the child");
+    assert.ok(state.render().inspector.includes("展开子流"), "subflow inspector enters the child");
+    assert.ok(state.render().canvas.includes('data-action="enter-subflow"'), "subflow canvas tool");
     const parentId = state.doc.doc.id;
     state.enterSubflowDoc("child", {
       ir: "flow/2.0",
@@ -527,16 +544,134 @@ function run() {
       CATALOG.concat([{ service: "mcp", capability: "call", major: 2, desc: "MCP call" }])
     );
     state.setMcpServers([{ name: "shell" }]);
-    assert.ok(!state.render().catalog.includes("data-action=\"add-mcp\""), "no tools before open");
+    state.setKind("mcp");
+    assert.ok(!state.render().catalog.includes('data-row="mcp"'), "no tools before open");
     state.setMcpTools("shell", [{ name: "run", description: "run a command" }]);
     state.toggleMcpServer("shell");
     const html = state.render().catalog;
-    assert.ok(html.includes('data-action="add-mcp"'), "mcp tool row");
+    assert.ok(html.includes('data-row="mcp"'), "mcp tool row");
+    assert.ok(html.includes('data-add-mcp="1"'), "mcp add button");
     assert.ok(html.includes("shell") && html.includes("run"));
     assert.ok(!html.includes('data-uses="mcp.call@2"'), "mcp.call is not duplicated in capabilities");
+    state.setKind("capability");
+    assert.ok(!state.render().catalog.includes('data-row="mcp"'), "mcp section only under its tab");
     const node = state.addMcpTool("shell", "run");
     assert.equal(node.uses, "mcp.call@2");
     assert.deepEqual(plain(node.in), { server: "shell", tool: "run", arguments: {} });
+  }
+
+  // ---- 表单字段与下拉选项（ED-2/ED-3） ----------------------------------
+  {
+    const state = newState();
+    const cases = {
+      task: ["能力需求", "输入映射", "调用策略"],
+      value: ["输出映射"],
+      region: ["模式", "下一轮输入", "循环条件"],
+      subflow: ["子流 id", "调用策略", "超时（秒）"],
+      recursion: ["首轮状态", "最大深度（recurse）", "总调用上限", "合并结果"],
+      human: ["表单", "超时处理"],
+      wait: ["等待"],
+      opaque: ["来源", "格式"]
+    };
+    for (const [kind, labels] of Object.entries(cases)) {
+      const node = state.addNode(kind);
+      state.selectNode(node.id);
+      const html = state.render().inspector;
+      for (const label of labels) {
+        assert.ok(html.includes(label), kind + " form has " + label);
+      }
+      assert.ok((html.match(/<select/g) || []).length > 0, kind + " has a select");
+      assert.ok(!/<select[^>]*><\/select>/.test(html), kind + " has no empty select");
+    }
+    const task = state.addNode("task");
+    state.selectNode(task.id);
+    const usesHtml = state.render().inspector;
+    assert.ok(usesHtml.includes('data-type="string"'), "uses is a select");
+    assert.ok(usesHtml.includes("http.get@1"), "uses options come from the catalog");
+    state.doc.setNodePath(task.id, ["in", "url"], { $from: "/input" });
+    const mapHtml = state.render().inspector;
+    assert.ok(!mapHtml.includes("fv4-map-chip"), "field chips removed");
+    assert.ok(
+      mapHtml.includes('data-action="open-map-dialog"'),
+      "reference entry remains"
+    );
+    assert.ok(mapHtml.includes('data-map-target="1"'), "mapping row is a drop target");
+    state.doc.setNodePath(task.id, ["in", "note"], "hello");
+    assert.ok(
+      state.render().inspector.includes('data-mode="constant"'),
+      "constant is a plain input"
+    );
+
+    const left = state.addNode("value");
+    const right = state.addNode("value");
+    state.beginConnect(left.id, 0, 0);
+    state.connectTo(right.id);
+    state.selectEdge(0);
+    const edgeHtml = state.render().inspector;
+    for (const option of ["success", "failure", "skipped", "settled"]) {
+      assert.ok(edgeHtml.includes(">" + option + "<"), "edge on option " + option);
+    }
+  }
+
+  // ---- 表达式参考 / 提示 / 插入算子 --------------------------------------
+  {
+    const ops = context.FlowV4Schema.EXPRESSIONS;
+    assert.ok(ops.length >= 15, "expression reference is complete");
+    for (const op of ["$from", "$exists", "$len", "$if", "$default", "$eq", "$and", "$add"]) {
+      assert.ok(
+        ops.some((item) => item.op === op),
+        "expression reference has " + op
+      );
+    }
+    for (const item of ops) {
+      assert.ok(item.op && item.label && item.detail && item.example, "reference row is full");
+    }
+    const state = newState();
+    const node = state.addNode("task");
+    state.selectNode(node.id);
+    state.doc.setNodePath(node.id, ["in", "y"], { $eq: [1, 1] });
+    const html = state.render().inspector;
+    assert.ok(html.includes('data-action="insert-expr"'), "insert-operator select");
+    assert.ok(html.includes("placeholder="), "expression placeholder");
+    const left = state.addNode("value");
+    const right = state.addNode("value");
+    state.beginConnect(left.id, 0, 0);
+    state.connectTo(right.id);
+    state.selectEdge(0);
+    assert.ok(
+      state.render().inspector.includes('data-action="insert-expr"'),
+      "edge when has insert-operator select"
+    );
+  }
+
+  // ---- 参数引用入口与可视化映射弹框 --------------------------------------
+  {
+    const state = newState();
+    const node = state.addNode("task");
+    state.doc.setNodeField(node.id, "uses", "http.get@1");
+    state.doc.setNodePath(node.id, ["in", "url"], { $from: "/input/url" });
+    state.selectNode(node.id);
+    assert.ok(
+      state.render().inspector.includes('data-action="open-map-dialog"'),
+      "reference entry on mapping row"
+    );
+    state.openMapDialog(node.id, "in");
+    let dialog = state.render().mapDialog;
+    assert.ok(dialog.includes("上游参数"), "upstream params section");
+    assert.ok(dialog.includes("全局变量"), "global vars section");
+    assert.ok(dialog.includes('data-action="map-source"'), "source items");
+    assert.ok(dialog.includes('data-action="map-target"'), "target fields");
+    assert.ok(dialog.includes('data-map-line="url"'), "existing mapping wire");
+    state.pickMapSource("/input/url");
+    assert.equal(state.mapPending, "/input/url");
+    state.connectMap("token", "/input/url");
+    assert.equal(state.doc.node(node.id).in.token.$from, "/input/url");
+    assert.ok(state.render().mapDialog.includes('data-map-line="token"'), "new wire");
+    state.disconnectMap("token");
+    assert.equal(state.doc.node(node.id).in.token, undefined, "wire removed");
+    state.openMapDialog(node.id, "in", "url");
+    state.pickMapSource("/input/url");
+    assert.equal(state.mapDialog, null, "target entry closes after pick");
   }
 }
 
@@ -602,7 +737,7 @@ run();
       }
     };
   }
-  const ids = ["fv4Editor", "fv4Head", "fv4Catalog", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Run", "fv4Stop", "fv4Error", "fv4File"];
+  const ids = ["fv4Editor", "fv4Head", "fv4Catalog", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Run", "fv4Stop", "fv4Error", "fv4File", "fv4ExprHelp", "fv4ExprBody", "fv4ExprSuggest"];
   const elements = {};
   ids.forEach(function (id) {
     elements[id] = fakeElement(id);
@@ -662,6 +797,11 @@ run();
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-canvas"), "canvas re-rendered");
   domContext.FlowV4EditorClose();
   assert.equal(elements.fv4Editor.classList.contains("hidden"), true, "close hid the shell");
+  domContext.FlowV4EditorExpressionHelp(true);
+  assert.equal(elements.fv4ExprHelp.hidden, false, "expression help opened");
+  assert.ok(elements.fv4ExprBody.innerHTML.includes("$from"), "reference panel rendered");
+  domContext.FlowV4EditorExpressionHelp(false);
+  assert.equal(elements.fv4ExprHelp.hidden, true, "expression help closed");
 }
 
 console.log("flow-v4-editor: ok");
@@ -706,6 +846,46 @@ if (process.argv.includes("--self-test")) {
   const dir2 = mkdtempSync(join(tmpdir(), "flow-v4-editor-sub-"));
   const noRestorePath = join(dir2, "interaction-no-restore.js");
   const wrongMcpPath = join(dir2, "interaction-wrong-mcp.js");
+  const noTools = source.replace(
+    "    if (!selected(state, 'node', node.id)) return '';",
+    "    return '';"
+  );
+  if (noTools === source) throw new Error("node-tools mutation did not apply");
+  const expandedDefault = source.replace(
+    "var expanded = open[name] === true;",
+    "var expanded = open[name] !== false;"
+  );
+  if (expandedDefault === source) throw new Error("collapsed-default mutation did not apply");
+  const schemaSource = readFileSync(FILES.schema, "utf8");
+  const noRegionNext = schemaSource.replace(
+    "      { key: 'next', label: '下一轮输入', type: 'mapping' },",
+    ""
+  );
+  if (noRegionNext === schemaSource) throw new Error("region-next mutation did not apply");
+  const noFrom = schemaSource.replace(
+    `{ op: '$from', label: '引用字段', detail: '按 JSON Pointer 取一个值', example: '{"$from": "/input/url"}' },`,
+    ""
+  );
+  if (noFrom === schemaSource) throw new Error("expression-ref mutation did not apply");
+  const noMapEntry = source.split('data-action="open-map-dialog"').join('data-action="none"');
+  if (noMapEntry === source) throw new Error("map-entry mutation did not apply");
+  const noEdgeDelete = source.replace(
+    'data-action="delete-edge"',
+    'data-action="none"'
+  );
+  if (noEdgeDelete === source) throw new Error("edge-delete mutation did not apply");
+  const noToolsPath = join(dir2, "view-no-tools.js");
+  const noEdgeDeletePath = join(dir2, "view-no-edge-delete.js");
+  const expandedPath = join(dir2, "view-expanded-default.js");
+  const noRegionNextPath = join(dir2, "schema-no-region-next.js");
+  const noMapEntryPath = join(dir2, "view-no-map-entry.js");
+  const noFromPath = join(dir2, "schema-no-from.js");
+  writeFileSync(noToolsPath, noTools);
+  writeFileSync(noEdgeDeletePath, noEdgeDelete);
+  writeFileSync(expandedPath, expandedDefault);
+  writeFileSync(noRegionNextPath, noRegionNext);
+  writeFileSync(noMapEntryPath, noMapEntry);
+  writeFileSync(noFromPath, noFrom);
   writeFileSync(noRestorePath, noRestore);
   writeFileSync(wrongMcpPath, wrongMcp);
   const noRestoreRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
@@ -716,12 +896,60 @@ if (process.argv.includes("--self-test")) {
     env: Object.assign({}, process.env, { FLOW_V4_INTERACTION_PATH: wrongMcpPath }),
     encoding: "utf8"
   });
+  const noToolsRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noToolsPath }),
+    encoding: "utf8"
+  });
+  const noEdgeDeleteRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noEdgeDeletePath }),
+    encoding: "utf8"
+  });
+  const expandedRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: expandedPath }),
+    encoding: "utf8"
+  });
+  const noRegionNextRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_SCHEMA_PATH: noRegionNextPath }),
+    encoding: "utf8"
+  });
+  const noFromRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_SCHEMA_PATH: noFromPath }),
+    encoding: "utf8"
+  });
+  const noMapEntryRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: noMapEntryPath }),
+    encoding: "utf8"
+  });
   rmSync(dir2, { recursive: true, force: true });
   if (noRestoreRun.status === 0 || !String(noRestoreRun.stderr).includes("parent doc restored")) {
     throw new Error("self-test: a broken subflow restore still passed");
   }
   if (wrongMcpRun.status === 0 || !String(wrongMcpRun.stderr).includes("mcp.call")) {
     throw new Error("self-test: a wrong mcp uses still passed");
+  }
+  if (noToolsRun.status === 0 || !String(noToolsRun.stderr).includes("node tools on the canvas")) {
+    throw new Error("self-test: missing node tools still passed");
+  }
+  if (
+    noEdgeDeleteRun.status === 0 ||
+    !String(noEdgeDeleteRun.stderr).includes("edge middle delete button")
+  ) {
+    throw new Error("self-test: missing edge delete still passed");
+  }
+  if (expandedRun.status === 0 || !String(expandedRun.stderr).includes("groups start collapsed")) {
+    throw new Error("self-test: default-expanded groups still passed");
+  }
+  if (
+    noRegionNextRun.status === 0 ||
+    !String(noRegionNextRun.stderr).includes("region form has 下一轮输入")
+  ) {
+    throw new Error("self-test: missing region.next field still passed");
+  }
+  if (noMapEntryRun.status === 0 || !String(noMapEntryRun.stderr).includes("reference entry")) {
+    throw new Error("self-test: missing map reference entry still passed");
+  }
+  if (noFromRun.status === 0 || !String(noFromRun.stderr).includes("expression reference has $from")) {
+    throw new Error("self-test: missing expression reference still passed");
   }
   console.log("flow-v4-editor: selftest ok");
 }

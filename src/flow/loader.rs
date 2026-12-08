@@ -15,10 +15,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use super::catalog::FlowCatalog;
 use super::doc::{Effect, FlowDoc, Graph, Node};
 use super::validate::{self, Issue};
+use crate::platform::profile::Envelope;
 
-/// 单文档校验 + 跨 flow 递归组检查；返回的 issue 为空才算通过。
-pub fn validate_with_catalog(doc: &FlowDoc, catalog: &dyn FlowCatalog) -> Vec<Issue> {
+/// 单文档校验 + 部署档上限检查 + 跨 flow 递归组检查；返回的 issue 为空才算通过。
+pub fn validate_with_catalog(
+    doc: &FlowDoc,
+    catalog: &dyn FlowCatalog,
+    envelope: &Envelope,
+) -> Vec<Issue> {
     let mut issues = validate::validate(doc);
+    issues.extend(super::envelope::check(doc, envelope));
     if !issues.is_empty() {
         return issues;
     }

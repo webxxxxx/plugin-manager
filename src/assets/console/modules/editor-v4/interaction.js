@@ -111,9 +111,12 @@
     }
     this.catalog = options.catalog || [];
     this.query = '';
-    this.kind = 'all';
+    this.kind = 'capability';
+    this.leftSelected = null;
     this.leftGroups = {};
     this.mobileTab = 'canvas';
+    this.mapDialog = null;
+    this.mapPending = '';
     this.subflowStack = [];
     this.mcpServers = [];
     this.mcpTools = {};
@@ -224,12 +227,64 @@
   };
 
   FlowV4EditorState.prototype.setKind = function (kind) {
-    this.kind = ['all', 'node', 'capability'].indexOf(kind) >= 0 ? kind : 'all';
+    this.kind = ['node', 'capability', 'mcp'].indexOf(kind) >= 0 ? kind : 'capability';
     return this;
   };
 
+  /// 左侧列表里单击只选中行；加节点必须拖拽或点行内「＋」。
+  FlowV4EditorState.prototype.selectRow = function (kind, value) {
+    this.leftSelected = {
+      kind: kind,
+      value: String(value === undefined || value === null ? '' : value)
+    };
+    return this;
+  };
+
+  /// 可视化参数映射弹框：左上游、右下游，点击两项即接线。
+  FlowV4EditorState.prototype.openMapDialog = function (nodeId, section, key) {
+    if (!this.doc.node(nodeId)) return this;
+    this.mapDialog = { node: nodeId, section: section || 'in', key: key || '' };
+    this.mapPending = '';
+    return this;
+  };
+
+  FlowV4EditorState.prototype.closeMapDialog = function () {
+    this.mapDialog = null;
+    this.mapPending = '';
+    return this;
+  };
+
+  FlowV4EditorState.prototype.pickMapSource = function (pointer) {
+    var dialog = this.mapDialog;
+    if (!dialog) return this;
+    this.mapPending = String(pointer || '');
+    if (dialog.key && this.mapPending) {
+      this.connectMap(dialog.key, this.mapPending);
+      this.mapDialog = null;
+      this.mapPending = '';
+    }
+    return this;
+  };
+
+  FlowV4EditorState.prototype.connectMap = function (key, pointer) {
+    var dialog = this.mapDialog;
+    if (!dialog || !key || !pointer) return false;
+    this.doc.setNodePath(dialog.node, [dialog.section, key], { $from: String(pointer) });
+    this.mapPending = '';
+    this.setMessage('已引用 ' + pointer + ' → ' + key);
+    return true;
+  };
+
+  FlowV4EditorState.prototype.disconnectMap = function (key) {
+    var dialog = this.mapDialog;
+    if (!dialog || !key) return false;
+    this.doc.setNodePath(dialog.node, [dialog.section, key], undefined);
+    this.setMessage('已断开 ' + key);
+    return true;
+  };
+
   FlowV4EditorState.prototype.toggleGroup = function (name) {
-    this.leftGroups[name] = this.leftGroups[name] === false;
+    this.leftGroups[name] = !(this.leftGroups[name] === true);
     return this;
   };
 
@@ -356,6 +411,13 @@
     var id = this.selection.id;
     var removed = this.doc.removeNode(id);
     if (removed) this.clearSelection();
+    return removed;
+  };
+
+  FlowV4EditorState.prototype.removeEdge = function (index) {
+    var removed = this.doc.removeEdgeAt(this.graphPath, index);
+    this.selection = null;
+    this.message = removed ? '已删除连线' : '连线不存在';
     return removed;
   };
 

@@ -87,6 +87,7 @@ mod tests {
     fn sample(key: &str, kind: Kind) -> &'static str {
         match (key, kind) {
             ("workload", _) => "interactive",
+            ("profile", _) => "auto",
             ("log_level", _) => "info",
             ("close_action", _) => "tray",
             ("flow_runs_store", _) => "file",

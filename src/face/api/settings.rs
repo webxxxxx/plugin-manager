@@ -309,6 +309,7 @@ pub(super) fn effective(
     match key {
         "mem_budget_bytes" => json!(config.resources.budget_bytes()),
         "workload" => json!(config.resources.workload.as_str()),
+        "profile" => json!(config.envelope.profile.as_str()),
         "mem_budget_percent" => json!(settings.mem_budget_percent),
         "cpu_budget_percent" => json!(limits.cpu_budget_percent),
         "request_stack_bytes" => json!(limits.request_stack_bytes),
@@ -351,46 +352,46 @@ pub(super) fn effective(
         // shows the name the document uses.
         "log_level" => json!(limits.log_level.as_str().trim().to_ascii_lowercase()),
         "rescan_interval_ms" => json!(settings.rescan_interval_ms()),
-        "flow_max_runs" => json!(settings.flow().max_runs),
-        "flow_queue" => json!(settings.flow().queue),
-        "flow_runs_per_flow" => json!(settings.flow().runs_per_flow),
-        "flow_parallel_steps" => json!(settings.flow().parallel_steps),
-        "flow_runs_store" => json!(match settings.flow().store {
+        "flow_max_runs" => json!(config.flow.max_runs),
+        "flow_queue" => json!(config.flow.queue),
+        "flow_runs_per_flow" => json!(config.flow.runs_per_flow),
+        "flow_parallel_steps" => json!(config.flow.parallel_steps),
+        "flow_runs_store" => json!(match config.flow.store {
             crate::platform::settings::FlowStore::File => "file",
             crate::platform::settings::FlowStore::Db => "db",
         }),
-        "flow_runs_max" => json!(settings.flow().runs_max),
-        "flow_runs_keep_days" => json!(settings.flow().runs_keep_days),
-        "flow_runs_ring" => json!(settings.flow().runs_ring),
-        "flow_runs_ring_bytes" => json!(settings.flow().runs_ring_bytes),
-        "flow_journal_fsync" => json!(match settings.flow().journal.fsync {
+        "flow_runs_max" => json!(config.flow.runs_max),
+        "flow_runs_keep_days" => json!(config.flow.runs_keep_days),
+        "flow_runs_ring" => json!(config.flow.runs_ring),
+        "flow_runs_ring_bytes" => json!(config.flow.runs_ring_bytes),
+        "flow_journal_fsync" => json!(match config.flow.journal.fsync {
             crate::platform::settings::JournalFsync::Event => "event",
             crate::platform::settings::JournalFsync::Tick => "tick",
         }),
-        "flow_journal_max_events" => json!(settings.flow().journal.max_events),
-        "flow_journal_max_bytes" => json!(settings.flow().journal.max_bytes),
-        "flow_journal_on_exceed" => json!(match settings.flow().journal.on_exceed {
+        "flow_journal_max_events" => json!(config.flow.journal.max_events),
+        "flow_journal_max_bytes" => json!(config.flow.journal.max_bytes),
+        "flow_journal_on_exceed" => json!(match config.flow.journal.on_exceed {
             crate::platform::settings::JournalOnExceed::Compact => "compact",
             crate::platform::settings::JournalOnExceed::Pause => "pause",
             crate::platform::settings::JournalOnExceed::Fail => "fail",
         }),
-        "flow_retention_loop_items" => json!(match settings.flow().retention_loop_items {
+        "flow_retention_loop_items" => json!(match config.flow.retention_loop_items {
             crate::platform::settings::LoopItems::All => "all",
             crate::platform::settings::LoopItems::Failed => "failed",
             crate::platform::settings::LoopItems::None => "none",
         }),
-        "flow_retention_step_output" => json!(match settings.flow().retention_step_output {
+        "flow_retention_step_output" => json!(match config.flow.retention_step_output {
             crate::platform::settings::StepOutput::Keep => "keep",
             crate::platform::settings::StepOutput::Drop => "drop",
         }),
-        "flow_retention" => json!(settings.flow().retention),
-        "flow_max_steps_per_run" => json!(settings.flow().max_steps_per_run),
-        "flow_max_bytes_per_run" => json!(settings.flow().max_bytes_per_run),
-        "flow_max_run_secs" => json!(settings.flow().max_run_secs),
-        "flow_retry_attempts" => json!(settings.flow().retry_attempts),
-        "flow_retry_backoff_max_ms" => json!(settings.flow().retry_backoff_max_ms),
-        "flow_pause_timeout_secs" => json!(settings.flow().pause_timeout_secs),
-        "flow_cache_max" => json!(settings.flow().cache_max),
+        "flow_retention" => json!(config.flow.retention),
+        "flow_max_steps_per_run" => json!(config.flow.max_steps_per_run),
+        "flow_max_bytes_per_run" => json!(config.flow.max_bytes_per_run),
+        "flow_max_run_secs" => json!(config.flow.max_run_secs),
+        "flow_retry_attempts" => json!(config.flow.retry_attempts),
+        "flow_retry_backoff_max_ms" => json!(config.flow.retry_backoff_max_ms),
+        "flow_pause_timeout_secs" => json!(config.flow.pause_timeout_secs),
+        "flow_cache_max" => json!(config.flow.cache_max),
         "flow_target_concurrency" => json!(settings
             .flow()
             .target_concurrency

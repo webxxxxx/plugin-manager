@@ -804,3 +804,58 @@ fn the_thread_term_counts_the_loops_not_the_connections() {
     more.max_connections += 64;
     assert_eq!(more.threads(), limits.threads());
 }
+
+/// 部署档上限是 flow 预算的最后一层：写大了被夹回去，并在报告里留一行
+/// `profile-cap`，operator 能看出「我写的 64 并行为什么变成 2」（#727）。
+#[test]
+fn the_deployment_profile_clamps_flow_budgets_and_reports_each_rewrite() {
+    use crate::platform::profile::DeploymentProfile;
+
+    let settings = Settings {
+        mem_budget_bytes: Some(128 * MIB),
+        flow_parallel_steps: Some(64),
+        flow_cache_max: Some(1_000_000),
+        ..Settings::default()
+    };
+    let derived = derive_with(&settings, &ResourceProfile::default());
+
+    assert_eq!(derived.envelope.profile, DeploymentProfile::Edge);
+    assert_eq!(derived.envelope.caps.max_parallel_steps, 2);
+    assert_eq!(derived.flow.parallel_steps, 2);
+    assert_eq!(derived.flow.cache_max, 100);
+
+    let clips: Vec<_> = derived
+        .report
+        .notes
+        .iter()
+        .filter(|note| note.reason == OverrideReason::ProfileCap)
+        .collect();
+    assert_eq!(clips.len(), 2, "two rewrites: {clips:?}");
+    assert!(clips.iter().any(|note| note.key == "flow_parallel_steps"
+        && note.configured == 64
+        && note.effective == 2));
+    assert!(clips
+        .iter()
+        .any(|note| note.key == "flow_cache_max" && note.effective == 100));
+}
+
+/// 显式指定的档位优先于内存预算推导；预算只缩放档位表。
+#[test]
+fn an_explicit_profile_beats_the_budget_derivation() {
+    use crate::platform::profile::DeploymentProfile;
+
+    let settings = Settings {
+        mem_budget_bytes: Some(4 * GIB),
+        profile: Some(DeploymentProfile::Server),
+        ..Settings::default()
+    };
+    let derived = derive_with(&settings, &ResourceProfile::default());
+
+    assert_eq!(derived.envelope.profile, DeploymentProfile::Server);
+    assert_eq!(derived.envelope.caps.max_parallel_steps, 32);
+    assert!(!derived
+        .report
+        .notes
+        .iter()
+        .any(|note| note.reason == OverrideReason::ProfileCap));
+}

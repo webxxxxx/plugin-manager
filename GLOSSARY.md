@@ -223,12 +223,16 @@ _Avoid_: 资源档位、MEM_LEVEL 档位、调用预算（那是另一件事）
 svcd 可占用本机 CPU 的比例，键是 `cpu_budget_percent`（0..100，默认 0 表示不设上限）。它是**活策略**，不是预留：>0 时先装内核硬限（Linux 写自己 cgroup v2 的 `cpu.max`，Windows 给自己建带 CPU 速率控制的 job object），装不上就退回准入闸门——按 250 ms 采样自己的 CPU 时间做指数平均，超过目标就拒绝**新连接**（503 + `Retry-After`），在飞的请求照常跑完，掉到线下再放开。它只统计 svcd 进程自己的 CPU；插件子进程只在硬限生效时被一并限住。注意 90% 不是「90% 的容量」：该利用率下排队延迟约为空闲时的 9 倍。
 _Avoid_: CPU 配额（那是 cgroup 的量）、限速（那是调用级别的）、线程数
 
+**部署档（Deployment profile）**:
+flow 运行期预算的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：`flow_*` 写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、`contract.requirements` 要求档位不保证的能力时，加载期拒绝。它不改内存预算（那是另一本账），也不是本机探测结果（那是 `platform/resources.rs` 的 `ResourceProfile`）。数值暂为 provisional，校准见 #747。
+_Avoid_: 资源档位、`MEM_LEVEL` 档位（那是编译期内存天花板）、机器档（那是探测结果）、profile（单独用时指本机探测）
+
 **负载形状（Workload shape）**:
 `tiny | interactive | streaming`，决定内存预算怎么花（并发份额、单体份额、流与在途份额），不决定花多少。默认由量化后的预算推导（< 512 MiB → tiny，< 2 GiB → interactive，否则 streaming），`svcd.conf` 的 `workload` 可以显式覆盖；状态里标明它是「推导得到」还是「人工指定」。形状在收缩之后仍保持区分：连接数不再是份额，而是按不变量剩下的余量反推，所以**单体越小、同样预算放下的连接越多**（tiny 最多，interactive 单体最大），streaming 用更小的单体换更多长连接。
 _Avoid_: 资源档位、模式、profile
 
 **派生覆盖说明（Override note）**:
-一次启动中被改写的配置项，结构固定为 `{ 键, 配置值, 生效值, 原因 }`；原因是枚举：高于上界 / 低于下限 / 不变量收缩 / 被编译期上限夹住。随派生一次产生、不可变，启动日志在日志初始化之后逐条输出，`svc status --resources` 暴露上一次启动的清单。
+一次启动中被改写的配置项，结构固定为 `{ 键, 配置值, 生效值, 原因 }`；原因是枚举：高于上界 / 低于下限 / 不变量收缩 / 被编译期上限夹住 / 被部署档上限夹住。随派生一次产生、不可变，启动日志在日志初始化之后逐条输出，`svc status --resources` 暴露上一次启动的清单。
 _Avoid_: 告警、警告（那些是运行期事件）、错误
 
 **最坏内存不变量（Worst-case invariant）**:

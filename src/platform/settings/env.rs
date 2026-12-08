@@ -20,6 +20,7 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "static_root",
     "install_dir",
     "auth_passwd",
+    "profile",
     "temp_retention_secs",
     "temp_cleanup_interval_secs",
     "rescan_interval_ms",

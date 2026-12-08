@@ -367,6 +367,20 @@ call policy 边界、旧定义怎么迁移”。没有答案的票按未定语�
   失败类别；`busy` 按可重试类别处理。
 - **求值预算是 step 失败**，不是 run 级失败；只有 `on_error: "fail"` 才把 run 判失败。
 
+### 8.1 部署档（#727）
+
+上表默认值的**出处是部署档**（`svcd.conf` 的 `profile`，默认 `auto` 按内存预算推导；
+档位表见 [flow IR 与 runtime 规格](specs/2026-12-07-flow-ir-and-runtime.md) §23.3）。
+三层预算与档位的关系是：
+
+- **默认值**来自档位表，不产生覆盖说明；写进 `svcd.conf` 的值只能收窄，超出的被夹取，
+  启动报告里的原因记 `profile-cap`（`svc status --resources` 可看）。
+- **加载期**：文档 `contract.limits` 超过档位上限，或 `contract.requirements` 要求了档位
+  不保证的能力（edge 不保证 UI、只有 server 承诺事件入站），加载被拒，错误码分别是
+  `flow.limit.nodes` / `flow.limit.depth` 与 `flow.requirement.*`。
+- **数值是 provisional**：档位表按 §23.3 接线，真实标定由实测票收敛；调大内存预算不会
+  让 edge 变成 server，档位上限是部署承诺。
+
 ---
 
 ## 9. 取消、暂停与子流

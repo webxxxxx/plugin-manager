@@ -21,6 +21,7 @@ pub mod limits;
 pub mod locations;
 pub mod log;
 pub mod paths;
+pub mod profile;
 pub mod resources;
 pub mod settings;
 pub mod storage;

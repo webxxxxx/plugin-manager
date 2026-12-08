@@ -146,6 +146,12 @@ bind = 127.0.0.1:8787
 # `SVCD_RESCAN_INTERVAL_MS` env var still overrides it at startup.
 # rescan_interval_ms = 5000
 
+# 部署档（#727）：flow 运行期预算的档位上限。edge / pc / server；未设 = auto，
+# 按内存预算推导（<256 MiB 判 edge、<2 GiB 判 pc、否则 server）。档位给默认值
+# 与硬上限，`flow_*` 只能收窄；写超的值被夹取，启动报告里记 `profile-cap`。
+# 它不改内存预算本身（ADR-0026 的账），也不改编译期内存天花板（MEM_LEVEL）。
+# profile = auto
+
 # Orchestration executor (#490). Every value requires a restart.
 # `flow_max_runs` 是并发「根 run」数的硬顶：子流（step 调另一条 flow）产生的
 # 子 run 不计入，但仍受 `flow_queue`（满队列回 busy）与每流上限约束。每流的

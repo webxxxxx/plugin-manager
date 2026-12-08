@@ -367,6 +367,19 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                 settings.probe_temp_free_disk =
                     Some(parse_u64(value, "probe_temp_free_disk", index)?)
             }
+            "profile" => {
+                settings.profile = if value == "auto" {
+                    None
+                } else {
+                    Some(DeploymentProfile::parse(value).ok_or_else(|| {
+                        format!(
+                            "line {}: invalid profile {:?} (edge|pc|server|auto)",
+                            index + 1,
+                            value
+                        )
+                    })?)
+                }
+            }
             "workload" => {
                 settings.workload = Some(Workload::parse(value).ok_or_else(|| {
                     format!(

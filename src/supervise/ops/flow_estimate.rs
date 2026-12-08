@@ -16,7 +16,7 @@ const INLINE_PREVIEW_BYTES: u64 = crate::orchestrate::ops::PREVIEW_BYTES as u64;
 
 /// 对外入口：先走生产 validate（target/环/深度），再做静态估计。
 pub(crate) fn estimate(host: &super::host::Supervisor, definition: &Value) -> Value {
-    let max_steps = u64::from(host.config.settings.flow().max_steps_per_run);
+    let max_steps = u64::from(host.config.flow.max_steps_per_run);
     let validation = super::flow_admin::validate(host, definition);
     let Some(flow_value) = definition.get("flow") else {
         return json!({

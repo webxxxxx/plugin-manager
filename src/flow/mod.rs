@@ -12,6 +12,7 @@ pub mod binding;
 pub mod catalog;
 #[allow(dead_code)]
 pub mod engine;
+pub mod envelope;
 #[allow(dead_code)]
 pub mod event;
 #[allow(dead_code)]
