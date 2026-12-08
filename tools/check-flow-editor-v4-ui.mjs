@@ -517,7 +517,7 @@ function run() {
     const state = newState();
     state.clearSelection();
     assert.ok(
-      state.render().inspector.includes('data-action="toggle-code"'),
+      state.render().inspector.includes('onclick="FlowV4EditorToggleCode()"'),
       "code mode toggle"
     );
     state.toggleCode();

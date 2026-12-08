@@ -1436,7 +1436,7 @@
   function codeToggle(state) {
     var label = state.codeMode ? '返回表单' : '查看代码';
     return (
-      '<button type="button" class="fv4-icon-btn" data-action="toggle-code" title="' +
+      '<button type="button" class="fv4-icon-btn" onclick="FlowV4EditorToggleCode()" title="' +
       label +
       '" aria-label="' +
       label +
