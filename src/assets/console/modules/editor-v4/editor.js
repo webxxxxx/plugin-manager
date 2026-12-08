@@ -1125,6 +1125,65 @@
     render();
   }
 
+  function saveToServer() {
+    var instance = state();
+    if (!instance) return Promise.resolve(false);
+    var document = instance.doc.doc || {};
+    var id = String(document.id || '').trim();
+    if (!id) {
+      error('文档 id 为空，无法保存');
+      return Promise.resolve(false);
+    }
+    if (typeof global.api !== 'function') {
+      error('保存需要控制面 API');
+      return Promise.resolve(false);
+    }
+    var headers = { 'content-type': 'application/json' };
+    if (instance.doc.revision) headers['if-match'] = instance.doc.revision;
+    error('');
+    instance.setMessage('保存中…');
+    render();
+    var endpoint = '/api/v1/flows/' + encodeURIComponent(id) + '/definition';
+    return global
+      .api(endpoint, {
+        method: 'PUT',
+        headers: headers,
+        body: instance.doc.toText()
+      })
+      .then(function (saved) {
+        var revision = saved && (saved.revision || saved.etag);
+        if (revision !== undefined) {
+          instance.doc.markSaved(revision);
+          instance.setMessage('已保存 ' + id);
+          render();
+          return true;
+        }
+        return global
+          .api(endpoint)
+          .then(function (found) {
+            instance.doc.markSaved(found && found.revision);
+            instance.setMessage('已保存 ' + id);
+            render();
+            return true;
+          })
+          .catch(function () {
+            instance.doc.markSaved();
+            instance.setMessage('已保存 ' + id + '（revision 未刷新）');
+            render();
+            return true;
+          });
+      })
+      .catch(function (failure) {
+        var detail =
+          (failure && failure.data && failure.data.message) ||
+          (failure && failure.message) ||
+          String(failure);
+        instance.setMessage('保存失败：' + detail, true);
+        render();
+        return false;
+      });
+  }
+
   function openFile() {
     $('fv4File').click();
   }
@@ -1182,6 +1241,7 @@
   global.FlowV4EditorClose = close;
   global.FlowV4EditorExpressionHelp = expressionHelp;
   global.FlowV4EditorSave = save;
+  global.FlowV4EditorSaveToServer = saveToServer;
   global.FlowV4EditorOpenFile = openFile;
   global.FlowV4EditorValidate = validate;
   global.FlowV4EditorRun = run;
