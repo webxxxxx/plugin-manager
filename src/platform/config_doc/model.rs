@@ -80,6 +80,8 @@ pub fn enum_options(key: &str) -> &'static [&'static str] {
         "close_action" => &["tray", "hide", "quit"],
         "flow_journal_fsync" => &["tick", "event"],
         "flow_journal_on_exceed" => &["pause", "compact", "fail"],
+        "flow_retention_loop_items" => &["all", "failed", "none"],
+        "flow_retention_step_output" => &["keep", "drop"],
         _ => &[],
     }
 }

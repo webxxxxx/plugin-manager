@@ -3894,6 +3894,31 @@ const CHECKS = [
     },
   },
   {
+    id: "pruned-output-shows-retention-notice",
+    run(page) {
+      const nodes = functionBody(page, "runNodes");
+      if (!nodes.includes("node.pruned")) {
+        throw new Error("节点表没有处理被 prune 的输出（node.pruned）");
+      }
+      if (!nodes.includes("输出已按保留策略删除")) {
+        throw new Error("被 prune 的节点没有显示「输出已按保留策略删除」");
+      }
+      // prune 分支必须排在 blob 分支之前，否则会先画「查看完整输出」按钮，
+      // 点下去只能打到 404（文件已删，#801）。
+      if (nodes.indexOf("node.pruned") > nodes.indexOf("node.blob")) {
+        throw new Error("pruned 分支必须排在 blob 分支之前");
+      }
+      const result = functionBody(page, "runResult");
+      if (!result.includes("run.pruned") || !result.includes("输出已按保留策略删除")) {
+        throw new Error("运行详情没有显示保留策略提示");
+      }
+      return "被 prune 的输出显示保留策略提示与 preview，不再提供完整输出按钮";
+    },
+    mutate(page) {
+      return page.replace("'输出已按保留策略删除'", "'输出已删除'");
+    },
+  },
+  {
     id: "flow-start-dialog-builds-params-and-bindings",
     run(page) {
       const open = functionBody(page, "openRunDialog");

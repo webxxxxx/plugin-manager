@@ -7,7 +7,10 @@ use std::io::Write as _;
 use serde_json::json;
 
 use super::*;
-use crate::flow::event::{BlobRef, EventKind, NodeStarted, NodeSucceeded, RunQueued, RunSucceeded};
+use crate::flow::event::{
+    BlobRef, EventKind, NodeStarted, NodeSucceeded, OutputPruned, PruneScope, RunQueued,
+    RunSucceeded,
+};
 use crate::platform::test_support::TempDir;
 
 const AT: u64 = 1_700_000_000_000;
@@ -389,4 +392,143 @@ fn orphan_run_dirs_without_a_journal_are_swept_on_startup() {
         store.read_blob("r-live", &blob).expect("read"),
         b"{\"ok\":1}"
     );
+}
+
+/// #801：blob GC 按 owner 判定。同一 digest 被两个节点引用时 prune 一个不能
+/// 误删；只有最后一个 owner 也没了才回收，再扫一次是空操作。
+#[test]
+fn gc_removes_a_blob_only_after_its_last_owner_is_pruned() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let mut writer = store.writer("r-1").expect("writer");
+    writer.append(queued(), AT).expect("queued");
+    writer.commit().expect("commit");
+    let bytes = b"{\"text\":\"shared\"}".to_vec();
+    let id = store.put_blob("r-1", &bytes).expect("blob");
+    let shared = BlobRef {
+        id: id.clone(),
+        bytes: bytes.len(),
+    };
+    for node in ["a", "b"] {
+        writer.append(node_started(node), AT).expect("started");
+        writer
+            .append(
+                EventKind::NodeSucceeded(NodeSucceeded {
+                    node: node.into(),
+                    attempt: 1,
+                    output: None,
+                    blob: Some(shared.clone()),
+                    preview: Some("{\"text\":\"sh…".into()),
+                    cached: false,
+                }),
+                AT,
+            )
+            .expect("succeeded");
+    }
+    writer.commit().expect("commit");
+    assert_eq!(
+        store.gc_run_blobs("r-1").expect("gc"),
+        0,
+        "两个 owner 都活着"
+    );
+
+    writer
+        .append(
+            EventKind::OutputPruned(OutputPruned {
+                scope: PruneScope::Step,
+                node: "a".into(),
+                item: None,
+                blob: Some(shared.clone()),
+                reason: "step_output".into(),
+            }),
+            AT,
+        )
+        .expect("prune a");
+    writer.commit().expect("commit");
+    assert_eq!(
+        store.gc_run_blobs("r-1").expect("gc"),
+        0,
+        "b 还引用同一 digest"
+    );
+    assert_eq!(store.read_blob("r-1", &id).expect("still readable"), bytes);
+
+    writer
+        .append(
+            EventKind::OutputPruned(OutputPruned {
+                scope: PruneScope::Step,
+                node: "b".into(),
+                item: None,
+                blob: Some(shared),
+                reason: "step_output".into(),
+            }),
+            AT,
+        )
+        .expect("prune b");
+    writer.commit().expect("commit");
+    assert_eq!(
+        store.gc_run_blobs("r-1").expect("gc"),
+        1,
+        "最后一个 owner 没了"
+    );
+    assert!(matches!(
+        store.read_blob("r-1", &id),
+        Err(Error::NoBlob { .. })
+    ));
+    assert_eq!(store.gc_run_blobs("r-1").expect("gc"), 0, "再扫一次不动");
+}
+
+/// #801：run 最终输出引用同一 digest 时，node 引用被 prune 也不能删文件。
+#[test]
+fn gc_keeps_a_digest_referenced_by_the_run_output() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let mut writer = store.writer("r-1").expect("writer");
+    writer.append(queued(), AT).expect("queued");
+    writer.commit().expect("commit");
+    let bytes = b"{\"ok\":\"run-output\"}".to_vec();
+    let id = store.put_blob("r-1", &bytes).expect("blob");
+    let shared = BlobRef {
+        id: id.clone(),
+        bytes: bytes.len(),
+    };
+    writer.append(node_started("a"), AT).expect("started");
+    writer
+        .append(
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: "a".into(),
+                attempt: 1,
+                output: None,
+                blob: Some(shared.clone()),
+                preview: None,
+                cached: false,
+            }),
+            AT,
+        )
+        .expect("succeeded");
+    writer
+        .append(
+            EventKind::RunSucceeded(RunSucceeded {
+                output: None,
+                blob: Some(shared.clone()),
+                preview: None,
+                partial: false,
+            }),
+            AT,
+        )
+        .expect("run succeeded");
+    writer
+        .append(
+            EventKind::OutputPruned(OutputPruned {
+                scope: PruneScope::Step,
+                node: "a".into(),
+                item: None,
+                blob: Some(shared),
+                reason: "step_output".into(),
+            }),
+            AT,
+        )
+        .expect("prune");
+    writer.commit().expect("commit");
+    assert_eq!(store.gc_run_blobs("r-1").expect("gc"), 0);
+    assert_eq!(store.read_blob("r-1", &id).expect("run output ref"), bytes);
 }

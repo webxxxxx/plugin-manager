@@ -217,6 +217,14 @@ impl RunLog {
     pub fn view(&self) -> &RunView {
         &self.view
     }
+
+    /// 按当前 journal 的引用回收这条 run 的输出 blob（#801）；返回删除数。
+    ///
+    /// 只由 prune 路径在 `output.pruned` 落盘之后调用：事件已经声明不再引用，
+    /// 这里才动文件。失败不改变 run 状态，由调用方决定记日志还是忽略。
+    pub fn gc_blobs(&self) -> Result<usize, LogError> {
+        Ok(self.store.gc_run_blobs(&self.run_id)?)
+    }
 }
 
 /// `RunView` 的重放入口，测试与恢复共用。

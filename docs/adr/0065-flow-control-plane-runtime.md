@@ -226,8 +226,8 @@ v4 采用同构做法，journal 回到「事件信封」而不是「数据容器
   节点就能超过 1 MiB。视图构造时按 256 KiB 总预算保留节点 preview，超出的节点
   只留 `blob`/`bytes`（`preview = None`），保证整份视图装得下 1 MiB 帧。
 - **归属**：blob 属于 run 目录；`flow.runs.delete`、`flow.runs.clear` 与
-  `clear_finished` 删除 journal/起跑快照时连同 `blobs/` 一起删，不做跨 run GC
-  与 retention（v4 的删除边界就是 run 目录）。删除顺序是**先 blobs 后
+  `clear_finished` 删除 journal/起跑快照时连同 `blobs/` 一起删，不做跨 run GC；
+  run 内的输出保留/prune 见 §14。删除顺序是**先 blobs 后
   journal**：blob 删失败就中止并保留 journal（run 仍可读），反之会留下没有
   journal 的孤儿目录；daemon 启动时清扫没有 journal 文件的孤儿 run 目录
   （跳过 active run）。
@@ -266,6 +266,46 @@ started，那是暂停的落点，不是崩溃现场）。状态校验只读运�
 视图/控制台：`RunView` 多一个可选的 `journal_limit` 现场；运行详情在
 `journal_limit` 暂停时显示 events/bytes/cause 与「压缩 journal 并继续」按钮
 （走上面的端点）。MCP 表相应补 `svcd.flow_compact`。
+
+### 14. 输出保留与 prune（#801，恢复 v1 #694）
+
+v1 的输出保留随 P4 一起删除，v4 在 blob 投影（§12）之上按同一语义恢复。三个
+全局策略键沿用 v1 名字：`flow_retention`（bool，默认 `on`）、
+`flow_retention_loop_items`（`all | failed | none`，默认 `failed`，与 v1 一致）、
+`flow_retention_step_output`（`keep | drop`，默认 `keep`）。它们只影响之后的
+结算，不重写历史事件；部署档位不夹取（策略选择，不是容量）。
+
+- **两个结算点**：成功 loop 的边界与 run 终态。v4 的「loop」指
+  `region.mode = loop` 的每一轮（item）；失败 loop 不 prune，恢复还要它的输出。
+  `recursion` 的 iterate/recurse 帧不属于 loop item，其输出只按 `step_output`
+  在 run 终态处理。
+- **loop 边界**（`loop_items = failed | none`）：成功 loop 结算后，按 item 里
+  是否有 `failed` 节点决定保留。`failed` 保留失败 item 的全部输出、释放成功
+  item；`none` 释放所有成功结算的 item 输出。只处理 `node.succeeded` 的 blob
+  （失败节点没有 mapped 输出）。每个被释放的节点写一条
+  `output.pruned{scope:"loop_item", node, item, blob, reason:"loop_items"}`。
+  prune 写在 loop 包装节点的 `node.succeeded` **之后**：crash 落在两者之间时
+  最坏只是多留 blob，恢复不会看到「item 引用已删、loop 尚未结算」的空洞。
+- **run 终态**（`step_output = drop`）：删除除 run 最终输出之外所有 node output
+  blob，每个节点写 `output.pruned{scope:"step", node, blob, reason:"step_output"}`；
+  run 输出永远保留（同一 digest 被 run 输出引用时不删）。prune 事件写在终态
+  事件之后（与 v1 顺序一致：终态 → reply/通知 → retention → GC），投影允许
+  `output.pruned` 出现在终态之后。`flow_retention = off` 时两个粒度都不 prune、
+  不写事件。
+- **逻辑删除 + 审计**：历史 `node.succeeded` / `run.succeeded` 与 journal 原样
+  保留；视图把节点 `blob` 清空、`preview` 保留（v1 口径）并置
+  `pruned = true`，`RunView.pruned` 表示这条 run 至少有一个节点输出被删。
+  控制台对被 prune 的节点显示「输出已按保留策略删除」与 preview，不再给
+  「查看完整输出」；`GET /runs/{id}/blobs/{digest}` 因文件已删返回 404。
+- **GC**：按 run 扫当前 journal 的引用，把 `node.succeeded` / `run.succeeded`
+  的 blob 各记一个 owner，`output.pruned` 只摘掉它点名的那一个；snapshot 里的
+  视图引用也算 owner（compact 后旧事件可能已删）。owner 集合空了才删文件，
+  所以同一 digest 被另一个节点或 run 输出引用时不会误删。snapshot 读不懂时
+  不删任何文件（宁留勿删）。顺序是「prune 事件 commit → 再删文件」：崩溃在
+  中间只会留下一个孤儿文件，不会留下悬空引用。
+- **范围**：只恢复全局配置键；v1 的 per-flow/step `retention` 覆盖**未恢复**
+  （v4 IR 没有 `retention` 字段），需要时另开票改 IR 需求文档再实现。旧 v4
+  journal 没有 `output.pruned`，按未 prune 读，不新增迁移层。
 
 ## 后果
 

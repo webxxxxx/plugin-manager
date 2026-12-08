@@ -145,6 +145,9 @@ pub enum EventKind {
     /// 操作员对 in-flight 节点的恢复裁决（`flow.recover`）。
     #[serde(rename = "node.recovered")]
     NodeRecovered(NodeRecovered),
+    /// 输出保留策略的审计事件（#801）：只做逻辑删除，blob 由 GC 回收。
+    #[serde(rename = "output.pruned")]
+    OutputPruned(OutputPruned),
     /// journal 内部事件：compact 后旧段被折算成 snapshot，缺口由它解释。
     #[serde(rename = "journal.truncated")]
     JournalTruncated(JournalTruncated),
@@ -292,6 +295,37 @@ pub struct JournalTruncated {
     pub to: u64,
 }
 
+/// `output.pruned` 的作用域（#801）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PruneScope {
+    /// 成功 loop 结算后的某一轮 item（`region.mode = loop` 的 item）。
+    LoopItem,
+    /// run 终态后的一条 node 输出。
+    Step,
+}
+
+/// 逻辑删除一条输出 blob 的审计记录（#801）。
+///
+/// 事件与历史 `node.succeeded` 都保留；视图把对应节点标成 `pruned`、清掉
+/// `blob` 但保留 `preview`，blob 文件由 [`crate::flow::journal::JournalStore`]
+/// 按「journal 里是否还有非 prune 引用」回收。写入点有两个：成功 loop 的
+/// 边界（`loop_items`）与 run 终态（`step_output`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutputPruned {
+    pub scope: PruneScope,
+    /// 被清掉输出的事件 id：`node.succeeded` 里的同一个 `node`（含帧前缀）。
+    pub node: String,
+    /// loop 轮次（从 1 开始）；`scope = step` 时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+    /// 被释放的 blob 引用；只用于审计与校验，GC 按 `node` 归属删文件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<BlobRef>,
+    /// `loop_items` / `step_output`：解释这次 prune 来自哪个策略。
+    pub reason: String,
+}
+
 /// 操作员对未知 in-flight 节点的裁决。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -378,6 +412,56 @@ mod tests {
             }),
         )
         .is_barrier());
+    }
+
+    #[test]
+    fn output_pruned_carries_scope_owner_blob_and_reason() {
+        let pruned = Event::new(
+            4,
+            "2026-12-08T00:00:03Z".into(),
+            "r-1".into(),
+            EventKind::OutputPruned(OutputPruned {
+                scope: PruneScope::LoopItem,
+                node: "loop#2/big".into(),
+                item: Some(2),
+                blob: Some(BlobRef {
+                    id: format!("sha256:{}", "a".repeat(64)),
+                    bytes: 9000,
+                }),
+                reason: "loop_items".into(),
+            }),
+        );
+        assert!(!pruned.is_barrier(), "prune 是审计事件，不是落盘屏障");
+        let text = serde_json::to_value(&pruned).expect("json");
+        assert_eq!(text["type"], "output.pruned");
+        assert_eq!(text["payload"]["scope"], "loop_item");
+        assert_eq!(text["payload"]["node"], "loop#2/big");
+        assert_eq!(text["payload"]["item"], 2);
+        assert_eq!(text["payload"]["blob"]["bytes"], 9000);
+        assert_eq!(text["payload"]["reason"], "loop_items");
+        assert_eq!(
+            serde_json::from_value::<Event>(text).expect("event"),
+            pruned
+        );
+
+        // `scope = step` 没有 item；字段可省略。
+        let step = Event::new(
+            5,
+            "2026-12-08T00:00:04Z".into(),
+            "r-1".into(),
+            EventKind::OutputPruned(OutputPruned {
+                scope: PruneScope::Step,
+                node: "big".into(),
+                item: None,
+                blob: None,
+                reason: "step_output".into(),
+            }),
+        );
+        let text = serde_json::to_value(&step).expect("json");
+        assert_eq!(text["payload"]["scope"], "step");
+        assert!(text["payload"].get("item").is_none());
+        assert!(text["payload"].get("blob").is_none());
+        assert_eq!(serde_json::from_value::<Event>(text).expect("event"), step);
     }
 
     #[test]

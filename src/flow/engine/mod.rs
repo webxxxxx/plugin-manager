@@ -52,10 +52,12 @@ use super::stream::StreamSink;
 mod error;
 mod execute;
 mod limit;
+mod retention;
 mod scope;
 
 use execute::execute;
 pub use limit::compact_journal;
+pub use retention::prune_terminal;
 use scope::human_output;
 
 /// 能力调用 seam：run 起点解析一次，之后按解析结果派发。
@@ -492,13 +494,7 @@ fn human_timeout(
             Ok(true)
         }
         OnTimeout::Cancel => {
-            log.append(
-                EventKind::RunCancelled(RunCancelled {
-                    reason: Some("human timeout".into()),
-                }),
-                epoch_ms,
-            )?;
-            log.commit()?;
+            cancel(log, Some("human timeout".into()), epoch_ms)?;
             Ok(false)
         }
     }
@@ -908,10 +904,12 @@ pub fn cancel(
                 epoch_ms,
             )?;
             child_log.commit()?;
+            retention::prune_terminal(&mut child_log, epoch_ms)?;
         }
     }
     log.append(EventKind::RunCancelled(RunCancelled { reason }), epoch_ms)?;
     log.commit()?;
+    retention::prune_terminal(log, epoch_ms)?;
     Ok(log.view().clone())
 }
 
@@ -2008,6 +2006,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         };
         match result {
             Ok(output) => {
+                // 先做 loop 边界的输出保留：`succeed_node` 里的 journal 上限
+                // 判定可能把 run 停在这里，之后这个 loop 不会再进入；prune
+                // 放在结算之前，暂停/恢复后不会永远留下已释放的 blob。
+                self.prune_loop_items(region)?;
                 let attempt = self.attempt_of(&region.common.id);
                 self.succeed_node(&region.common.id, attempt, output.value.clone())?;
                 Ok(output)
@@ -2967,7 +2969,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         };
         self.log.append(event, self.clock.now_ms())?;
         self.log.commit()?;
-        Ok(())
+        retention::prune_terminal(self.log, self.clock.now_ms())
     }
 }
 

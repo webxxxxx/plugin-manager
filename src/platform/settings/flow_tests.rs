@@ -1,6 +1,9 @@
 //! v4 运行时配置测试（P4，#726）。
 
-use super::{parse, EvalSettings, JournalFsync, JournalOnExceed, JournalSettings, Settings};
+use super::{
+    parse, EvalSettings, JournalFsync, JournalOnExceed, JournalSettings, LoopItems, Settings,
+    StepOutput,
+};
 use std::path::Path;
 
 #[test]
@@ -119,6 +122,61 @@ fn runtime_keys_use_their_documented_ranges() {
 }
 
 #[test]
+fn retention_keys_use_their_documented_values_and_defaults() {
+    // #801：三个策略键恢复 v1 的取值；默认 failed（与 v1 一致）/ keep。
+    let defaults = Settings::default().flow().retention;
+    assert!(defaults.enabled);
+    assert_eq!(defaults.loop_items, LoopItems::Failed);
+    assert_eq!(defaults.step_output, StepOutput::Keep);
+
+    let text = concat!(
+        "flow_retention = off\n",
+        "flow_retention_loop_items = failed\n",
+        "flow_retention_step_output = drop\n",
+    );
+    let flow = parse(text, Path::new(".")).expect("parse").flow();
+    assert!(!flow.retention.enabled);
+    assert_eq!(flow.retention.loop_items, LoopItems::Failed);
+    assert_eq!(flow.retention.step_output, StepOutput::Drop);
+
+    // 只写一个键时，其余两个保持默认值。
+    let partial = parse("flow_retention_loop_items = none\n", Path::new("."))
+        .expect("parse")
+        .flow();
+    assert_eq!(partial.retention.loop_items, LoopItems::None);
+    assert_eq!(partial.retention.step_output, StepOutput::Keep);
+    assert!(partial.retention.enabled);
+
+    // `on/off` 之外 `parse_bool` 也接受 true/false、1/0、yes/no。
+    for value in ["on", "true", "1", "yes"] {
+        let flow = parse(&format!("flow_retention = {value}\n"), Path::new("."))
+            .expect(value)
+            .flow();
+        assert!(flow.retention.enabled, "{value}");
+    }
+    for value in ["off", "false", "0", "no"] {
+        let flow = parse(&format!("flow_retention = {value}\n"), Path::new("."))
+            .expect(value)
+            .flow();
+        assert!(!flow.retention.enabled, "{value}");
+    }
+
+    for line in [
+        "flow_retention = sometimes",
+        "flow_retention = 2",
+        "flow_retention_loop_items = some",
+        "flow_retention_loop_items = keep",
+        "flow_retention_step_output = all",
+        "flow_retention_step_output = delete",
+    ] {
+        assert!(
+            parse(&format!("{line}\n"), Path::new(".")).is_err(),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn removed_v1_flow_keys_get_a_named_error() {
     for line in [
         "flow_queue = 64\n",
@@ -129,9 +187,6 @@ fn removed_v1_flow_keys_get_a_named_error() {
         "flow_runs_keep_days = 7\n",
         "flow_runs_ring = 128\n",
         "flow_runs_ring_bytes = 2097152\n",
-        "flow_retention = on\n",
-        "flow_retention_loop_items = all\n",
-        "flow_retention_step_output = drop\n",
         "flow_max_steps_per_run = 1024\n",
         "flow_max_bytes_per_run = 8388608\n",
         "flow_max_run_secs = 0\n",

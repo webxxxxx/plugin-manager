@@ -1303,3 +1303,82 @@ fn deleting_or_clearing_a_run_removes_its_blobs() {
     assert!(!dir.exists(), "清空应连同 blobs 一起删除");
     assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
 }
+
+/// #801：big 节点的输出先以 blob 出现，人工闸门之后 run 终态按
+/// `flow_retention_step_output = drop` 把它删掉（写 `output.pruned`、视图
+/// `pruned: true`、blob 端点 404），run 最终输出（小对象）保留。
+fn big_then_human_flow(id: &str) -> Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "big", "kind": "value", "out": {"text": "x".repeat(BIG_CHARS)}},
+                {"id": "ask", "kind": "human", "form": {"schema": {
+                    "type": "object", "properties": {}
+                }}},
+                {"id": "reply", "kind": "value", "out": {"done": true}}
+            ],
+            "edges": [{"from": "big", "to": "ask"}, {"from": "ask", "to": "reply"}]
+        }
+    })
+}
+
+fn write_retention_conf(sandbox: &Sandbox) -> std::path::PathBuf {
+    let conf = sandbox.config.join("retention.conf");
+    fs::write(
+        &conf,
+        "bind = 127.0.0.1:0\nprofile = server\nmem_budget_bytes = 2147483648\nflow_retention_step_output = drop\n",
+    )
+    .expect("write retention conf");
+    conf
+}
+
+#[test]
+fn a_pruned_output_is_flagged_in_the_view_and_its_blob_is_a_404() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_retention_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "big", &big_then_human_flow("big"), None).status,
+        200
+    );
+
+    let started = start_run(&address, "big", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let paused = wait_for_run(&sandbox, &address, &run, "paused");
+    assert_eq!(paused["pause_reason"], json!("wait_input"));
+    // 终态之前 big 的输出还在：blob 引用可读。
+    let digest = blob_digest(&paused["nodes"]["big"]);
+    let before = blob_endpoint(&address, &run, &digest);
+    assert_eq!(before.status, 200, "{}", before.body);
+    let wait_id = paused["wait_id"].as_str().expect("wait_id").to_string();
+    let submitted = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/submit"),
+        "application/json",
+        &body(&json!({"wait_id": wait_id, "values": {}})),
+    );
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["pruned"], json!(true), "{finished}");
+    let big = &finished["nodes"]["big"];
+    assert_eq!(big["pruned"], json!(true), "{big}");
+    assert!(big.get("blob").is_none() || big["blob"].is_null(), "{big}");
+    assert!(
+        big["preview"]
+            .as_str()
+            .is_some_and(|preview| !preview.is_empty()),
+        "preview 保留（v1 口径）：{big}"
+    );
+    assert_eq!(finished["output"], json!({"done": true}), "run 输出保留");
+    // 文件已按 prune 事件回收：同一 digest 的端点返回 404。
+    assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
+}

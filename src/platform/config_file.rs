@@ -203,7 +203,7 @@ pub fn generated(settings: &Settings) -> String {
          temp_retention_secs = 7200\n\
          temp_cleanup_interval_secs = 300\n\
          # v4 运行时（#726）：并发根 run 数（1..64；子流产生的子 run 不计入）。\n\
-         # v4 只认这 5 个 flow 键；v1 的 22 个旧键已删除，旧配置会被拒绝（不迁移）。\n\
+         # v4 只认这 13 个 flow 键；v1 的 19 个旧键已删除，旧配置会被拒绝（不迁移）。\n\
          # flow_max_runs = 4\n\
          # journal（#691）：强制事件何时落盘（tick 同一 tick 一次 commit，event\n\
          # 每条立即 fsync）；上限两个阈值先到先触发（0 = 不限，字节只算 journal\n\
@@ -213,6 +213,20 @@ pub fn generated(settings: &Settings) -> String {
          # flow_journal_max_events = 50000\n\
          # flow_journal_max_bytes = 67108864\n\
          # flow_journal_on_exceed = pause\n\
+         # flow_journal_max_event_bytes = 65536\n\
+         # 大输出走 blob 数据面（#798）：node/run 输出序列化超过这个字节数就写\n\
+         # <journal-root>/<run>/blobs/<sha256>，事件只留引用 + 8 KiB preview。\n\
+         # flow_output_inline_bytes = 8192\n\
+         # 输出保留/prune（#801）：loop 边界按 loop_items 释放 item 输出，run 终态\n\
+         # 按 step_output 释放 node 输出（run 最终输出永远保留），只删 blob 并写\n\
+         # output.pruned 审计；off 时完全不 prune。\n\
+         # flow_retention = on\n\
+         # flow_retention_loop_items = failed\n\
+         # flow_retention_step_output = keep\n\
+         # 表达式求值上限（#792）；默认值与旧常量一致，按档位再夹一次。\n\
+         # flow_eval_max_ops = 100000\n\
+         # flow_eval_max_collection_items = 1000\n\
+         # flow_eval_max_reduce_bytes = 1048576\n\
          # Derived, read-only layout:\n\
          #   services.d = {services}\n\
          #   flows      = {flows}   (flow definitions; writes land here)\n\

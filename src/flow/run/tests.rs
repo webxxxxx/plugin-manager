@@ -1,7 +1,7 @@
 use super::*;
 use crate::flow::event::{
-    BlobRef, NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, RunBound,
-    RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
+    BlobRef, NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, OutputPruned,
+    PruneScope, RunBound, RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
 };
 use serde_json::json;
 
@@ -611,4 +611,98 @@ fn previews_are_trimmed_to_the_view_frame_budget() {
         .count();
     assert!(kept > 0 && kept < 128, "只保留预算内的 preview：{kept}");
     assert!(view.preview.is_some(), "run 级 preview 不受节点预算影响");
+}
+
+/// #801：`output.pruned` 可以在终态之后出现（run 终态先落盘、prune 紧随），
+/// 视图清掉 blob、保留 preview，并把 run 标成 pruned。
+#[test]
+fn output_pruned_after_the_terminal_state_clears_blob_and_keeps_preview() {
+    let blob = BlobRef {
+        id: format!("sha256:{}", "b".repeat(64)),
+        bytes: 12_000,
+    };
+    let events = vec![
+        queued(),
+        event(2, EventKind::RunStarted),
+        event(3, started("big", 1)),
+        event(
+            4,
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: "big".into(),
+                attempt: 1,
+                output: None,
+                blob: Some(blob.clone()),
+                preview: Some("{\"text\":".into()),
+                cached: false,
+            }),
+        ),
+        event(
+            5,
+            EventKind::RunSucceeded(RunSucceeded {
+                output: Some(json!({"done": true})),
+                blob: None,
+                preview: None,
+                partial: false,
+            }),
+        ),
+        event(
+            6,
+            EventKind::OutputPruned(OutputPruned {
+                scope: PruneScope::Step,
+                node: "big".into(),
+                item: None,
+                blob: Some(blob),
+                reason: "step_output".into(),
+            }),
+        ),
+    ];
+    let view = project(&events).expect("view");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    let node = &view.nodes["big"];
+    assert!(node.pruned, "节点标 pruned");
+    assert!(node.blob.is_none(), "blob 引用清掉");
+    assert_eq!(node.preview.as_deref(), Some("{\"text\":"), "preview 保留");
+    assert!(view.pruned, "run 级 pruned 提示");
+    assert_eq!(view.output, Some(json!({"done": true})), "run 输出不受影响");
+}
+
+/// #801：prune 事件带的 blob 必须与节点当前引用一致；对不上按 journal 损坏拒绝。
+#[test]
+fn output_pruned_with_a_different_blob_is_rejected() {
+    let events = vec![
+        queued(),
+        event(2, EventKind::RunStarted),
+        event(3, started("big", 1)),
+        event(
+            4,
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: "big".into(),
+                attempt: 1,
+                output: None,
+                blob: Some(BlobRef {
+                    id: format!("sha256:{}", "c".repeat(64)),
+                    bytes: 1,
+                }),
+                preview: None,
+                cached: false,
+            }),
+        ),
+        event(
+            5,
+            EventKind::OutputPruned(OutputPruned {
+                scope: PruneScope::Step,
+                node: "big".into(),
+                item: None,
+                blob: Some(BlobRef {
+                    id: format!("sha256:{}", "d".repeat(64)),
+                    bytes: 2,
+                }),
+                reason: "step_output".into(),
+            }),
+        ),
+    ];
+    assert!(matches!(
+        project(&events),
+        Err(ProjectionError::Node { .. })
+    ));
 }

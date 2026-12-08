@@ -79,6 +79,12 @@ pub struct Settings {
     /// 节点/run 输出内联进 journal 事件的字节上限（#798）；默认 8192，
     /// 0 = 一律写 blob，上限 1 MiB，部署档位再夹一次。
     pub flow_output_inline_bytes: Option<u64>,
+    /// 输出保留总开关（#801，`flow_retention`）；默认 true。
+    pub flow_retention: Option<bool>,
+    /// loop 边界 item output 的保留策略（#801）；默认 failed（与 v1 一致）。
+    pub flow_retention_loop_items: Option<LoopItems>,
+    /// run 终态 node output 的保留策略（#801）；默认 keep。
+    pub flow_retention_step_output: Option<StepOutput>,
     /// 一次表达式求值的步数上限（#792）；默认 100000。
     pub flow_eval_max_ops: Option<usize>,
     /// 集合算子一次最多处理的项数（#792）；默认 1000。
@@ -261,9 +267,9 @@ mod values;
 pub use close_action::CloseAction;
 #[cfg_attr(not(feature = "flow"), allow(unused_imports))]
 pub use flow::{
-    EvalSettings, FlowSettings, JournalFsync, JournalOnExceed, JournalSettings,
-    EVAL_MAX_COLLECTION_ITEMS_DEFAULT, EVAL_MAX_OPS_DEFAULT, EVAL_MAX_REDUCE_BYTES_DEFAULT,
-    OUTPUT_INLINE_BYTES_DEFAULT,
+    EvalSettings, FlowSettings, JournalFsync, JournalOnExceed, JournalSettings, LoopItems,
+    RetentionSettings, StepOutput, EVAL_MAX_COLLECTION_ITEMS_DEFAULT, EVAL_MAX_OPS_DEFAULT,
+    EVAL_MAX_REDUCE_BYTES_DEFAULT, OUTPUT_INLINE_BYTES_DEFAULT,
 };
 
 #[cfg(any(test, feature = "http"))]
