@@ -7,8 +7,8 @@
           <button type="button" class="ghost" onclick="FlowV4EditorExpressionHelp()">表达式参考</button>
           <button type="button" class="ghost" onclick="FlowV4EditorRun()">试运行</button>
           <button type="button" class="ghost" id="fv4Stop" onclick="FlowV4EditorStop()" hidden>停止</button>
-          <button type="button" class="ghost" onclick="FlowV4EditorOpenFile()">打开 JSON</button>
-          <button type="button" onclick="FlowV4EditorSave()">下载 JSON</button>
+          <button type="button" class="ghost" onclick="FlowV4EditorOpenFile()">导入</button>
+          <button type="button" onclick="FlowV4EditorSave()">导出</button>
           <button type="button" class="ghost" onclick="FlowV4EditorClose()">关闭</button>
         </div>
       </header>
@@ -38,7 +38,7 @@
       </div>
       <div id="fv4MapDialog"></div>
       <div class="fv4-modal" id="fv4ExprHelp" hidden>
-        <div class="fv4-modal-card" role="dialog" aria-modal="true" aria-label="表达式参考">
+        <div class="fv4-modal-card fv4-modal-wide" role="dialog" aria-modal="true" aria-label="表达式参考">
           <header class="fv4-modal-head">
             <strong class="fv4-modal-title">表达式参考</strong>
             <button type="button" class="ghost fv4-mini fv4-modal-close" onclick="FlowV4EditorExpressionHelp(false)">关闭</button>
