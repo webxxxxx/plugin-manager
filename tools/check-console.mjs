@@ -3676,8 +3676,7 @@ const CHECKS = [
   {
     id: "mapping-fields-rename-in-place-and-delete-on-purpose",
     run(page) {
-      // #879：字段能点开改名（表单与弹框同一状态）、删除只走删除按钮，
-      // 断线只清引用不删字段。
+      // #879：弹框里点字段名可改名、删除只走删除按钮，断线只清引用不删字段。
       const bind = functionBody(page, "bind");
       for (const needle of [
         'data-role="map-key-edit"',
@@ -3693,8 +3692,6 @@ const CHECKS = [
       }
       const target = functionBody(page, "mapTargetRow");
       if (!target.includes('data-action="map-remove"')) throw new Error("弹框字段行没有删除按钮");
-      const formRow = functionBody(page, "mappingRows");
-      if (!formRow.includes('data-action="map-key-edit"')) throw new Error("表单字段名不能点开改名");
       // 断线只清引用：原型方法不是 function 声明，直接查整页那一行。
       if (!page.includes("this.doc.setNodePath(dialog.node, [dialog.section, key], '');")) {
         throw new Error("断开连线还在删字段");
@@ -3709,6 +3706,33 @@ const CHECKS = [
     },
   },
   {
+    id: "form-mapping-row-is-a-text-box",
+    run(page) {
+      // #889：属性表单的字段名是常驻文本框（回车/失焦走 renameMapKey），旧的
+      // 「点字段名进编辑行」只留给映射弹框；类型下拉文案收窄后仍是中文短标签。
+      const formRow = functionBody(page, "mappingRows");
+      for (const needle of [
+        'data-action="map-key-name"',
+        'data-role="map-key-name"',
+        "fv4-map-key-input",
+        "mappingModeOptions(mode)",
+      ]) {
+        if (!formRow.includes(needle)) throw new Error("表单字段名不是常驻文本框: " + needle);
+      }
+      if (formRow.includes('data-action="map-key-edit"')) throw new Error("表单还留着点开改名的按钮");
+      const bind = functionBody(page, "bind");
+      for (const needle of ["commitMapKeyName(target)", 'data-role="map-key-name"']) {
+        if (!bind.includes(needle)) throw new Error("表单改名没有接线: " + needle);
+      }
+      const commit = functionBody(page, "commitMapKeyName");
+      if (!commit.includes("state().renameMapKey(")) throw new Error("提交没有走 renameMapKey");
+      if (!commit.includes("refresh()")) throw new Error("改名后没有重绘，被拒时输入框还原不了");
+    },
+    mutate(page) {
+      return page.replace('data-action="map-key-name"', 'data-action="map-key-edit"');
+    },
+  },
+  {
     id: "map-dialog-rows-do-not-restyle-the-form-rows",
     run(page) {
       // #878：弹框行与属性表单的字段行各用一套类名；表单行第二行放模式/值/
@@ -3718,10 +3742,17 @@ const CHECKS = [
         if (!dialogRows.includes(needle)) throw new Error("弹框行没有自己的类名: " + needle);
       }
       const key = cssRule(page, ".fv4-map-key");
-      if (!key || !/grid-column:1 \/ -1/.test(key)) {
-        throw new Error("字段名没有整行占位");
+      if (!key || /grid-column:1 \/ -1/.test(key)) {
+        throw new Error("整段表达式标签还占整行");
       }
       if (!/white-space:nowrap/.test(key)) throw new Error("字段名还会换行");
+      // #889：属性表单的字段行是一行五列（名字/类型/值/按钮/删除），类型框收窄。
+      const row = cssRule(page, ".fv4-map-row");
+      if (!row || !/grid-template-columns:minmax\(66px,0\.9fr\) 74px/.test(row)) {
+        throw new Error("字段行不是一行五列");
+      }
+      const mode = cssRule(page, ".fv4-map-mode");
+      if (!mode || !/font-size:11px/.test(mode)) throw new Error("类型下拉没有收窄");
       const draft = cssRule(page, ".fv4-map-draft input");
       if (!draft || !/min-height:36px/.test(draft)) {
         throw new Error("新增字段的输入框还太矮");
@@ -3729,7 +3760,10 @@ const CHECKS = [
       if (!cssRule(page, ".fv4-map-item")) throw new Error("弹框行样式丢了");
     },
     mutate(page) {
-      return page.replace(".fv4-map-item { display:grid;", ".fv4-map-row-x { display:grid;");
+      return page.replace(
+        "grid-template-columns:minmax(66px,0.9fr) 74px minmax(0,1.6fr) 26px 26px;",
+        "grid-template-columns:92px minmax(0,1fr) 26px 26px;",
+      );
     },
   },
   {

@@ -1158,6 +1158,31 @@
     );
   }
 
+  // 字段类型下拉的显示文案（#889）：类型框收窄到 74px 后英文 expression 放不下，
+  // 中文三个字刚好；存盘值仍是 field/constant/expression/default。
+  var MAPPING_MODE_LABELS = {
+    field: '字段',
+    constant: '常量',
+    expression: '表达式',
+    default: '默认'
+  };
+
+  function mappingModeOptions(current) {
+    return Object.keys(MAPPING_MODE_LABELS)
+      .map(function (value) {
+        return (
+          '<option value="' +
+          attr(value) +
+          '"' +
+          (value === current ? ' selected' : '') +
+          '>' +
+          esc(MAPPING_MODE_LABELS[value]) +
+          '</option>'
+        );
+      })
+      .join('');
+  }
+
   function mappingRows(state, node, field, section, mapping) {
     // null/undefined 是「还没配映射」，不是非法结构；按空对象展示，避免
     // 文本框里出现字面量 null 和一句吓人的类型错误。
@@ -1179,13 +1204,12 @@
     // 一行「表达式」，弹框读写整个 section。
     if (mappingKeys.length === 1 && mappingKeys[0].charAt(0) === '$') {
       return (
-        '<div class="fv4-map-row fv4-map-target" data-map-target="1" data-node="' +
+        '<div class="fv4-map-row fv4-map-row-whole fv4-map-target" data-map-target="1" data-node="' +
         attr(node.id) +
         '" data-section="' +
         attr(section) +
         '" data-key="">' +
         '<code class="fv4-map-key">表达式</code>' +
-        '<span class="fv4-tag">expression</span>' +
         '<div class="fv4-map-slot"><input class="fv4-inline" data-action="map-value" data-node="' +
         attr(node.id) +
         '" data-section="' +
@@ -1194,7 +1218,7 @@
         attr(jsonInline(mapping)) +
         '" placeholder=\'{"$from": "/nodes/a/out"}\'></div>' +
         exprViewButton(node, section, '') +
-        '<span></span></div>'
+        '</div>'
       );
     }
     return mappingKeys
@@ -1264,13 +1288,6 @@
               '" data-key="' +
               attr(key) +
               '" title="引用参数" aria-label="引用参数">⤴</button>';
-        if (keyEditing(state, node, section, key, 'form')) {
-          return (
-            '<div class="fv4-map-row fv4-map-key-edit">' +
-            mapKeyEditControls(node, section, key, state.keyEdit.name) +
-            '</div>'
-          );
-        }
         return (
           '<div class="fv4-map-row' +
           (flagged ? ' fv4-flagged' : '') +
@@ -1281,24 +1298,25 @@
           '" data-key="' +
           attr(key) +
           '">' +
-          // 字段名可点开改名（#879）。
-          '<button type="button" class="fv4-map-key" data-action="map-key-edit" data-node="' +
+          // 字段名常驻文本框（#889）：一行动作，回车或失焦提交；换名由
+          // `renameMappingKey` 原位重排并搬 out 指针（#881）。
+          '<input class="fv4-inline fv4-map-key-input" data-action="map-key-name" data-role="map-key-name" data-type="string" data-node="' +
           attr(node.id) +
           '" data-section="' +
           attr(section) +
           '" data-key="' +
           attr(key) +
-          '" title="点击改字段名">' +
-          esc(key) +
-          '</button>' +
-          '<select data-action="map-mode" data-node="' +
+          '" value="' +
+          attr(key) +
+          '" aria-label="字段名" title="改字段名后按回车或点别处提交">' +
+          '<select class="fv4-map-mode" data-action="map-mode" data-node="' +
           attr(node.id) +
           '" data-section="' +
           attr(section) +
           '" data-key="' +
           attr(key) +
           '" data-type="string">' +
-          options(['field', 'constant', 'expression', 'default'], mode) +
+          mappingModeOptions(mode) +
           '</select>' +
           '<div class="fv4-map-slot">' +
           control +
@@ -1389,14 +1407,11 @@
   // 排序只影响观感：同类来源挨在一起，图标自己会说明是什么。
   var MAP_SOURCE_ORDER = ['nodes', 'reply', 'frame', 'input', 'params', 'const'];
 
-  /// 这个字段是不是正在**这个表面**上改名（#879/#880）：表单与弹框共用一份
-  /// 状态，但只允许发起改名的那个表面渲染输入框。
-  function keyEditing(state, node, section, key, surface) {
+  /// 这个字段是不是正在弹框里改名（#879）：属性表单的字段名是常驻文本框
+  /// （#889），不再共用这份编辑状态，所以只剩弹框这一个表面。
+  function keyEditing(state, node, section, key) {
     var edit = state.keyEdit;
-    if (!edit || edit.node !== node.id || edit.section !== section || edit.from !== key) {
-      return false;
-    }
-    return surface === undefined || edit.surface === surface;
+    return !!edit && edit.node === node.id && edit.section === section && edit.from === key;
   }
 
   function mapKeyEditControls(node, section, key, value) {
@@ -1464,7 +1479,7 @@
   }
 
   function mapTargetRow(state, node, section, key, wire, mapped) {
-    if (keyEditing(state, node, section, key, 'dialog')) {
+    if (keyEditing(state, node, section, key)) {
       return (
         '<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit">' +
         mapKeyEditControls(node, section, key, state.keyEdit.name) +
