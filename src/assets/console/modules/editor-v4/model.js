@@ -329,6 +329,48 @@
     return this;
   };
 
+  /// 节点 id 的合法性（#871）：非空、不含 `/` 与 `#`（帧 id 语法）、本定义内唯一。
+  /// `exceptId` 是正在改名的节点（改成自己视为合法）。
+  FlowV4Doc.prototype.nodeIdProblem = function (nextId, exceptId) {
+    var id = String(nextId === undefined || nextId === null ? '' : nextId).trim();
+    if (!id) return 'id 不能为空';
+    if (/[\/#]/.test(id)) return 'id 不能包含 / 或 #';
+    var taken = this.nodeIds().some(function (other) {
+      return other === id && other !== exceptId;
+    });
+    if (taken) return '已有节点叫 ' + id;
+    return '';
+  };
+
+  /// 改节点 id（#871）：节点、所有图的 `edges[].from/to`、layout 位置一起搬。
+  FlowV4Doc.prototype.renameNode = function (id, nextId) {
+    var node = this.node(id);
+    if (!node) throw new Error('节点 ' + id + ' 不存在');
+    var next = String(nextId === undefined || nextId === null ? '' : nextId).trim();
+    var problem = this.nodeIdProblem(next, id);
+    if (problem) throw new Error(problem);
+    if (next === id) return node;
+    node.id = next;
+    // id 全局唯一，跨 body 重写边也安全。
+    (function rewrite(graph) {
+      if (!isObject(graph)) return;
+      (graph.edges || []).forEach(function (edge) {
+        if (edge.from === id) edge.from = next;
+        if (edge.to === id) edge.to = next;
+      });
+      (graph.nodes || []).forEach(function (each) {
+        if (isObject(each.body)) rewrite(each.body);
+      });
+    })(this.doc.graph);
+    var layout = this.doc.layout;
+    if (isObject(layout) && isObject(layout.positions) && layout.positions[id]) {
+      layout.positions[next] = layout.positions[id];
+      delete layout.positions[id];
+    }
+    this.dirty = true;
+    return node;
+  };
+
   FlowV4Doc.prototype.position = function (id) {
     var layout = isObject(this.doc.layout) ? this.doc.layout : null;
     var position = layout && layout.positions ? layout.positions[id] : null;

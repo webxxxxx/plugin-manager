@@ -1135,6 +1135,14 @@ function run() {
       state.render().inspector.includes('data-action="insert-expr"'),
       "edge when has insert-operator select"
     );
+    // #871：节点检查器顶部能改 id。
+    const idState = newState();
+    const idNode = idState.addNode("task");
+    idState.selectNode(idNode.id);
+    assert.ok(
+      idState.render().inspector.includes('data-action="set-node-id"'),
+      "node inspector offers an editable id"
+    );
   }
 
   // ---- 整个 out 是表达式 / field 手填任意指针 --------------------------

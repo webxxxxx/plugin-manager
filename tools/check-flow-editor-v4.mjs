@@ -479,6 +479,26 @@ async function run() {
   }
 }
 
+
+// #871：改节点 id —— 唯一性、非法字符、边引用与 layout 一起搬。
+{
+  const doc = newDoc();
+  const fetch = doc.addNode("task", { id: "fetch", uses: "http.get@1" });
+  const summary = doc.addNode("value", { id: "summary", out: {} });
+  doc.addEdge({ from: fetch.id, to: summary.id });
+  doc.moveNode("fetch", 10, 20);
+  assert.equal(doc.nodeIdProblem("fetch", "fetch"), "");
+  assert.match(doc.nodeIdProblem("summary", "fetch"), /已有节点/);
+  assert.match(doc.nodeIdProblem("", "fetch"), /不能为空/);
+  assert.match(doc.nodeIdProblem("a/b", "fetch"), /不能包含/);
+  assert.throws(() => doc.renameNode("fetch", "summary"), /已有节点/);
+  assert.equal(doc.renameNode("fetch", "load").id, "load");
+  assert.equal(doc.node("fetch"), null);
+  assert.equal(doc.doc.graph.edges[0].from, "load");
+  assert.deepEqual({ ...doc.position("load") }, { x: 10, y: 20 });
+  assert.equal(doc.position("fetch"), null);
+}
+
 await run();
 console.log("flow-editor-v4: ok");
 

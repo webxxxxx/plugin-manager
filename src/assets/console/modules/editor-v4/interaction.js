@@ -791,6 +791,19 @@
     return raw;
   }
 
+  /// 改节点 id（#871）：非法（空 / 含 / 或 # / 重名）只提示，不改文档。
+  FlowV4EditorState.prototype.renameNode = function (id, nextId) {
+    try {
+      this.doc.renameNode(id, nextId);
+    } catch (error) {
+      this.setMessage(String(error && error.message ? error.message : error), true);
+      return false;
+    }
+    this.selection = { kind: 'node', id: String(nextId).trim() };
+    this.setMessage('节点 id 已改为 ' + this.selection.id);
+    return true;
+  };
+
   FlowV4EditorState.prototype.setNodeValue = function (id, path, type, raw) {
     var node = this.doc.node(id);
     if (!node) throw new Error('节点 ' + id + ' 不存在');
