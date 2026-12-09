@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 mod blob;
 mod config;
+mod doc;
 mod reader;
 mod store;
 #[cfg(test)]

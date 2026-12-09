@@ -16,8 +16,7 @@ mod host;
 mod log;
 mod worker;
 
-use std::collections::BTreeMap;
-use std::io::Write;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -287,9 +286,9 @@ impl FlowRuntime {
             return Err(StartError::Busy(self.max_runs));
         }
         let (run_id, log) = self.create_run(&doc, &params, &request)?;
-        if let Err(error) = self.pin_doc(&run_id, &doc) {
+        if let Err(error) = self.journal.put_doc(&run_id, &doc) {
             self.discard(&run_id);
-            return Err(StartError::Io(error));
+            return Err(StartError::Io(error.to_string()));
         }
         let flow_id = doc.id.clone();
         let flow_version = doc.version.clone();
@@ -310,11 +309,15 @@ impl FlowRuntime {
     }
 
     /// 进程重启后把未结束的 run 接上：重放 journal、读回起跑时的文档快照。
+    ///
+    /// 只接**根 run**：子 run 不单独起 worker（会和父 run 的引擎双写同一份
+    /// journal），由父 run 恢复时打开；journal 缺失/损坏按父 run 的 ADR-0055 裁决。
     pub fn recover(&mut self) {
         let catalog = self.flows.catalog();
+        let known: BTreeSet<String> = self.journal.list_runs().into_iter().collect();
         let mut resumable = Vec::new();
-        for run_id in self.journal.list_runs() {
-            let view = match crate::flow::runlog::replay(&self.journal, &run_id) {
+        for run_id in &known {
+            let view = match crate::flow::runlog::replay(&self.journal, run_id) {
                 Ok(view) => view,
                 Err(error) => {
                     record(
@@ -331,10 +334,13 @@ impl FlowRuntime {
             if view.status.is_terminal() {
                 continue;
             }
-            let doc = match self.pinned_doc(&run_id) {
+            if self.is_child_run(run_id, &known) {
+                continue;
+            }
+            let doc = match self.journal.get_doc(run_id) {
                 Some(doc) => doc,
                 None => {
-                    self.fail_orphan(&run_id, "flow_missing", "run 的文档快照不见了，无法恢复");
+                    self.fail_orphan(run_id, "flow_missing", "run 的文档快照不见了，无法恢复");
                     continue;
                 }
             };
@@ -342,14 +348,14 @@ impl FlowRuntime {
                 Ok(plan) => plan,
                 Err(issues) => {
                     self.fail_orphan(
-                        &run_id,
+                        run_id,
                         "invalid",
                         &format!("恢复时文档校验失败：{issues:?}"),
                     );
                     continue;
                 }
             };
-            let log = match RunLog::open(&self.journal, &run_id) {
+            let log = match RunLog::open(&self.journal, run_id) {
                 Ok(log) => log,
                 Err(error) => {
                     record(
@@ -363,7 +369,7 @@ impl FlowRuntime {
                     continue;
                 }
             };
-            resumable.push((run_id, view, doc, plan, log));
+            resumable.push((run_id.clone(), view, doc, plan, log));
         }
         // 唤起通知先于恢复：平台侧的状态外化在 journal 之前，恢复本身仍以
         // journal 为权威（DEP-2 / ADR-0064）。
@@ -871,7 +877,7 @@ impl FlowRuntime {
                 return Err(ControlError::Io(error.to_string()));
             }
         };
-        let _ = std::fs::remove_file(self.pinned_path(run));
+        let _ = self.journal.remove_doc(run);
         self.hub.forget(run);
         if !removed {
             return Err(ControlError::UnknownRun(run.to_string()));
@@ -913,7 +919,7 @@ impl FlowRuntime {
             }
             match self.journal.remove(&run) {
                 Ok(_) => {
-                    let _ = std::fs::remove_file(self.pinned_path(&run));
+                    let _ = self.journal.remove_doc(&run);
                     self.hub.forget(&run);
                     self.log.line(
                         Level::Info,
@@ -1008,6 +1014,9 @@ impl FlowRuntime {
             params: Some(params.clone()),
             trigger: request.trigger.clone(),
             bindings: Some(request.bindings.clone()),
+            // 控制面只起根 run；子 run 由父 run 的引擎在 `open_child_log`
+            // 里建，`parent` 指向父 run。
+            parent: None,
         };
         for _ in 0..8 {
             let run_id = self.next_run_id();
@@ -1091,36 +1100,30 @@ impl FlowRuntime {
         }
     }
 
-    /// 起跑失败时把刚建的 journal 清掉，不留一条永远 queued 的 run。
+    /// 起跑失败时把刚建的 journal 与文档快照清掉，不留一条永远 queued 的 run。
     fn discard(&mut self, run: &str) {
         if let Err(error) = self.journal.remove(run) {
             let detail = format!("run {run}: 起跑失败后清理运行数据失败：{error}");
             record(Level::Warn, &detail);
             self.log.line(Level::Warn, &detail);
         }
-        let _ = std::fs::remove_file(self.pinned_path(run));
+        let _ = self.journal.remove_doc(run);
     }
 
-    fn pinned_path(&self, run: &str) -> PathBuf {
-        self.journal.root().join(format!("{run}.flow.json"))
+    /// 子 run 判定：`run.queued` 还在就以事件里的 parent 为准；被 compact
+    /// 折叠掉时用同一 journal 根里现存的 run id 反推父子关系。
+    fn is_child_run(&self, run: &str, known: &BTreeSet<String>) -> bool {
+        let queued = self
+            .journal
+            .read(run)
+            .ok()
+            .and_then(|read| crate::flow::runlog::queued_parent(&read));
+        match queued {
+            Some(parent) => parent.is_some(),
+            None => crate::flow::runlog::parent_by_run_id(run, known).is_some(),
+        }
     }
 
-    /// run 起跑时把文档冻结在 journal 目录旁边：恢复用的是这份快照，
-    /// 不是「当前目录里同 id 的那份」（后者可能已经被改过）。
-    fn pin_doc(&self, run: &str, doc: &FlowDoc) -> Result<(), String> {
-        std::fs::create_dir_all(self.journal.root()).map_err(|error| error.to_string())?;
-        let bytes = serde_json::to_vec_pretty(doc).map_err(|error| error.to_string())?;
-        let path = self.pinned_path(run);
-        let mut file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
-        file.write_all(&bytes).map_err(|error| error.to_string())?;
-        file.sync_all().map_err(|error| error.to_string())
-    }
-
-    fn pinned_doc(&self, run: &str) -> Option<FlowDoc> {
-        let bytes = std::fs::read(self.pinned_path(run)).ok()?;
-        let value: Value = serde_json::from_slice(&bytes).ok()?;
-        crate::flow::validate::parse(value).ok()
-    }
     /// 恢复不了的 run 落一个终态，别让它永远挂在 queued/running 上。
     fn fail_orphan(&mut self, run: &str, class: &str, detail: &str) {
         self.log.line(
@@ -1215,5 +1218,7 @@ fn lock(view: &Mutex<RunView>) -> std::sync::MutexGuard<'_, RunView> {
     view.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod tests;

@@ -17,6 +17,7 @@ fn queued() -> Event {
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         }),
     )
 }

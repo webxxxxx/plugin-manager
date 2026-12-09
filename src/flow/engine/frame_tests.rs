@@ -98,6 +98,7 @@ fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
             params: None,
             trigger: None,
             bindings,
+            parent: None,
         },
         AT,
     )
@@ -232,6 +233,7 @@ fn a_human_in_a_map_body_resumes_and_reads_outer_scope() {
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         },
         AT,
     )
@@ -365,6 +367,7 @@ fn a_recurse_body_resumes_from_the_paused_frame() {
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         },
         AT,
     )
@@ -607,7 +610,7 @@ fn a_subflow_pause_propagates_to_the_parent() {
     assert_eq!(view.status, RunStatus::Paused);
     assert_eq!(view.pause_reason, Some(PauseReason::WaitInput));
     assert_eq!(view.pause_node.as_deref(), Some("s"));
-    assert_eq!(view.child_run.as_deref(), Some("r-1.s.1.demo"));
+    assert_eq!(view.child_run.as_deref(), Some("r-1.s.1.child"));
     assert_eq!(view.child_wait_id.as_deref(), Some("ask#1"));
     let wait_id = view.wait_id.clone().expect("parent wait id");
 
@@ -623,7 +626,7 @@ fn a_subflow_pause_propagates_to_the_parent() {
     .expect("submit");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!({"r": true})));
-    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.demo").expect("child");
+    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.child").expect("child");
     assert_eq!(child_view.status, RunStatus::Succeeded);
 }
 
@@ -656,7 +659,7 @@ fn a_subflow_pause_survives_a_parent_reopen() {
     env.catalog = Some(&catalog);
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("still paused");
     assert_eq!(view.status, RunStatus::Paused);
-    assert_eq!(view.child_run.as_deref(), Some("r-1.s.1.demo"));
+    assert_eq!(view.child_run.as_deref(), Some("r-1.s.1.child"));
     let view = submit(
         &mut log,
         &parent,
@@ -704,7 +707,7 @@ fn a_nested_subflow_pause_routes_through_each_run() {
     env.catalog = Some(&catalog);
 
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
-    assert_eq!(view.child_run.as_deref(), Some("r-1.s.1.demo"));
+    assert_eq!(view.child_run.as_deref(), Some("r-1.s.1.child"));
     let wait_id = view.wait_id.clone().expect("wait");
     let view = submit(
         &mut log,
@@ -718,9 +721,9 @@ fn a_nested_subflow_pause_routes_through_each_run() {
     .expect("submit");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!({"r": true})));
-    let child = crate::flow::runlog::replay(&store, "r-1.s.1.demo").expect("child");
+    let child = crate::flow::runlog::replay(&store, "r-1.s.1.child").expect("child");
     assert_eq!(child.status, RunStatus::Succeeded);
-    let grand = crate::flow::runlog::replay(&store, "r-1.s.1.demo.g.1.demo").expect("grand");
+    let grand = crate::flow::runlog::replay(&store, "r-1.s.1.child.g.1.grand").expect("grand");
     assert_eq!(grand.status, RunStatus::Succeeded);
 }
 
@@ -747,7 +750,7 @@ fn a_child_timeout_fails_the_parent_subflow_node() {
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("timeout");
     assert_eq!(view.status, RunStatus::Failed);
     assert_eq!(view.nodes["s"].state, NodeState::Failed);
-    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.demo").expect("child");
+    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.child").expect("child");
     assert_eq!(child_view.status, RunStatus::Failed);
 }
 
@@ -770,7 +773,7 @@ fn a_cancelled_parent_cancels_the_paused_child() {
     drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
     let view = cancel(&mut log, Some("user".into()), AT).expect("cancel");
     assert_eq!(view.status, RunStatus::Cancelled);
-    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.demo").expect("child");
+    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.child").expect("child");
     assert_eq!(child_view.status, RunStatus::Cancelled);
 }
 
@@ -801,7 +804,7 @@ fn a_child_interrupted_crash_is_decided_through_the_parent() {
     {
         let mut child_log = RunLog::create(
             &store,
-            "r-1.s.1.demo",
+            "r-1.s.1.child",
             RunQueued {
                 flow: "demo".into(),
                 version: "1.0.0".into(),
@@ -809,6 +812,7 @@ fn a_child_interrupted_crash_is_decided_through_the_parent() {
                 params: None,
                 trigger: None,
                 bindings: None,
+                parent: Some("r-1".into()),
             },
             AT,
         )
@@ -849,7 +853,7 @@ fn a_child_interrupted_crash_is_decided_through_the_parent() {
     let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
     assert_eq!(view.status, RunStatus::Paused);
     assert_eq!(view.pause_reason, Some(PauseReason::Interrupted));
-    assert_eq!(view.child_run.as_deref(), Some("r-1.s.1.demo"));
+    assert_eq!(view.child_run.as_deref(), Some("r-1.s.1.child"));
 
     let view = recover(
         &mut log,
@@ -865,7 +869,7 @@ fn a_child_interrupted_crash_is_decided_through_the_parent() {
     .expect("recover");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(calls.borrow().len(), 2);
-    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.demo").expect("child");
+    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.child").expect("child");
     assert_eq!(child_view.nodes["t"].attempts, 2);
     assert_eq!(child_view.status, RunStatus::Succeeded);
 }
@@ -991,6 +995,7 @@ fn a_subflow_inside_a_map_body_gets_one_child_per_item() {
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         },
         AT,
     )
@@ -1005,7 +1010,7 @@ fn a_subflow_inside_a_map_body_gets_one_child_per_item() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!([{"v": 1}, {"v": 2}])));
     for (prefix, expected) in [("m#1", 1), ("m#2", 2)] {
-        let run_id = format!("r-4.{prefix}%2Fs.1.demo");
+        let run_id = format!("r-4.{prefix}%2Fs.1.child");
         let child = crate::flow::runlog::replay(&store, &run_id).expect(&run_id);
         assert_eq!(child.status, RunStatus::Succeeded);
         assert_eq!(child.output, Some(json!({"v": expected})));

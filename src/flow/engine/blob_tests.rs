@@ -106,6 +106,7 @@ fn log_for(store: &JournalStore, run_id: &str, flow: &str, input: Option<Value>)
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         },
         AT,
     )

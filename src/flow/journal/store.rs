@@ -27,7 +27,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// 一个数据目录下的 journal 根。构造不碰磁盘；`writer` 才打开 run 的文件。
 #[derive(Clone)]
 pub struct JournalStore {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     config: JournalConfig,
 }
 
@@ -39,7 +39,7 @@ impl JournalStore {
         }
     }
 
-    /// journal 根目录；控制面把 run 的文档快照放在它旁边。
+    /// journal 根目录；blob 目录与 run 的文档快照都在它下面。
     pub fn root(&self) -> &Path {
         &self.root
     }

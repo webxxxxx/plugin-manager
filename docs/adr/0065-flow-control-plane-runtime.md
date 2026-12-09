@@ -51,6 +51,14 @@ run 起点解析一次、写 `run.bound`，飞行中不替换、不 fallback。
 `<journal-root>/<run>.flow.json`：恢复用的是这份快照，不是「当前目录里同 id
 的那份」——定义改了、删了都不影响已起的 run（§2.5「不可变版本」）。
 
+子 run 同样在起跑时冻结自己的文档快照（`run.queued.parent` 记父 run id，根
+run 不写），已有子 run 重开不覆盖。`FlowRuntime::recover` **只恢复根 run**：
+子 run 不单独起 worker，由父 run 的引擎打开并驱动（子 run 的 `journal` 仍是
+恢复它的依据），否则父子两个线程会双写同一份 journal。`run.queued` 被 compact
+折叠进 snapshot 时，按子 run id 的父前缀在现存 run 里反推父子关系。子 run 的
+journal 缺失/损坏由父 run 的 ADR-0055 §5/§6 路径裁决，不会因为「找不到文档
+快照」被 `fail_orphan` 判死。
+
 journal 根是 `<data>/flow-runs-v4`，与 v1 的 `<data>/flow-runs/` 分开扫描，
 不迁移、不兼容。SSE 的 `Last-Event-ID` 就是 journal 的 `seq`。
 

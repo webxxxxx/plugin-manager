@@ -95,6 +95,7 @@ fn run_log(store: &JournalStore, input: Value, bindings: Option<Value>) -> RunLo
             params: None,
             trigger: None,
             bindings,
+            parent: None,
         },
         AT,
     )
@@ -684,6 +685,7 @@ fn bound_and_in_flight(store: &JournalStore, provider: &str, effect: Effect, ide
             params: None,
             trigger: None,
             bindings: Some(bindings(&[("echo@1", provider)])),
+            parent: None,
         },
         AT,
     )
@@ -1047,6 +1049,7 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
                 params: None,
                 trigger: None,
                 bindings: Some(bindings(&[("echo@1", "test:echo")])),
+                parent: None,
             },
             AT,
         )

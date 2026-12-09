@@ -117,6 +117,12 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 每流可有 `recovery: auto | pause | fail` 覆盖默认；默认 pause，与 ADR-0052
 「副作用不可撤销」一致。
 
+**v4 落地（#820）**：子 run 与根 run 一样在起跑时把文档冻结在
+`<journal-root>/<run>.flow.json`，`run.queued.parent` 记父 run id（根 run 不写）。
+daemon 重启时 `FlowRuntime::recover` 只接根 run；子 run 不单独起 worker，由父 run
+的引擎按暂停坐标打开并驱动，避免与父 run 双写同一份子 journal。定义在子 run
+起跑后被改/删也不影响恢复——父 run 用快照编译，不再读当前 `flows/` 的定义。
+
 ### 6. 操作员恢复
 
 新命令：

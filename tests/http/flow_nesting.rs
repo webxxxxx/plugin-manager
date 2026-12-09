@@ -134,6 +134,18 @@ fn kill_and_restart(sandbox: &mut Sandbox) {
     sandbox.start_daemon();
 }
 
+/// 删除一条 flow 的定义（run 记录不动）。
+fn delete_definition(address: &str, id: &str) -> Response {
+    request(address, "DELETE", &format!("/api/v1/flows/{id}"), "", b"")
+}
+
+/// 编排日志全文；子 run 有没有被误判 `flow_missing` 看这里。
+fn flows_log(address: &str) -> String {
+    let tail = raw_request(address, "GET", "/api/v1/flows/logs?lines=500", "", b"");
+    assert_eq!(tail.status, 200, "{}", String::from_utf8_lossy(&tail.body));
+    String::from_utf8(tail.body).expect("utf8 flows log")
+}
+
 fn human_flow(id: &str) -> Value {
     json!({
         "ir": "flow/2.0",
@@ -743,4 +755,176 @@ fn a_killed_daemon_reports_a_nested_in_flight_call_as_interrupted() {
     assert_eq!(finished["output"], json!({"ok": true}));
     assert_eq!(finished["nodes"]["slow"]["attempts"], 1);
     assert_eq!(finished["nodes"]["done"]["attempts"], 1);
+}
+
+/// N11（subflow 版）：子流里的慢 provider 在飞时硬杀 daemon → 重启。
+///
+/// 子 run 有自己的冻结文档、由父 run 驱动；`recover` 不单独恢复它，所以不能
+/// 出现 `flow_missing`/failed（日志与 run 列表都不许有），也不另开 worker。
+/// 父 run 落 `paused(interrupted)`，operator success 后输出精确；子 run id 与
+/// attempts 不变，没有重复派发。
+#[test]
+fn a_killed_daemon_keeps_an_in_flight_subflow_run_out_of_recovery() {
+    let (mut sandbox, address) = daemon_with_web_event_plugin(0x6b);
+    let child = json!({
+        "ir": "flow/2.0", "id": "n11-child", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [
+            {"id": "slow", "kind": "task", "uses": "slow@1", "out": {"ok": true}},
+            {"id": "done", "kind": "value",
+             "out": {"ok": {"$from": "/nodes/slow/out/ok"}}}
+        ], "edges": [{"from": "slow", "to": "done"}]}
+    });
+    let root = json!({
+        "ir": "flow/2.0", "id": "n11-root", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [
+            {"id": "start", "kind": "value", "out": {}},
+            // 只为声明 slow@1 绑定：子 run 继承父 run 的解析结果。
+            {"id": "warm", "kind": "task", "uses": "slow@1"},
+            {"id": "s", "kind": "subflow", "flow": "n11-child",
+             "out": {"ok": {"$from": "/reply/ok"}}}
+        ], "edges": [
+            {"from": "start", "to": "warm", "when": false},
+            {"from": "start", "to": "s"}
+        ]}
+    });
+    assert_eq!(put_definition(&address, "n11-child", &child).status, 200);
+    assert_eq!(put_definition(&address, "n11-root", &root).status, 200);
+    let started = request(
+        &address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &body(&json!({
+            "flow": "n11-root",
+            "bindings": {"slow@1": {"provider": "demo"}},
+            "input": {}
+        })),
+    );
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let child_run = format!("{run}.s.1.n11-child");
+
+    // slow 已写 node.started（窗口确定）；在 provider 睡完前硬杀。
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        "subflow slow call was never dispatched",
+        Duration::from_secs(20),
+        || {
+            *last.borrow_mut() = run_record(&address, &child_run);
+            last.borrow()["nodes"]["slow"]["state"] == "started"
+        },
+        || format!("last child: {}", last.borrow()),
+    );
+    kill_and_restart(&mut sandbox);
+    let address = sandbox.wait_for_http();
+
+    let paused = wait_for_pause(&sandbox, &address, &run, "interrupted", None);
+    assert_eq!(paused["pause_node"], "s");
+    // 子 run 没有被 recover 误判：状态不是 failed、没有 error，日志里也没有
+    // `flow_missing`；它仍然只此一条，slow 的 attempt 不变。
+    let child_after = run_record(&address, &child_run);
+    assert_ne!(child_after["status"], "failed", "{child_after}");
+    assert!(child_after.get("error").is_none(), "{child_after}");
+    assert_eq!(run_ids(&address, "n11-child"), vec![child_run.clone()]);
+    assert_eq!(child_after["nodes"]["slow"]["attempts"], 1, "{child_after}");
+    let log = flows_log(&address);
+    assert!(
+        !log.contains("flow_missing"),
+        "子 run 被误判 flow_missing：{log}"
+    );
+
+    // operator success：补上子流节点这次派发的 mapped output，父 run 继续收口。
+    let decided = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/recover"),
+        "application/json",
+        &body(&json!({"node": "s", "action": "success", "output": {"ok": true}})),
+    );
+    assert_eq!(decided.status, 202, "{}", decided.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    // 两个 sink：warm 被 `when: false` 跳过，输出只收 s。
+    assert_eq!(finished["output"], json!({"s": {"ok": true}}));
+    assert_eq!(finished["nodes"]["s"]["attempts"], 1);
+    // 恢复不重派子流：child run id、attempt 都不变，也没有新 child。
+    assert_eq!(run_ids(&address, "n11-child"), vec![child_run.clone()]);
+    assert_eq!(
+        run_record(&address, &child_run)["nodes"]["slow"]["attempts"],
+        1
+    );
+}
+
+/// 子流定义在起跑后被删：daemon 重启后父 run 用子 run 起跑时冻结的文档恢复
+/// 并完成，输出与旧定义一致。
+#[test]
+fn a_restarted_subflow_uses_the_pinned_document_after_the_definition_is_deleted() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let child = json!({
+        "ir": "flow/2.0", "id": "pinned-child", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [
+            {"id": "ask", "kind": "human", "form": {"schema": {
+                "type": "object", "required": ["ok"],
+                "additionalProperties": false,
+                "properties": {"ok": {"type": "boolean"}}
+            }}},
+            {"id": "done", "kind": "value",
+             "out": {"ok": {"$from": "/nodes/ask/out/ok"}}}
+        ], "edges": [{"from": "ask", "to": "done"}]}
+    });
+    let root = json!({
+        "ir": "flow/2.0", "id": "pinned-root", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{"id": "s", "kind": "subflow", "flow": "pinned-child",
+                             "out": {"r": {"$from": "/reply/ok"}}}], "edges": []}
+    });
+    assert_eq!(put_definition(&address, "pinned-child", &child).status, 200);
+    assert_eq!(put_definition(&address, "pinned-root", &root).status, 200);
+    let started = start_run(&address, "pinned-root", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    let paused = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let wait_id = wait_id_of(&paused);
+    let child_run = paused["child_run"].as_str().expect("child").to_string();
+    assert_eq!(child_run, format!("{run}.s.1.pinned-child"));
+
+    // 子流定义在起跑后被删：恢复只能靠子 run 的文档快照。
+    let deleted = delete_definition(&address, "pinned-child");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(
+        request(
+            &address,
+            "GET",
+            "/api/v1/flows/pinned-child/definition",
+            "",
+            b""
+        )
+        .status,
+        404
+    );
+
+    kill_and_restart(&mut sandbox);
+    let address = sandbox.wait_for_http();
+    let recovered = request_when_ready(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
+    assert_eq!(recovered.status, 200, "{}", recovered.body);
+    assert_eq!(recovered.body["status"], "paused");
+    assert_eq!(recovered.body["wait_id"], json!(wait_id));
+    assert_eq!(recovered.body["child_run"], json!(child_run));
+
+    let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"r": true}));
+    assert_eq!(finished["nodes"]["s"]["attempts"], 1);
+    let child_record = run_record(&address, &child_run);
+    assert_eq!(child_record["status"], "succeeded", "{child_record}");
+    assert_eq!(child_record["output"], json!({"ok": true}));
+    assert_eq!(child_record["nodes"]["done"]["attempts"], 1);
+    assert_eq!(run_ids(&address, "pinned-child"), vec![child_run]);
 }

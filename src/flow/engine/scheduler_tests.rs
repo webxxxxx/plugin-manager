@@ -3,9 +3,7 @@
 //! P1-C 的线性执行测试在 `tests.rs`；这里只覆盖「整张图」的行为，router 用
 //! 一个最小的 fake，绑定解析固定成功（绑定本身由 `tests.rs` 覆盖）。
 
-use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use serde_json::{json, Value};
 
@@ -133,6 +131,7 @@ fn queued(input: Value) -> RunQueued {
         params: None,
         trigger: None,
         bindings: None,
+        parent: None,
     }
 }
 
@@ -705,7 +704,7 @@ fn a_subflow_runs_a_child_run_from_the_catalog() {
     .expect("run");
     assert_eq!(view.nodes["s"].output, Some(json!({"r": 7})));
 
-    let child_view = replay(&fixture.store, "r-1.s.1.demo").expect("child journal");
+    let child_view = replay(&fixture.store, "r-1.s.1.child").expect("child journal");
     assert_eq!(child_view.status, RunStatus::Succeeded);
     assert_eq!(child_view.output, Some(json!({"y": 7})));
 }

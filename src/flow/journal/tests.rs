@@ -47,6 +47,7 @@ fn queued() -> EventKind {
         params: None,
         trigger: None,
         bindings: None,
+        parent: None,
     })
 }
 
@@ -184,6 +185,7 @@ fn big_queued() -> EventKind {
         params: None,
         trigger: None,
         bindings: None,
+        parent: None,
     })
 }
 
@@ -220,6 +222,7 @@ fn the_event_size_cap_is_fixed_by_the_run_configuration() {
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         })
     };
 
@@ -534,4 +537,35 @@ fn gc_keeps_a_digest_referenced_by_the_run_output() {
     writer.commit().expect("commit");
     assert_eq!(store.gc_run_blobs("r-1").expect("gc"), 0);
     assert_eq!(store.read_blob("r-1", &id).expect("run output ref"), bytes);
+}
+
+/// 文档快照（#820）：按 `<run>.flow.json` 落盘、读回原样的文档；删除幂等，
+/// 非法 run id 不落盘。
+#[test]
+fn a_run_document_snapshot_round_trips_and_removes() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let doc = crate::flow::validate::parse(json!({
+        "ir": "flow/2.0",
+        "id": "demo",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": [{"id": "v", "kind": "value", "out": {"n": 1}}], "edges": []}
+    }))
+    .expect("doc");
+    store.put_doc("r-1", &doc).expect("put doc");
+    assert_eq!(store.get_doc("r-1"), Some(doc.clone()));
+    assert!(
+        std::path::Path::new(&dir.0).join("r-1.flow.json").is_file(),
+        "快照路径是 <journal-root>/<run>.flow.json"
+    );
+    assert_eq!(store.get_doc("r-2"), None, "没有快照的 run 返回 None");
+    store.remove_doc("r-1").expect("remove doc");
+    assert_eq!(store.get_doc("r-1"), None);
+    store.remove_doc("r-1").expect("remove 幂等");
+    assert!(
+        store.put_doc("../escape", &doc).is_err(),
+        "非法 run id 不落盘"
+    );
 }
