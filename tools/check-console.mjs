@@ -4539,16 +4539,63 @@ const CHECKS = [
       if (cell.includes("无自动触发器")) {
         throw new Error("a flow without triggers still writes an empty placeholder");
       }
-      const chip = functionBody(page, "triggerChip");
-      for (const needle of ["trigger.kind", "trigger.cron", "trigger.tz"]) {
-        if (!chip.includes(needle)) throw new Error("a trigger chip lost " + needle);
-      }
-      return "a flow without triggers shows an empty cell; chips carry kind/cron/tz when present";
+      return "a flow without triggers shows an empty cell; trigger details live in the chip title (checked separately)";
     },
     mutate(page) {
       return page.replace(
         "  triggers.forEach(function (trigger) {\n    const line = flowEl('div', 'flow-trigger');",
         "  if (!triggers.length) list.appendChild(flowEl('span', 'muted', '无自动触发器'));\n  triggers.forEach(function (trigger) {\n    const line = flowEl('div', 'flow-trigger');",
+      );
+    },
+  },
+  {
+    id: "flow-trigger-chip-shows-only-the-id",
+    run(page) {
+      // 触发器的完整语义（kind/cron/tz/every_secs）只进悬停提示，列里只写 id；
+      // 否则一条 schedule 的长 cron 就能把右侧操作列挤出可视区。
+      const chip = functionBody(page, "triggerChip");
+      for (const needle of [
+        "const label = trigger.id || trigger.kind",
+        "flowEl('button', 'trig trig-edit', label)",
+        "trigger.cron",
+        "trigger.tz",
+        "trigger.every_secs + 's'",
+        "detail.join(' · ')",
+      ]) {
+        if (!chip.includes(needle)) throw new Error("the roster chip lost " + needle);
+      }
+      if (chip.includes("parts.join(")) {
+        throw new Error("the roster chip still writes the whole trigger expression into the cell");
+      }
+      return "触发器列只写 id（无 id 回退 kind），kind/cron/tz/every_secs 只在悬停提示里";
+    },
+    mutate(page) {
+      return page.replace(
+        "flowEl('button', 'trig trig-edit', label)",
+        "flowEl('button', 'trig trig-edit', [label, trigger.cron].filter(Boolean).join(' · '))",
+      );
+    },
+  },
+  {
+    id: "flow-trigger-chip-ellipsis-and-width",
+    run(page) {
+      // 超长 id 不能把表格撑宽：整列有宽度上限，chip 自己也要能省略。
+      const strip = cssRule(page, ".flow-triggers");
+      if (!strip || !/max-width:\s*\d/.test(strip)) {
+        throw new Error("the trigger strip has no width ceiling; a long id can push the actions column away");
+      }
+      const label = cssRule(page, ".flow-trigger .trig");
+      for (const needle of ["max-width:100%", "overflow:hidden", "text-overflow:ellipsis"]) {
+        if (!label || !label.includes(needle)) {
+          throw new Error("the trigger chip cannot truncate a long id: " + needle);
+        }
+      }
+      return "触发器列有宽度上限，chip 自身省略超长 id";
+    },
+    mutate(page) {
+      return page.replace(
+        "  .flow-trigger .trig { display:block; line-height:20px; max-width:100%; overflow:hidden; text-overflow:ellipsis; }\n",
+        "",
       );
     },
   },

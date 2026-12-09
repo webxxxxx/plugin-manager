@@ -21,9 +21,12 @@
 .flow-issues { display:flex; flex-direction:column; gap:2px; margin-top:4px; max-width:44ch; }
 .flow-issue { color:var(--danger); font-size:11.5px; overflow-wrap:anywhere; }
 .flow-issue-path { color:var(--faint); font-family:var(--mono); margin-right:4px; }
-.flow-triggers { display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
-.flow-trigger { display:flex; align-items:center; gap:6px; }
+/* 触发器列一行一个、只写 id：整列设宽度上限，超长 id 省略而不是把表格撑宽、
+   把右侧操作列挤出可视区。完整语义在 chip 的悬停提示里。 */
+.flow-triggers { display:flex; flex-direction:column; align-items:flex-start; gap:4px; max-width:200px; min-width:0; }
+.flow-trigger { display:flex; align-items:center; gap:6px; max-width:100%; min-width:0; }
 .trig { display:inline-flex; align-items:center; height:22px; padding:0 6px; border:1px solid var(--line); border-radius:7px; font-family:var(--mono); font-size:11px; color:#41506a; background:#fbfcfe; white-space:nowrap; }
+.flow-trigger .trig { display:block; line-height:20px; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
 /* 触发器旁的「立即触发」：v4 里 trigger 是控制面入口，只读 chip 不够用。 */
 .flow-trigger-run { height:22px; padding:0 6px; border:1px solid #d3e2ff; border-radius:7px; background:var(--brand-soft); color:var(--brand); font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
 .flow-trigger-run:hover:not(:disabled) { background:#dfe9ff; }
