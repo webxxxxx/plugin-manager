@@ -4238,7 +4238,7 @@ const CHECKS = [
         "'等待审批'",
         "'等待数据'",
         "run-pause-actions",
-        "'取消'",
+        "'取消任务'",
       ]) {
         if (!panel.includes(needle)) throw new Error("the pause panel lost " + needle);
       }
@@ -4285,9 +4285,14 @@ const CHECKS = [
         "pauseHeading('等待审批'",
         "pauseHeading('等待数据'",
         "run-pause-actions",
-        "button('取消'",
+        "button('取消任务'",
+        "cancelRun(run)",
       ]) {
         if (!panel.includes(needle)) throw new Error("pausePanel lost " + needle);
+      }
+      const field = functionBody(page, "formField");
+      if (!field.includes("schema.type !== 'json'")) {
+        throw new Error("字段名后面还在显示默认 json 类型");
       }
       const css = cssRule(page, ".run-form .flow-field");
       if (!css || !/grid-template-columns:\s*minmax\(/.test(css)) {
@@ -4296,6 +4301,9 @@ const CHECKS = [
       const dialog = functionBody(page, "openContinueDialog");
       for (const needle of ["'等待数据'", "button('关闭'"]) {
         if (!dialog.includes(needle)) throw new Error("continue dialog lost " + needle);
+      }
+      if (dialog.includes("hint:")) {
+        throw new Error("等待数据弹框还带着说明文字");
       }
       return "暂停表单一行一字段、标题用等待审批/等待数据，提交与取消（弹框关闭）";
     },
