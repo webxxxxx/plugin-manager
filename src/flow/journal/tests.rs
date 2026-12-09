@@ -115,8 +115,11 @@ fn a_compacted_journal_keeps_a_snapshot_and_a_truncation_marker() {
     writer.append(node_started("fetch"), AT).expect("append");
 
     let state = json!({"status": "running", "nodes": {"fetch": "started"}});
-    let boundary = writer.boundary(Some(&state), AT).expect("boundary");
+    let (boundary, truncated) = writer.boundary(Some(&state), AT).expect("boundary");
     assert!(matches!(boundary, Boundary::Compacted { .. }));
+    // 切段事件必须随结果返回：视图观察者要靠它把 seq 跟到切段之后。
+    let truncated = truncated.expect("truncated event");
+    assert!(matches!(truncated.kind, EventKind::JournalTruncated(_)));
 
     writer.append(node_succeeded("fetch"), AT).expect("append");
     writer.append(succeeded(), AT).expect("append");

@@ -184,14 +184,18 @@ bind = 127.0.0.1:8787
 # blob 与 journal 同一落盘强度（fsync 文件与目录）；完整输出按需从
 # GET /api/v1/runs/{id}/blobs/{digest} 读取，face 用文件流发送，不走控制帧。
 # flow_output_inline_bytes = 8192
-# 输出保留与 prune（#801，ADR-0065 §14）：只做逻辑删除——历史事件与 journal
-# 原样保留，写一条 output.pruned（scope/item/blob/reason）审计，视图清 blob
-# 引用、保留 preview 并标 pruned；blob 文件按「journal 里是否还有非 prune
+# 输出保留与 prune（#801 / #816，ADR-0065 §14）：只做逻辑删除——历史事件与
+# journal 原样保留，写一条 output.pruned（scope/item/blob/reason）审计，视图清
+# blob 引用、保留 preview 并标 pruned；blob 文件按「journal 里是否还有非 prune
 # 引用」回收（同一 digest 被别的节点或 run 输出引用时不删，run 最终输出永远
-# 保留）。`failed` 只保留含失败节点的 loop item；`none` 成功结算的 item 全释放。
-# 失败 loop 不 prune（恢复要它）。`flow_retention = off` 是调试开关，两个粒度
-# 都不删、不写 prune 事件，磁盘会持续增长。三个键都是策略选择，部署档位不夹取；
-# 改完只影响之后的结算，不重写历史。
+# 保留）。迭代构造都按同一口径：map 每项、loop 每轮、recursion 的 iterate 每轮
+# 与 recurse 每帧各算一个 item（item 记帧序号）；`failed` 只保留含失败节点的
+# item，`none` 成功结算的 item 全释放。失败/中止的构造不 prune（恢复要它）；
+# 顺序是「包装节点结算 → prune → 上限判定」，journal 上限暂停后 compact 恢复
+# 不漏 prune，崩溃重放也不会把已释放 item seed 成 Null。
+# `flow_retention = off` 是调试开关，两个粒度都不删、不写 prune 事件，磁盘会
+# 持续增长。三个键都是策略选择，部署档位不夹取；改完只影响之后的结算，不重写
+# 历史。
 # flow_retention = on
 # flow_retention_loop_items = failed
 # flow_retention_step_output = keep

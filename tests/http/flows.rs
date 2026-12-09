@@ -1382,3 +1382,134 @@ fn a_pruned_output_is_flagged_in_the_view_and_its_blob_is_a_404() {
     // 文件已按 prune 事件回收：同一 digest 的端点返回 404。
     assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
 }
+
+/// `flow_retention_loop_items = none`：迭代边界（map 每项 / recursion 每帧）
+/// 释放 item 输出（#816）。
+fn write_iteration_retention_conf(sandbox: &Sandbox) -> std::path::PathBuf {
+    let conf = sandbox.config.join("iteration-retention.conf");
+    fs::write(
+        &conf,
+        "bind = 127.0.0.1:0\nprofile = server\nmem_budget_bytes = 2147483648\nflow_retention_loop_items = none\n",
+    )
+    .expect("write iteration retention conf");
+    conf
+}
+
+/// 迭代构造里一个 big 节点 → human 闸门 → 小输出：暂停时可以读 blob，
+/// 提交后构造到边界按 `loop_items` 释放 item 输出。
+fn iteration_blob_flow(id: &str, mode: &str) -> Value {
+    let body = json!({
+        "nodes": [
+            {"id": "big", "kind": "value", "out": {"text": "x".repeat(BIG_CHARS)}},
+            {
+                "id": "ask",
+                "kind": "human",
+                "form": {"schema": {"type": "object", "properties": {}}}
+            },
+            {"id": "done", "kind": "value", "out": {"ok": true}}
+        ],
+        "edges": [{"from": "big", "to": "ask"}, {"from": "ask", "to": "done"}]
+    });
+    let (node, edges) = if mode == "map" {
+        (
+            json!({
+                "id": "it",
+                "kind": "region",
+                "mode": "map",
+                "over": [0],
+                "out": {"ok": true},
+                "body": body
+            }),
+            json!([]),
+        )
+    } else {
+        (
+            json!({
+                "id": "it",
+                "kind": "recursion",
+                "mode": "iterate",
+                "in": {"n": 0},
+                "max": 2,
+                "until": {"$ge": [{"$from": "/frame/input/n"}, 0]},
+                "out": {"ok": true},
+                "body": body
+            }),
+            json!([{"from": "it", "to": "it"}]),
+        )
+    };
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": [node], "edges": edges}
+    })
+}
+
+#[test]
+fn iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_iteration_retention_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+
+    for (flow, mode, want_output) in [
+        ("map-prune", "map", json!([{"ok": true}])),
+        ("rec-prune", "recursion", json!({"ok": true})),
+    ] {
+        assert_eq!(
+            put_definition(&address, flow, &iteration_blob_flow(flow, mode), None).status,
+            200
+        );
+        let started = start_run(&address, flow, json!({}));
+        assert_eq!(started.status, 202, "{}", started.body);
+        let run = started.body["run_id"].as_str().expect("run_id").to_string();
+        let paused = wait_for_run(&sandbox, &address, &run, "paused");
+        assert_eq!(paused["pause_reason"], json!("wait_input"), "{paused}");
+        let frame = "it#1";
+        assert_eq!(
+            paused["pause_node"],
+            json!(format!("{frame}/ask")),
+            "{paused}"
+        );
+        // 暂停时 item 输出还没释放：blob 引用可读，pruned 未置位（false 不序列化）。
+        let big_key = format!("{frame}/big");
+        let paused_big = &paused["nodes"][big_key.as_str()];
+        assert!(
+            paused_big["blob"].is_object(),
+            "暂停时 blob 引用应还在：{paused_big}"
+        );
+        assert!(
+            paused_big.get("pruned").is_none() || paused_big["pruned"] == json!(false),
+            "{paused_big}"
+        );
+        let digest = blob_digest(paused_big);
+        assert_eq!(blob_endpoint(&address, &run, &digest).status, 200);
+
+        let wait_id = paused["wait_id"].as_str().expect("wait_id").to_string();
+        let submitted = request(
+            &address,
+            "POST",
+            &format!("/api/v1/runs/{run}/submit"),
+            "application/json",
+            &body(&json!({"wait_id": wait_id, "values": {}})),
+        );
+        assert_eq!(submitted.status, 202, "{}", submitted.body);
+
+        let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+        assert_eq!(finished["pruned"], json!(true), "{finished}");
+        let big = &finished["nodes"][big_key.as_str()];
+        assert_eq!(big["pruned"], json!(true), "{big}");
+        assert!(big.get("blob").is_none() || big["blob"].is_null(), "{big}");
+        assert!(
+            big["preview"]
+                .as_str()
+                .is_some_and(|preview| !preview.is_empty()),
+            "preview 保留（v1 口径）：{big}"
+        );
+        assert_eq!(finished["output"], want_output, "{finished}");
+        // 文件已按迭代边界的 prune 事件回收。
+        assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
+    }
+}

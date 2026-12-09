@@ -179,10 +179,15 @@ impl RunLog {
         debug_assert_eq!(event, candidate);
         self.view = next_view;
         self.inline_bytes = self.inline_bytes.saturating_sub(previous_inline) + new_inline;
-        if let Some(tap) = &self.tap {
-            tap(&event);
-        }
+        self.notify(&event);
         Ok(event)
+    }
+
+    /// 通知视图观察者一条已落盘事件；观察者跑在写线程上，必须短小。
+    fn notify(&self, event: &Event) {
+        if let Some(tap) = &self.tap {
+            tap(event);
+        }
     }
 
     /// 把截至现在的强制事件落盘；外部可见动作（返回 run id、ack）之前必须调用。
@@ -227,9 +232,14 @@ impl RunLog {
     /// compact 用的紧凑状态就是当前视图。
     pub fn boundary(&mut self, epoch_ms: u64) -> Result<Boundary, LogError> {
         let state = self.state()?;
-        let boundary = self.writer.boundary(Some(&state), epoch_ms)?;
+        let (boundary, truncated) = self.writer.boundary(Some(&state), epoch_ms)?;
         if matches!(boundary, Boundary::Compacted { .. }) {
             self.sync_last_seq();
+        }
+        // 切段写下的 `journal.truncated` 也要通知观察者，否则它们的 seq 停在
+        // 切段前，后续事件全部按缺口被拒绝，daemon 的共享视图会永远停在旧值。
+        if let Some(event) = &truncated {
+            self.notify(event);
         }
         Ok(boundary)
     }
@@ -240,8 +250,12 @@ impl RunLog {
     /// 里一定有 `run.paused` 事件，所以「没有可删的事件」不是一种状态。
     pub fn compact(&mut self, epoch_ms: u64) -> Result<(), LogError> {
         let state = self.state()?;
-        self.writer.compact(&state, epoch_ms)?;
+        let (_, _, truncated) = self.writer.compact(&state, epoch_ms)?;
         self.sync_last_seq();
+        // 同 boundary：compact 写下的 truncated 不能绕过视图观察者。
+        if let Some(event) = &truncated {
+            self.notify(event);
+        }
         Ok(())
     }
 

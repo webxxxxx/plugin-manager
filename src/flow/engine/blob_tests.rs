@@ -1,5 +1,7 @@
-//! 输出 blob 投影与保留策略（#798 / #801）：阈值边界、恢复时读回完整值、
-//! 缺失 blob 的 fail closed，以及 loop 边界 / run 终态的 prune 与 blob 回收。
+//! 输出 blob 投影与保留策略（#798 / #801 / #816）：阈值边界、恢复时读回
+//! 完整值、缺失 blob 的 fail closed，以及 loop 边界 / run 终态的 prune 与
+//! blob 回收。map / recursion 帧的 prune 用例在
+//! [`super::iteration_retention_tests`]（共享这里的夹具）。
 //!
 //! 这些用例直接走引擎 API（不经过 daemon），阈值来自 `JournalConfig`，
 //! 与生产同一条 `RunLog::append` 投影路径。
@@ -28,7 +30,7 @@ use crate::platform::test_support::TempDir;
 
 const AT: u64 = 1_700_000_000_000;
 /// 比默认内联上限（8 KiB）大得多的一段文本。
-const BIG_CHARS: usize = 16 * 1024;
+pub(super) const BIG_CHARS: usize = 16 * 1024;
 
 struct FakeClock {
     now: Rc<Cell<u64>>,
@@ -70,7 +72,7 @@ fn config_with(max_event_bytes: usize, output_inline_bytes: usize) -> JournalCon
     }
 }
 
-fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
+pub(super) fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
     doc_named("demo", nodes, edges)
 }
 
@@ -88,7 +90,7 @@ fn doc_named(id: &str, nodes: Value, edges: Value) -> (FlowDoc, Plan) {
     (doc, plan)
 }
 
-fn run_log(store: &JournalStore) -> RunLog {
+pub(super) fn run_log(store: &JournalStore) -> RunLog {
     log_for(store, "r-1", "demo", None)
 }
 
@@ -294,7 +296,7 @@ fn a_zero_inline_limit_projects_every_output() {
 }
 
 #[derive(Default)]
-struct Catalog {
+pub(super) struct Catalog {
     flows: BTreeMap<String, FlowDoc>,
 }
 
@@ -306,7 +308,12 @@ impl FlowCatalog for Catalog {
 
 /// 每次调用现造一套 provider/clock/cache，等价于一次 `drive`/`submit`/`recover`
 /// 入口；测试只关心 journal 与 blob 的读回。
-fn drive_with(log: &mut RunLog, doc: &FlowDoc, plan: &Plan, catalog: Option<&Catalog>) -> RunView {
+pub(super) fn drive_with(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    catalog: Option<&Catalog>,
+) -> RunView {
     let mut set = ProviderSet::new();
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
@@ -524,7 +531,12 @@ fn a_region_frame_restart_reads_the_full_blob_value() {
         json!([]),
     );
     let dir = TempDir::new();
-    let store = JournalStore::new(&dir.0, config(8 * 1024));
+    // 本用例只验 blob seed：#816 起 map 也会在边界按 `loop_items` 释放 item
+    // 输出，这里用 `all` 让帧输出留到断言之后。
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(8 * 1024, policy(LoopItems::All, StepOutput::Keep)),
+    );
     let mut log = log_for(&store, "r-1", "demo", Some(json!({"items": [0]})));
     let paused = drive_with(&mut log, &doc, &plan, None);
     assert_eq!(paused.pause_reason, Some(PauseReason::WaitInput));
@@ -569,7 +581,12 @@ fn a_recursion_frame_restart_reads_the_full_blob_value() {
         json!([{"from": "rec", "to": "rec"}]),
     );
     let dir = TempDir::new();
-    let store = JournalStore::new(&dir.0, config(8 * 1024));
+    // 同 map 用例：`all` 让帧输出在断言时仍可读（#816 起 recursion 帧到边界
+    // 也会按 `loop_items` 释放）。
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(8 * 1024, policy(LoopItems::All, StepOutput::Keep)),
+    );
     let mut log = run_log(&store);
     let paused = drive_with(&mut log, &doc, &plan, None);
     assert_eq!(paused.pause_reason, Some(PauseReason::WaitInput));
@@ -583,6 +600,60 @@ fn a_recursion_frame_restart_reads_the_full_blob_value() {
         resolved_node_output(&store, "r-1", &view.nodes["rec#1/echo"]).expect("frame echo"),
         json!({"text": text}),
         "recursion 帧 seed 必须读回完整值"
+    );
+}
+
+/// recursion `recurse` 帧里的已结算节点在重启后同样从 blob 读回完整值。
+#[test]
+fn a_recurse_frame_restart_reads_the_full_blob_value() {
+    let text = "u".repeat(BIG_CHARS);
+    let (doc, plan) = doc(
+        json!([{
+            "id": "rec",
+            "kind": "recursion",
+            "mode": "recurse",
+            "in": {"n": 1},
+            "base": {"$le": [{"$from": "/frame/input/n"}, 0]},
+            "base_out": {"$from": "/frame/input/n"},
+            "next": {"n": {"$sub": [{"$from": "/frame/input/n"}, 1]}},
+            "combine": {"$add": [{"$from": "/frame/input/n"}, {"$from": "/child/out"}]},
+            "measure": {"$from": "/frame/input/n"},
+            "max_depth": 4,
+            "max_calls": 10,
+            "body": {
+                "nodes": [
+                    {"id": "big", "kind": "value", "out": {"text": text}},
+                    human_node(),
+                    {"id": "echo", "kind": "value",
+                     "out": {"text": {"$from": "/nodes/big/out/text"}}}
+                ],
+                "edges": [
+                    {"from": "big", "to": "ask"},
+                    {"from": "ask", "to": "echo"}
+                ]
+            }
+        }]),
+        json!([{"from": "rec", "to": "rec"}]),
+    );
+    let dir = TempDir::new();
+    // `all` 让帧输出在断言时仍可读（#816 起 recursion 帧到边界会按保留策略释放）。
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(8 * 1024, policy(LoopItems::All, StepOutput::Keep)),
+    );
+    let mut log = run_log(&store);
+    let paused = drive_with(&mut log, &doc, &plan, None);
+    assert_eq!(paused.pause_reason, Some(PauseReason::WaitInput));
+    assert_eq!(paused.pause_node.as_deref(), Some("rec#0/ask"));
+    let wait_id = paused.wait_id.clone().expect("wait id");
+    drop(log);
+    let mut log = RunLog::open(&store, "r-1").expect("reopen");
+    let view = submit_with(&mut log, &doc, &plan, None, &wait_id, json!({}));
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(
+        resolved_node_output(&store, "r-1", &view.nodes["rec#0/echo"]).expect("frame echo"),
+        json!({"text": text}),
+        "recurse 帧 seed 必须读回完整值"
     );
 }
 
@@ -711,13 +782,16 @@ fn a_missing_subflow_reply_pauses_the_parent_for_recovery() {
 
 // ---- 输出保留与 prune（#801） ---------------------------------------------
 
-fn retention_config(output_inline_bytes: usize, retention: RetentionSettings) -> JournalConfig {
+pub(super) fn retention_config(
+    output_inline_bytes: usize,
+    retention: RetentionSettings,
+) -> JournalConfig {
     let mut config = config(output_inline_bytes);
     config.retention = retention;
     config
 }
 
-fn policy(loop_items: LoopItems, step_output: StepOutput) -> RetentionSettings {
+pub(super) fn policy(loop_items: LoopItems, step_output: StepOutput) -> RetentionSettings {
     RetentionSettings {
         enabled: true,
         loop_items,
@@ -726,7 +800,10 @@ fn policy(loop_items: LoopItems, step_output: StepOutput) -> RetentionSettings {
 }
 
 /// journal 里全部 prune 事件，按写入顺序。
-fn prune_events(store: &JournalStore, run: &str) -> Vec<crate::flow::event::OutputPruned> {
+pub(super) fn prune_events(
+    store: &JournalStore,
+    run: &str,
+) -> Vec<crate::flow::event::OutputPruned> {
     store
         .read(run)
         .expect("read journal")
@@ -739,7 +816,7 @@ fn prune_events(store: &JournalStore, run: &str) -> Vec<crate::flow::event::Outp
         .collect()
 }
 
-fn blob_files(store: &JournalStore, run: &str) -> Vec<String> {
+pub(super) fn blob_files(store: &JournalStore, run: &str) -> Vec<String> {
     let dir = store.root().join(run).join("blobs");
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();

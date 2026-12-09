@@ -152,12 +152,18 @@ flow.recover <run> [--step <id>] [--item <n>] --retry | --fail | --success
 
 ### 8. 保留与 prune
 
+> v4 的保留/prune 契约见 [ADR-0065](0065-flow-control-plane-runtime.md) §14：
+> 迭代构造覆盖 map 每项、loop 每轮、recursion 的 iterate 每轮 / recurse 每帧，
+> 顺序是「包装节点结算 → prune → 边界判定」。本节保留 v1/v3 的 loop item 语义
+> 与当时的决策背景。
+
 - **执行中**：每个 loop item 的 mapped output 写 blob + journal；snapshot 只存状态位，
   不复制 per-item outputs。
-- **loop 边界**：成功 loop 的 item outputs 按 `loop_items = all | failed | none`
+- **迭代边界**：成功迭代构造的 item outputs 按 `loop_items = all | failed | none`
   处理，默认 `failed`（删成功项、留失败/被容忍失败项）；失败项始终保留。失败
   item 没有 mapped output（输出位是 null），所以 `failed` 与 `none` 在 blob 层面
-  一致；`none` 表示显式不要任何 item 结果。
+  一致；`none` 表示显式不要任何 item 结果。v1/v3 只有 loop 轮次算 item；v4 的
+  map / recursion 帧同样适用，见 ADR-0065 §14。
   item output 的唯一消费者是 loop step 自己的 output 映射，不需要引用计数。
 - **run 终态**：step output 按 `step_output = keep | drop` 处理；成功 run 默认
   `keep`，失败/取消默认 `keep`。删除顺序是 run 终态 → entry reply / notification →

@@ -50,7 +50,8 @@ pub struct JournalConfig {
     /// 检查真实序列化后的事件，放不下就改走 blob（并压缩 preview），避免两个
     /// 配置互相独立时写出 writer 拒绝的事件。
     pub output_inline_bytes: usize,
-    /// 输出保留策略（#801）：loop 边界与 run 终态释放哪些输出 blob。
+    /// 输出保留策略（#801）：迭代边界（map/loop/recursion 帧）与 run 终态
+    /// 释放哪些输出 blob。
     /// 放在这里是因为引擎每条路径都能从 `RunLog::store()` 拿到同一份配置，
     /// 子 run 也继承同一个 store；它不写进 `journal.meta`，改配置只影响新写入。
     pub retention: RetentionSettings,

@@ -49,7 +49,8 @@ impl JournalStore {
         self.config.output_inline_bytes
     }
 
-    /// 输出保留策略（#801）：loop 边界与 run 终态按它决定 prune。
+    /// 输出保留策略（#801）：迭代边界（map/loop/recursion 帧）与 run 终态
+    /// 按它决定 prune。
     pub fn retention(&self) -> crate::platform::settings::RetentionSettings {
         self.config.retention
     }
@@ -347,34 +348,35 @@ impl JournalWriter {
         })
     }
 
-    /// 安全边界：step 或 loop item settle 之后调用。
-    ///
-    /// - 没超限：`Continue`；
-    /// - `pause`：先 commit，再返回 `Paused`（不丢事件）；
-    /// - `fail`：先 commit，再返回 `Failed`；
-    /// - `compact`：用 `state` 写 snapshot、切段、删旧段并写 `journal.truncated`。
-    pub fn boundary(&mut self, state: Option<&Value>, epoch_ms: u64) -> Result<Boundary, Error> {
+    /// 安全边界：节点结算或迭代 item/frame settle 之后调用；命中 `pause` /
+    /// `fail` 时先 commit。`compact` 分支把 `journal.truncated` 一并返回，调用
+    /// 方须通知视图观察者，否则其 seq 停在切段前，后续事件会全部按缺口拒绝。
+    pub fn boundary(
+        &mut self,
+        state: Option<&Value>,
+        epoch_ms: u64,
+    ) -> Result<(Boundary, Option<Event>), Error> {
         let Some(hit) = self.limit_hit() else {
-            return Ok(Boundary::Continue);
+            return Ok((Boundary::Continue, None));
         };
         match self.config.limit.on_exceed {
             OnExceed::Pause => {
                 self.commit()?;
-                Ok(Boundary::Paused(hit))
+                Ok((Boundary::Paused(hit), None))
             }
             OnExceed::Fail => {
                 self.commit()?;
-                Ok(Boundary::Failed(hit))
+                Ok((Boundary::Failed(hit), None))
             }
             OnExceed::Compact => {
                 let state = state.ok_or(Error::SnapshotRequired)?;
-                let (from, to) = self.compact(state, epoch_ms)?;
+                let (from, to, truncated) = self.compact(state, epoch_ms)?;
                 if from > to {
                     // 已经 compact 到底、没有可删的事件：再 compact 也降不下来，
                     // 交给操作员处理，避免边界上空转。
-                    return Ok(Boundary::Paused(hit));
+                    return Ok((Boundary::Paused(hit), None));
                 }
-                Ok(Boundary::Compacted { from, to })
+                Ok((Boundary::Compacted { from, to }, truncated))
             }
         }
     }
@@ -408,8 +410,13 @@ impl JournalWriter {
     }
 
     /// compact：snapshot + 切新段 + 删 `first_seq..=seq` + 写 `journal.truncated`。
-    /// 返回被删区间；只有 `on_exceed = compact` 或操作员显式 compact 才调用。
-    pub fn compact(&mut self, state: &Value, epoch_ms: u64) -> Result<(u64, u64), Error> {
+    /// 返回被删区间与切段写下的 `journal.truncated` 事件（没有可删事件时为
+    /// `None`）；只有 `on_exceed = compact` 或操作员显式 compact 才调用。
+    pub fn compact(
+        &mut self,
+        state: &Value,
+        epoch_ms: u64,
+    ) -> Result<(u64, u64, Option<Event>), Error> {
         if self.poisoned {
             return Err(Error::Poisoned);
         }
@@ -417,7 +424,7 @@ impl JournalWriter {
         let seq = self.next_seq.saturating_sub(1);
         let from = self.first_seq;
         if seq == 0 || from > seq {
-            return Ok((from, seq));
+            return Ok((from, seq, None));
         }
         if self.snapshot_seq < seq {
             self.write_snapshot(state, seq, epoch_ms)?;
@@ -441,7 +448,7 @@ impl JournalWriter {
         self.events = 0;
         self.bytes = 0;
         self.hit = None;
-        self.append(
+        let truncated = self.append(
             EventKind::JournalTruncated(JournalTruncated { from, to: seq }),
             epoch_ms,
         )?;
@@ -483,7 +490,7 @@ impl JournalWriter {
         // 测试注入点：compact 已完成（旧 segment 已删、目录已 sync）。
         #[cfg(debug_assertions)]
         crate::platform::test_fault::crash_if("compact", None);
-        Ok((from, seq))
+        Ok((from, seq, Some(truncated)))
     }
 
     fn note_hit(&mut self) {

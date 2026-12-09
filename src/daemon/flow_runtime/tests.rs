@@ -502,6 +502,171 @@ fn compact_refuses_a_running_run_and_another_pause_reason() {
     assert_eq!(harness.terminal(&gate).status, RunStatus::Succeeded);
 }
 
+/// map 两项、每项 `big` → `echo`：`big` 输出大文本（blob），`echo` 从
+/// `/nodes/big/out/text` 读回完整值再输出一份。第 1 项和第 2 项的内容相同，
+/// run 输出是两段大文本的数组。
+fn map_blob_doc(id: &str, text: &str) -> serde_json::Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{
+                "id": "m",
+                "kind": "region",
+                "mode": "map",
+                "over": [0, 1],
+                "out": {"text": {"$from": "/nodes/echo/out/text"}},
+                "body": {
+                    "nodes": [
+                        {"id": "big", "kind": "value", "out": {"text": text}},
+                        {"id": "echo", "kind": "value",
+                         "out": {"text": {"$from": "/nodes/big/out/text"}}}
+                    ],
+                    "edges": [{"from": "big", "to": "echo"}]
+                }
+            }],
+            "edges": []
+        }
+    })
+}
+
+/// 迭代内 journal 上限暂停 → daemon 重启 → compact 继续（#816）。恢复后
+/// 第 2 项的 `echo` 必须从 `big` 的 blob seed 读回完整值（#798），map 边界
+/// 再按 `loop_items` 释放 item 输出。
+#[test]
+fn a_map_journal_limit_pause_survives_a_restart_and_seeds_from_blob() {
+    let mut harness = Harness::with_journal(10, JournalOnExceed::Pause);
+    let text = "r".repeat(16 * 1024);
+    let run = harness.start(map_blob_doc("map-restart", &text), json!({}));
+    let paused = harness.serve(&run, |view| {
+        view.status == RunStatus::Paused && view.pause_reason == Some(PauseReason::JournalLimit)
+    });
+    // 第 10 条事件后暂停：第 1 项两个节点都已结算、第 2 项 big 已结算，
+    // 仍在迭代内部（map 包装节点还在 started）；此时还没有 prune。
+    assert_eq!(paused.nodes["m#1/big"].state, NodeState::Succeeded);
+    assert_eq!(paused.nodes["m#2/big"].state, NodeState::Succeeded);
+    assert_eq!(paused.nodes["m"].state, NodeState::Started);
+    assert!(!paused.pruned);
+
+    harness.runtime.shutdown();
+    // 重启：新的运行时读同一个 journal 根，run 仍是 paused(journal_limit)。
+    harness.runtime = FlowRuntime::new(&harness.config, harness.wake.clone(), Arc::new(Hub::new()));
+    harness.runtime.recover();
+    let recovered = harness.runtime.view(&run).expect("recovered");
+    assert_eq!(recovered.status, RunStatus::Paused);
+    assert_eq!(recovered.pause_reason, Some(PauseReason::JournalLimit));
+    assert_eq!(recovered.nodes["m#2/big"].state, NodeState::Succeeded);
+
+    // 上界很小，恢复后可能再次到顶：每次 compact 后等 journal 推进到下一次
+    // 暂停或终态，再继续；`compact` 只是投递命令，不能拿旧视图当结果。
+    let mut view = recovered;
+    let mut last_seq = view.last_seq;
+    for _ in 0..4 {
+        harness.runtime.compact(&run).expect("compact");
+        view = harness.serve(&run, |view| {
+            view.status.is_terminal()
+                || (view.status == RunStatus::Paused && view.last_seq > last_seq)
+        });
+        last_seq = view.last_seq;
+        if view.status.is_terminal() {
+            break;
+        }
+    }
+    assert_eq!(view.status, RunStatus::Succeeded);
+
+    // 完整值从 journal 重放读回：echo 用的是 blob seed 的完整大文本。
+    let store = JournalStore::new(
+        &harness.config.paths.flow_runs_dir(),
+        JournalConfig::from_flow(&harness.config.flow),
+    );
+    let replayed = crate::flow::runlog::replay(&store, &run).expect("replay");
+    let output = crate::flow::runlog::resolved_run_output(&store, &replayed).expect("run output");
+    assert_eq!(
+        output,
+        json!([{"text": text.clone()}, {"text": text.clone()}]),
+        "map 输出必须是完整大文本"
+    );
+    assert!(
+        replayed.nodes["m#1/big"].pruned && replayed.nodes["m#2/big"].pruned,
+        "map 边界释放了两项的输出"
+    );
+    assert!(
+        replayed.nodes["m#1/echo"].pruned && replayed.nodes["m#2/echo"].pruned,
+        "同 digest 的 echo 输出也按 item 释放"
+    );
+}
+
+/// map（迭代内）之后接一个人工闸门：用来观察 auto-compact 之后的实时视图。
+fn map_then_human_doc(id: &str) -> serde_json::Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {
+                    "id": "m",
+                    "kind": "region",
+                    "mode": "map",
+                    "over": [0],
+                    "body": {
+                        "nodes": [{"id": "v", "kind": "value", "out": {"ok": true}}],
+                        "edges": []
+                    }
+                },
+                {
+                    "id": "ask",
+                    "kind": "human",
+                    "form": {"schema": {"type": "object", "properties": {}}}
+                },
+                {"id": "done", "kind": "value", "out": {"ok": true}}
+            ],
+            "edges": [{"from": "m", "to": "ask"}, {"from": "ask", "to": "done"}]
+        }
+    })
+}
+
+/// `on_exceed = compact` 在迭代内自动压 journal、不 pause；`journal.truncated`
+/// 也要通知共享视图，否则切段后的 seq 缺口会让 daemon 视图停在旧值（#816）。
+#[test]
+fn auto_compact_inside_an_iteration_keeps_the_shared_view_in_sync() {
+    let mut harness = Harness::with_settings(Settings {
+        flow_journal_max_events: Some(5),
+        flow_journal_on_exceed: Some(JournalOnExceed::Compact),
+        ..Settings::default()
+    });
+    let run = harness.start(map_then_human_doc("auto-compact"), json!({}));
+    let paused = harness.serve(&run, |view| view.status == RunStatus::Paused);
+    // 暂停原因必须是 human 闸门：迭代内的自动 compact 不应把 run 停成
+    // paused(journal_limit)。
+    assert_eq!(paused.pause_reason, Some(PauseReason::WaitInput));
+    assert_eq!(paused.nodes["m"].state, NodeState::Succeeded);
+
+    // 实时视图必须跟着 compact 后的 journal 走（tap 收到 journal.truncated）。
+    let store = JournalStore::new(
+        &harness.config.paths.flow_runs_dir(),
+        JournalConfig::from_flow(&harness.config.flow),
+    );
+    let replayed = crate::flow::runlog::replay(&store, &run).expect("replay");
+    assert_eq!(
+        paused.last_seq, replayed.last_seq,
+        "共享视图的 seq 不能停在切段前"
+    );
+    assert!(paused.last_seq > 5, "自动 compact 之后仍有后续事件");
+
+    let wait_id = paused.wait_id.clone().expect("wait_id");
+    harness
+        .runtime
+        .submit(&run, &wait_id, json!({}))
+        .expect("submit");
+    assert_eq!(harness.terminal(&run).status, RunStatus::Succeeded);
+}
+
 /// `on_exceed = fail`：节点结算后直接落 failed，class = limit。
 #[test]
 fn on_exceed_fail_lands_a_limit_terminal() {

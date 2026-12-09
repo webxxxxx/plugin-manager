@@ -485,3 +485,375 @@ fn a_child_repausing_at_a_higher_count_updates_the_parent_view() {
     let child_after = crate::flow::runlog::replay(&store, &child_run).expect("child");
     assert_eq!(child_after.journal_limit.expect("child hit").events, 6);
 }
+
+// ---- 迭代构造内部的 journal 上限（#816） ------------------------------------
+
+/// 比默认内联上限（8 KiB）大的输出，让 item 输出真的走 blob。
+const BIG_CHARS: usize = 16 * 1024;
+
+/// map 两项、每项一个 big 节点：第 8 条事件正好是第 2 项结算，暂停点落在
+/// 迭代内部（包装节点还在 started）。
+fn map_with_big(text: &str) -> (FlowDoc, Plan) {
+    doc(
+        json!([{
+            "id": "m",
+            "kind": "region",
+            "mode": "map",
+            "over": [0, 1],
+            "out": {"item": {"$from": "/item"}},
+            "body": {
+                "nodes": [{"id": "big", "kind": "value", "out": {"text": text}}],
+                "edges": []
+            }
+        }]),
+        json!([]),
+    )
+}
+
+/// loop 两轮、每轮一个 big 节点：同样第 8 条事件是第 2 轮结算。
+fn loop_with_big(text: &str) -> (FlowDoc, Plan) {
+    doc(
+        json!([{
+            "id": "l",
+            "kind": "region",
+            "mode": "loop",
+            "state": {"n": 0},
+            "max": 3,
+            "until": {"$ge": [{"$from": "/state/n"}, 1]},
+            "next": {"n": {"$add": [{"$from": "/state/n"}, 1]}},
+            "body": {
+                "nodes": [{"id": "big", "kind": "value", "out": {"text": text}}],
+                "edges": []
+            }
+        }]),
+        json!([]),
+    )
+}
+
+/// recursion `iterate` 两轮、每轮一个 big 节点：第 8 条事件是第 2 轮结算。
+fn recursion_iterate_with_big(text: &str) -> (FlowDoc, Plan) {
+    doc(
+        json!([{
+            "id": "rec",
+            "kind": "recursion",
+            "mode": "iterate",
+            "in": {"n": 0},
+            "max": 3,
+            "until": {"$ge": [{"$from": "/frame/input/n"}, 1]},
+            "next": {"n": {"$add": [{"$from": "/frame/input/n"}, 1]}},
+            "out": {"ok": true},
+            "body": {
+                "nodes": [{"id": "big", "kind": "value", "out": {"text": text}}],
+                "edges": []
+            }
+        }]),
+        json!([{"from": "rec", "to": "rec"}]),
+    )
+}
+
+/// 指定字节上限；`max_events` 关掉，验证 `max_bytes` 边界。
+fn config_with_bytes(max_bytes: u64, on_exceed: OnExceed) -> JournalConfig {
+    JournalConfig {
+        limit: JournalLimit {
+            max_events: 0,
+            max_bytes,
+            on_exceed,
+        },
+        ..JournalConfig::default()
+    }
+}
+
+/// 当前 journal 里由 prune 路径写的 `output.pruned` 条数（compact 后的段）。
+fn prune_count(log: &RunLog) -> usize {
+    log.store()
+        .read("r-1")
+        .expect("journal")
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::OutputPruned(_)))
+        .count()
+}
+
+fn iteration_setup(
+    max_events: u64,
+    on_exceed: OnExceed,
+    flow: (FlowDoc, Plan),
+) -> (TempDir, JournalStore, RunLog, FakeClock, FlowDoc, Plan) {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config_with_events(max_events, on_exceed));
+    let log = run_log(&store);
+    let clock = FakeClock::new(AT);
+    let (doc, plan) = flow;
+    (dir, store, log, clock, doc, plan)
+}
+
+/// 迭代内部触发 max_events → paused(journal_limit)；compact 一次后跑完，并按
+/// `loop_items = failed`（默认）释放成功 item 的输出。
+fn assert_iteration_pause_compacts_and_prunes(
+    flow: (FlowDoc, Plan),
+    wrapper: &str,
+    second_frame: &str,
+) {
+    let (_dir, _store, mut log, mut clock, doc, plan) = iteration_setup(8, OnExceed::Pause, flow);
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    // 第 8 条事件是第 2 个 item/frame 的 big 结算：暂停点在迭代内部。
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
+    let hit = paused.journal_limit.expect("上限现场");
+    assert_eq!(hit.events, 8);
+    assert_eq!(hit.cause, LimitCause::Events);
+    assert_eq!(
+        paused.nodes[&format!("{second_frame}/big")].state,
+        NodeState::Succeeded
+    );
+    assert_eq!(
+        paused.nodes[wrapper].state,
+        NodeState::Started,
+        "暂停点必须在迭代内部，包装节点还没结算"
+    );
+    assert!(!paused.pruned, "构造还没到边界，不 prune");
+
+    let finished = compact_journal(&mut log, &doc, &plan, &mut set, &mut env).expect("compact");
+    assert_eq!(finished.status, RunStatus::Succeeded);
+    assert_eq!(finished.journal_limit, None);
+    // 恢复后构造照常到边界：两个 item 都没有失败节点，默认 failed 策略全释放。
+    assert!(
+        finished.nodes[&format!("{second_frame}/big")].pruned,
+        "{second_frame}/big 应在迭代边界被释放"
+    );
+    assert!(
+        finished.nodes[&format!("{wrapper}#1/big")].pruned,
+        "第 1 个 item/frame 也应在恢复后释放"
+    );
+}
+
+#[test]
+fn a_map_journal_limit_pause_inside_the_iteration_compacts_and_prunes() {
+    assert_iteration_pause_compacts_and_prunes(map_with_big(&"m".repeat(BIG_CHARS)), "m", "m#2");
+}
+
+#[test]
+fn a_loop_journal_limit_pause_inside_the_iteration_compacts_and_prunes() {
+    assert_iteration_pause_compacts_and_prunes(loop_with_big(&"l".repeat(BIG_CHARS)), "l", "l#2");
+}
+
+#[test]
+fn a_recursion_journal_limit_pause_inside_the_iteration_compacts_and_prunes() {
+    assert_iteration_pause_compacts_and_prunes(
+        recursion_iterate_with_big(&"r".repeat(BIG_CHARS)),
+        "rec",
+        "rec#2",
+    );
+}
+
+/// `max_bytes` 与 `max_events` 走同一个安全边界：字节上限在 map 轮次内触发时
+/// 同样 paused(journal_limit)，compact 之后继续并完成。字节计数按切段重置，
+/// 每次 compact 只能推进一个结算点，这里循环压到终态。
+#[test]
+fn a_map_journal_limit_by_bytes_pauses_inside_the_iteration_and_compacts_to_success() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config_with_bytes(600, OnExceed::Pause));
+    let mut log = run_log(&store);
+    let mut clock = FakeClock::new(AT);
+    let (doc, plan) = map_with_big(&"b".repeat(BIG_CHARS));
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
+    let hit = paused.journal_limit.expect("上限现场");
+    assert_eq!(hit.cause, LimitCause::Bytes);
+    assert_eq!(
+        paused.nodes["m"].state,
+        NodeState::Started,
+        "暂停点在 map 轮次内"
+    );
+
+    let mut view = paused;
+    for _ in 0..8 {
+        view = compact_journal(&mut log, &doc, &plan, &mut set, &mut env).expect("compact");
+        if view.status.is_terminal() {
+            break;
+        }
+        assert_eq!(view.pause_reason, Some(PauseReason::JournalLimit));
+    }
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert!(view.nodes["m#1/big"].pruned && view.nodes["m#2/big"].pruned);
+}
+
+/// `on_exceed = fail` 在迭代内部同样落 run.failed(class=limit)：region 包装
+/// 节点先结算，失败构造不 prune、现场保留。
+#[test]
+fn on_exceed_fail_inside_a_map_iteration_lands_a_limit_terminal() {
+    let (_dir, _store, mut log, mut clock, doc, plan) =
+        iteration_setup(8, OnExceed::Fail, map_with_big(&"f".repeat(BIG_CHARS)));
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    let finished = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("terminal");
+    assert_eq!(finished.status, RunStatus::Failed);
+    let error = finished.error.expect("run.failed");
+    assert_eq!(error.class, "limit");
+    assert!(error.detail.contains("events="), "{error:?}");
+    assert!(error.detail.contains("cause=events"), "{error:?}");
+    assert_eq!(finished.nodes["m"].state, NodeState::Failed);
+    assert_eq!(finished.nodes["m#2/big"].state, NodeState::Succeeded);
+    assert!(
+        finished.nodes.values().all(|node| !node.pruned),
+        "失败构造不 prune"
+    );
+    assert_eq!(prune_count(&log), 0);
+}
+
+/// 边界顺序是「包装节点结算 → prune → 过边界」：边界在第 11 条事件判暂停时，
+/// prune 已经写完；compact 恢复后不会再进这个构造，也不会重复写 prune。
+#[test]
+fn a_settled_iteration_prunes_before_the_boundary_pauses() {
+    // 1 queued / 2 bound / 3 started / 4 m.started / 5–6 第 1 项 /
+    // 7–8 第 2 项 / 9 m.succeeded / 10–11 两条 output.pruned，边界在第 11 条判暂停。
+    let (_dir, _store, mut log, mut clock, doc, plan) =
+        iteration_setup(11, OnExceed::Pause, map_with_big(&"p".repeat(BIG_CHARS)));
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
+    assert_eq!(
+        paused.nodes["m"].state,
+        NodeState::Succeeded,
+        "暂停发生在包装节点结算之后"
+    );
+    assert!(
+        paused.nodes["m#1/big"].pruned && paused.nodes["m#2/big"].pruned,
+        "边界判定在 prune 之后，暂停时 prune 已经生效"
+    );
+    assert_eq!(prune_count(&log), 2);
+    // journal 里的顺序必须是「包装节点结算 → output.pruned」：反过来会让崩溃
+    // 重放 seed 到已释放的 item（Null，违反 ADR-0055）。
+    let events = log.store().read("r-1").expect("journal").events;
+    let settled_at = events
+        .iter()
+        .position(|event| matches!(&event.kind, EventKind::NodeSucceeded(node) if node.node == "m"))
+        .expect("m.succeeded");
+    let pruned_at = events
+        .iter()
+        .position(|event| matches!(event.kind, EventKind::OutputPruned(_)))
+        .expect("output.pruned");
+    assert!(settled_at < pruned_at, "先结算包装节点，再 prune");
+
+    let finished = compact_journal(&mut log, &doc, &plan, &mut set, &mut env).expect("compact");
+    assert_eq!(finished.status, RunStatus::Succeeded);
+    assert!(finished.nodes["m#1/big"].pruned);
+    assert_eq!(
+        prune_count(&log),
+        0,
+        "compact 已截断旧段；恢复不应再写重复的 prune 事件"
+    );
+}
+
+/// 构造已结算 + 已 prune 之后暂停的恢复：重放时直接 seed 包装节点，不会把
+/// 已释放的 item 读成 Null（ADR-0055「不静默 null」）。
+fn assert_settled_pruned_construct_recovers_without_null(
+    flow: (FlowDoc, Plan),
+    wrapper: &str,
+    want_output: serde_json::Value,
+) {
+    // 第 9 条是包装节点结算，10–11 是 prune，边界在第 11 条判暂停。
+    let (_dir, store, mut log, mut clock, doc, plan) = iteration_setup(11, OnExceed::Pause, flow);
+    let mut set = ProviderSet::new();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.pause_reason, Some(PauseReason::JournalLimit));
+    assert_eq!(paused.nodes[wrapper].state, NodeState::Succeeded);
+    assert!(paused.pruned);
+    let first_frame = format!("{wrapper}#1");
+    let seed = super::seed_for_prefix(&paused, Some(first_frame.as_str()), &store).expect("seed");
+    assert!(
+        !seed.outcomes.contains_key("big"),
+        "已 pruned 的节点不能 seed 成 Null"
+    );
+    // 包装节点结算必须排在 output.pruned 之前。
+    let events = log.store().read("r-1").expect("journal").events;
+    let settled_at = events
+        .iter()
+        .position(
+            |event| matches!(&event.kind, EventKind::NodeSucceeded(node) if node.node == wrapper),
+        )
+        .expect("wrapper.succeeded");
+    let pruned_at = events
+        .iter()
+        .position(|event| matches!(event.kind, EventKind::OutputPruned(_)))
+        .expect("output.pruned");
+    assert!(settled_at < pruned_at, "先结算包装节点，再 prune");
+
+    // 从 journal 重开（等价重启）后 compact 到终态。
+    drop(log);
+    let mut log = RunLog::open(&store, "r-1").expect("reopen");
+    let mut env = Drive::new(&mut clock, &mut cache);
+    let finished = compact_journal(&mut log, &doc, &plan, &mut set, &mut env).expect("compact");
+    assert_eq!(finished.status, RunStatus::Succeeded);
+    assert_eq!(finished.output, Some(want_output), "恢复不能产生 Null 输出");
+    assert!(finished.nodes[&format!("{wrapper}#2/big")].pruned);
+}
+
+#[test]
+fn a_settled_and_pruned_map_recovers_without_null_outputs() {
+    assert_settled_pruned_construct_recovers_without_null(
+        map_with_big(&"M".repeat(BIG_CHARS)),
+        "m",
+        json!([{"item": 0}, {"item": 1}]),
+    );
+}
+
+#[test]
+fn a_settled_and_pruned_recursion_recovers_without_null_outputs() {
+    assert_settled_pruned_construct_recovers_without_null(
+        recursion_iterate_with_big(&"R".repeat(BIG_CHARS)),
+        "rec",
+        json!({"ok": true}),
+    );
+}
+
+/// `on_exceed = compact` 在迭代内部自动压缩、不暂停：每次边界 compact 后继续，
+/// 直到构造完成并按 `loop_items` 释放输出。
+#[test]
+fn on_exceed_compact_inside_iterations_finishes_without_pausing() {
+    for (flow, wrapper) in [
+        (map_with_big(&"c".repeat(BIG_CHARS)), "m"),
+        (recursion_iterate_with_big(&"c".repeat(BIG_CHARS)), "rec"),
+    ] {
+        let (_dir, _store, mut log, mut clock, doc, plan) =
+            iteration_setup(5, OnExceed::Compact, flow);
+        let mut set = ProviderSet::new();
+        let mut cache = CallCache::new();
+        let mut env = Drive::new(&mut clock, &mut cache);
+
+        let finished = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("run");
+        assert_eq!(finished.status, RunStatus::Succeeded, "{wrapper}");
+        assert_eq!(finished.journal_limit, None);
+        assert_eq!(finished.nodes[wrapper].state, NodeState::Succeeded);
+        assert!(finished.nodes[&format!("{wrapper}#1/big")].pruned);
+        assert!(finished.nodes[&format!("{wrapper}#2/big")].pruned);
+        // 自动 compact 不写暂停事件。
+        assert!(
+            !log.store()
+                .read("r-1")
+                .expect("journal")
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::RunPaused(_))),
+            "{wrapper} 不应 pause"
+        );
+    }
+}

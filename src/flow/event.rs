@@ -299,7 +299,8 @@ pub struct JournalTruncated {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PruneScope {
-    /// 成功 loop 结算后的某一轮 item（`region.mode = loop` 的 item）。
+    /// 成功迭代构造结算前的一个 item：map 每项 / loop 每轮 / recursion 的
+    /// `iterate` 每轮与 `recurse` 每帧（#816）。
     LoopItem,
     /// run 终态后的一条 node 输出。
     Step,
@@ -309,14 +310,15 @@ pub enum PruneScope {
 ///
 /// 事件与历史 `node.succeeded` 都保留；视图把对应节点标成 `pruned`、清掉
 /// `blob` 但保留 `preview`，blob 文件由 [`crate::flow::journal::JournalStore`]
-/// 按「journal 里是否还有非 prune 引用」回收。写入点有两个：成功 loop 的
-/// 边界（`loop_items`）与 run 终态（`step_output`）。
+/// 按「journal 里是否还有非 prune 引用」回收。写入点有两个：成功迭代构造的
+/// 边界（`loop_items`，覆盖 map/loop/recursion 帧）与 run 终态（`step_output`）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutputPruned {
     pub scope: PruneScope,
     /// 被清掉输出的事件 id：`node.succeeded` 里的同一个 `node`（含帧前缀）。
     pub node: String,
-    /// loop 轮次（从 1 开始）；`scope = step` 时没有。
+    /// 迭代 item 序号：map/loop/`iterate` 从 1 开始，`recurse` 是帧深度、
+    /// 从 0 开始；`scope = step` 时没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<u32>,
     /// 被释放的 blob 引用；只用于审计与校验，GC 按 `node` 归属删文件。

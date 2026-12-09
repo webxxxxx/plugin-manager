@@ -267,7 +267,7 @@ started，那是暂停的落点，不是崩溃现场）。状态校验只读运�
 `journal_limit` 暂停时显示 events/bytes/cause 与「压缩 journal 并继续」按钮
 （走上面的端点）。MCP 表相应补 `svcd.flow_compact`。
 
-### 14. 输出保留与 prune（#801，恢复 v1 #694）
+### 14. 输出保留与 prune（#801，恢复 v1 #694；#816 覆盖所有迭代构造）
 
 v1 的输出保留随 P4 一起删除，v4 在 blob 投影（§12）之上按同一语义恢复。三个
 全局策略键沿用 v1 名字：`flow_retention`（bool，默认 `on`）、
@@ -275,17 +275,31 @@ v1 的输出保留随 P4 一起删除，v4 在 blob 投影（§12）之上按同
 `flow_retention_step_output`（`keep | drop`，默认 `keep`）。它们只影响之后的
 结算，不重写历史事件；部署档位不夹取（策略选择，不是容量）。
 
-- **两个结算点**：成功 loop 的边界与 run 终态。v4 的「loop」指
-  `region.mode = loop` 的每一轮（item）；失败 loop 不 prune，恢复还要它的输出。
-  `recursion` 的 iterate/recurse 帧不属于 loop item，其输出只按 `step_output`
-  在 run 终态处理。
-- **loop 边界**（`loop_items = failed | none`）：成功 loop 结算后，按 item 里
-  是否有 `failed` 节点决定保留。`failed` 保留失败 item 的全部输出、释放成功
-  item；`none` 释放所有成功结算的 item 输出。只处理 `node.succeeded` 的 blob
-  （失败节点没有 mapped 输出）。每个被释放的节点写一条
-  `output.pruned{scope:"loop_item", node, item, blob, reason:"loop_items"}`。
-  prune 写在 loop 包装节点的 `node.succeeded` **之后**：crash 落在两者之间时
-  最坏只是多留 blob，恢复不会看到「item 引用已删、loop 尚未结算」的空洞。
+- **两个结算点**：成功迭代构造的边界与 run 终态。迭代构造包括
+  `region.mode = map` 的每一项（item）、`region.mode = loop` 的每一轮，以及
+  `recursion` 的 `iterate` 每一轮 / `recurse` 每一帧。帧事件 id 形如
+  `<节点 id>#<n>/<节点>`，边界按 `#<n>` 分组；`item = n`（map/loop/iterate
+  从 1 开始，recurse 的 n 是帧深度、从 0 开始）。失败/中止的构造不 prune，
+  恢复还要它的输出。
+- **迭代边界**（`loop_items = failed | none`）：成功构造结算之后、边界判定
+  之前，按 item 里是否有 `failed` 节点决定保留。`failed` 保留失败 item 的全部输出、释放成功
+  item；`none` 释放所有成功结算的 item 输出。item 内有被 `on_error: continue`
+  容忍的失败节点也算失败 item。只处理 `node.succeeded` 的 blob（失败节点没有
+  mapped 输出）。每个被释放的节点写一条
+  `output.pruned{scope:"loop_item", node, item, blob, reason:"loop_items"}`
+  （`item` 复用 loop 轮次字段，语义是所有迭代构造的 item/帧序号）。
+  迭代边界的顺序固定为「包装节点 `node.succeeded` 落盘（不判边界）→ prune →
+  过 journal 上限边界」（`exec_region` / `exec_recursion`）。两边的理由：
+  prune 在边界判定之前，`paused(journal_limit)` → `flow.runs.compact` 恢复后
+  不会漏 prune；prune 在包装节点结算之后，崩溃重放会直接 seed 已结算的包装
+  节点，不会出现「item 引用已删、包装节点未结算」的重放——否则已释放 item
+  会被 seed 成 Null，违反 ADR-0055「不静默 null」。进程若死在结算与 prune
+  之间，最坏只是多留 blob；prune 事件已落盘、GC 按事件回收，不会留下悬空
+  引用。`seed_for_prefix` 另外防御性跳过 `pruned` 节点，不把它 seed 成空值。
+- **嵌套迭代**：内层构造按自己的边界处理；内层 item 的失败节点留在 outer 帧的
+  视图里，所以外层 item 只要含有内层失败节点也算 failed item，`failed` 策略
+  会把外层 item 一起保留（失败向外层 item 上卷）。内层已 prune 的节点在外层
+  边界跳过，不会重复写 `output.pruned`。
 - **run 终态**（`step_output = drop`）：删除除 run 最终输出之外所有 node output
   blob，每个节点写 `output.pruned{scope:"step", node, blob, reason:"step_output"}`；
   run 输出永远保留（同一 digest 被 run 输出引用时不删）。prune 事件写在终态
