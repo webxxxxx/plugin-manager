@@ -56,6 +56,7 @@ pub(super) fn execute<R: CapabilityRouter>(
         cancel: env.cancel.clone(),
         pause_token: env.pause.clone(),
         eval_limits: env.eval,
+        recursion_depth_cap: env.recursion_max_depth,
         deadline_ms: env.deadline_ms,
     };
     let seed = seed_for_prefix(engine.log.view(), None, engine.log.store())?;

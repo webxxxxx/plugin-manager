@@ -20,15 +20,53 @@
 
 use crate::platform::profile::{DeploymentCaps, DeploymentProfile};
 
-use super::doc::{EventIngress, FlowDoc, NetworkRequirement, StorageRequirement, UiRequirement};
+use super::doc::{
+    EventIngress, FlowDoc, Graph, NetworkRequirement, Node, StorageRequirement, UiRequirement,
+};
 use super::validate::Issue;
 
 /// 文档在当前部署档下不可加载的问题；空 = 通过。
 pub fn check(doc: &FlowDoc, deployment: &DeploymentCaps) -> Vec<Issue> {
     let mut issues = Vec::new();
     static_limits(doc, deployment, &mut issues);
+    actual_nodes(doc, deployment, &mut issues);
     requirements(doc, deployment, &mut issues);
     issues
+}
+
+/// 文档实际的节点规模（含 region/recursion 的嵌套 body）。
+///
+/// 「展开节点数」在 v4 是**文档自身**的规模：subflow 目标是另一条 flow、
+/// 另一条 run，由它自己的加载检查；递归体的动态层数由运行期深度夹取
+/// （[`crate::platform::profile::Caps::max_depth`]）约束。只比
+/// `contract.limits.max_nodes` 的声明会让这个上限形同虚设——不写 limits 的
+/// 文档可以跑任意规模（#815）。
+fn actual_nodes(doc: &FlowDoc, deployment: &DeploymentCaps, issues: &mut Vec<Issue>) {
+    let count = count_nodes(&doc.graph);
+    if count > deployment.caps.max_nodes as usize {
+        issues.push(Issue::new(
+            "/graph/nodes",
+            "flow.limit.nodes",
+            format!(
+                "文档有 {count} 个节点（含嵌套 body），超过部署档 {} 的上限 {}",
+                deployment.profile, deployment.caps.max_nodes
+            ),
+        ));
+    }
+}
+
+fn count_nodes(graph: &Graph) -> usize {
+    graph
+        .nodes
+        .iter()
+        .map(|node| {
+            1 + match node {
+                Node::Region(region) => count_nodes(&region.body),
+                Node::Recursion(recursion) => count_nodes(&recursion.body),
+                _ => 0,
+            }
+        })
+        .sum()
 }
 
 fn static_limits(doc: &FlowDoc, deployment: &DeploymentCaps, issues: &mut Vec<Issue>) {
@@ -229,5 +267,73 @@ mod tests {
     fn an_unbounded_deployment_accepts_every_claim() {
         let doc = doc(json!({"limits": {"max_nodes": 1_000_000, "max_depth": 1_000}}));
         assert!(check(&doc, &DeploymentCaps::unbounded()).is_empty());
+    }
+
+    fn doc_with_nodes(count: usize) -> FlowDoc {
+        let nodes: Vec<serde_json::Value> = (0..count)
+            .map(|index| json!({"id": format!("n{index}"), "kind": "value", "out": {}}))
+            .collect();
+        validate::parse(json!({
+            "ir": "flow/2.0",
+            "id": "demo",
+            "version": "1.0.0",
+            "contract": {},
+            "interface": {},
+            "graph": {"nodes": nodes, "edges": []}
+        }))
+        .expect("doc")
+    }
+
+    #[test]
+    fn a_document_over_the_profile_node_cap_is_rejected() {
+        let issues = check(&doc_with_nodes(65), &deployment(DeploymentProfile::Edge));
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].code, "flow.limit.nodes");
+        assert_eq!(issues[0].path, "/graph/nodes");
+        assert!(
+            issues[0].detail.contains("65") && issues[0].detail.contains("64"),
+            "detail names the size and the cap: {}",
+            issues[0].detail
+        );
+    }
+
+    #[test]
+    fn exactly_max_nodes_is_accepted() {
+        assert!(check(&doc_with_nodes(64), &deployment(DeploymentProfile::Edge)).is_empty());
+        assert!(check(&doc_with_nodes(65), &deployment(DeploymentProfile::Pc)).is_empty());
+    }
+
+    #[test]
+    fn nested_region_bodies_count_toward_the_node_cap() {
+        // 60 个顶层节点 + region 节点本身 + body 5 个 = 66，超过 edge 的 64。
+        let mut nodes: Vec<serde_json::Value> = (0..60)
+            .map(|index| json!({"id": format!("n{index}"), "kind": "value", "out": {}}))
+            .collect();
+        let body: Vec<serde_json::Value> = (0..5)
+            .map(|index| json!({"id": format!("b{index}"), "kind": "value", "out": {}}))
+            .collect();
+        nodes.push(json!({
+            "id": "loop",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {"nodes": body, "edges": []}
+        }));
+        let doc = validate::parse(json!({
+            "ir": "flow/2.0",
+            "id": "nested",
+            "version": "1.0.0",
+            "contract": {},
+            "interface": {},
+            "graph": {"nodes": nodes, "edges": []}
+        }))
+        .expect("doc");
+        let issues = check(&doc, &deployment(DeploymentProfile::Edge));
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].code, "flow.limit.nodes");
+        assert!(
+            issues[0].detail.contains("66"),
+            "嵌套 body 没算进规模：{}",
+            issues[0].detail
+        );
     }
 }

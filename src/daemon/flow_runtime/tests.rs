@@ -1024,6 +1024,8 @@ fn a_big_run_view_stays_inside_the_local_frame() {
     );
 
     let mut harness = Harness::with_settings(Settings {
+        // pc 档的上限正好是 128 个节点（#815 起加载期按实际节点数强制）。
+        profile: Some(crate::platform::profile::DeploymentProfile::Pc),
         flow_output_inline_bytes: Some(16 * 1024),
         ..Settings::default()
     });
@@ -1090,5 +1092,74 @@ fn a_big_run_view_stays_inside_the_local_frame() {
     assert!(
         serde_json::to_vec(&rows).expect("列表可序列化").len() <= LOCAL_FRAME_MAX,
         "列表投影超过本机管理帧"
+    );
+}
+
+/// #815：edge 档按实际节点数拒绝文档，不看它有没有声明 limits。
+#[test]
+fn the_edge_profile_rejects_a_document_over_the_node_cap() {
+    let mut harness = Harness::with_settings(Settings {
+        profile: Some(crate::platform::profile::DeploymentProfile::Edge),
+        ..Settings::default()
+    });
+    let nodes: Vec<serde_json::Value> = (0..65)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "value", "out": {}}))
+        .collect();
+    let doc = json!({
+        "ir": "flow/2.0",
+        "id": "too-big",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": nodes, "edges": []}
+    });
+    let error = harness
+        .start_result(doc, json!({}))
+        .expect_err("65 个节点在 edge 档应被拒绝");
+    let detail = error.to_string();
+    assert!(detail.contains("flow.limit.nodes"), "{detail}");
+    assert!(detail.contains("65") && detail.contains("64"), "{detail}");
+}
+
+/// #815：edge 档把递归深度夹到 8，文档声明的 32 不生效。
+#[test]
+fn the_edge_profile_clamps_recursion_depth() {
+    let mut harness = Harness::with_settings(Settings {
+        profile: Some(crate::platform::profile::DeploymentProfile::Edge),
+        ..Settings::default()
+    });
+    let doc = json!({
+        "ir": "flow/2.0",
+        "id": "deep",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{
+                "id": "sum",
+                "kind": "recursion",
+                "mode": "recurse",
+                "in": {"n": 12},
+                "base": {"$le": [{"$from": "/frame/input/n"}, 0]},
+                "base_out": {"$from": "/frame/input/n"},
+                "next": {"n": {"$add": [{"$from": "/frame/input/n"}, -1]}},
+                "combine": {"$add": [{"$from": "/frame/input/n"}, {"$from": "/child/out"}]},
+                "measure": {"$from": "/frame/input/n"},
+                "max_depth": 32,
+                "max_calls": 1000,
+                "body": {"nodes": [{"id": "hold", "kind": "value", "out": {}}], "edges": []}
+            }],
+            "edges": [{"from": "sum", "to": "sum"}]
+        }
+    });
+    let run = harness.start(doc, json!({}));
+    let view = harness.terminal(&run);
+    assert_eq!(view.status, RunStatus::Failed, "{view:?}");
+    let error = view.error.expect("失败要有 error");
+    assert_eq!(error.class, "limit");
+    assert!(
+        error.detail.contains("max_depth=8"),
+        "深度要夹到 edge 的 8：{}",
+        error.detail
     );
 }
