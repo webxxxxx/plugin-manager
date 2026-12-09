@@ -61,6 +61,11 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 幂等返回视图，过期/未知令牌报冲突。操作员暂停只停新派发，已派发调用照常收尾；继续不重跑
 已完成节点。所有暂停在 daemon 重启后保持 `paused`，仍可继续。
 
+`wait` 暂停时，`run.paused` 的 `signal_schema` 由引擎从文档里所有
+`/nodes/<wait 节点>/out[/<字段>]` 引用推导（#828）：字段树是
+`{"type": "object", "properties": ...}`，控制台按它渲染 payload 表单，字段值按 JSON
+解析；没有下游引用时为空，控制台保留裸 JSON 输入。
+
 ## 5. 取消与子流
 
 `flow.runs.cancel` 取消整条 run（含未结算节点）；取消是级联的：父 run 取消/超时会取消子 run，

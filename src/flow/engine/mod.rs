@@ -311,6 +311,7 @@ fn append_manual_pause(log: &mut RunLog, epoch_ms: u64) -> Result<(), LogError> 
             form: None,
             deadline_ms: None,
             signal: None,
+            signal_schema: None,
             child_run: None,
             child_wait_id: None,
             journal_limit: None,
@@ -829,6 +830,84 @@ fn write_child_pause(
 }
 
 /// 父暂停在子 run 上时的 `run.paused` 内容；子暂停变化时调用方据此比对。
+/// 从文档里所有 `/nodes/<node>/out[/<field>...]` 引用推导 wait payload 的字段树
+/// （#828）：下游怎么读，控制台就渲染哪些字段。字段本身不约束类型，控制台按
+/// JSON 解析输入值；没有引用时返回 `None`，控制台保留裸 JSON 输入。
+pub(crate) fn signal_schema(doc: &FlowDoc, node: &str) -> Option<Value> {
+    let prefix = format!("/nodes/{node}/out");
+    let document = serde_json::to_value(doc).ok()?;
+    let mut fields = std::collections::BTreeSet::new();
+    collect_references(&document, &prefix, &mut fields);
+    if fields.is_empty() {
+        return None;
+    }
+    let paths: Vec<Vec<String>> = fields.into_iter().collect();
+    Some(json!({
+        "type": "object",
+        "properties": build_field_tree(&paths, 0),
+    }))
+}
+
+fn collect_references(
+    value: &Value,
+    prefix: &str,
+    out: &mut std::collections::BTreeSet<Vec<String>>,
+) {
+    match value {
+        Value::String(text) => {
+            if let Some(rest) = text.strip_prefix(prefix) {
+                let field: Vec<String> = rest
+                    .split('/')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if !field.is_empty() {
+                    out.insert(field);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_references(item, prefix, out);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_references(item, prefix, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn build_field_tree(paths: &[Vec<String>], depth: usize) -> Value {
+    let mut properties = Map::new();
+    let mut index = 0;
+    while index < paths.len() {
+        let head = paths[index][depth].clone();
+        let mut end = index + 1;
+        while end < paths.len() && paths[end][depth] == head {
+            end += 1;
+        }
+        let deeper: Vec<Vec<String>> = paths[index..end]
+            .iter()
+            .filter(|path| path.len() > depth + 1)
+            .cloned()
+            .collect();
+        let field = if deeper.is_empty() {
+            json!({})
+        } else {
+            json!({
+                "type": "object",
+                "properties": build_field_tree(&deeper, depth + 1),
+            })
+        };
+        properties.insert(head, field);
+        index = end;
+    }
+    Value::Object(properties)
+}
+
 fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
     if info.reason == PauseReason::Interrupted {
         RunPaused {
@@ -838,6 +917,7 @@ fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
             form: None,
             deadline_ms: None,
             signal: None,
+            signal_schema: None,
             child_run: Some(info.child_run.clone()),
             child_wait_id: None,
             journal_limit: None,
@@ -854,6 +934,7 @@ fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
             form: info.form.clone(),
             deadline_ms: info.deadline_ms,
             signal: info.signal.clone(),
+            signal_schema: None,
             child_run: Some(info.child_run.clone()),
             child_wait_id: info.child_wait_id.clone(),
             journal_limit: info.journal_limit,
@@ -1235,6 +1316,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
     }
 
     /// 把 run 停进 `paused`；`wait_id` 只有 human/wait/gate 有。
+    #[allow(clippy::too_many_arguments)] // 与 run.paused 的字段一一对应，打包反而绕
     fn pause(
         &mut self,
         reason: PauseReason,
@@ -1243,6 +1325,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         form: Option<Value>,
         deadline_ms: Option<u64>,
         signal: Option<String>,
+        signal_schema: Option<Value>,
     ) -> Result<(), NodeError> {
         self.log.append(
             EventKind::RunPaused(RunPaused {
@@ -1252,6 +1335,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 form,
                 deadline_ms,
                 signal,
+                signal_schema,
                 child_run: None,
                 child_wait_id: None,
                 journal_limit: None,
@@ -1264,7 +1348,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
 
     /// 子流 reply 读不回：没有 wait 令牌，等操作员 `flow.recover` 裁决。
     fn pause_interrupted(&mut self, node: &str) -> Result<(), NodeError> {
-        self.pause(PauseReason::Interrupted, node, None, None, None, None)
+        self.pause(PauseReason::Interrupted, node, None, None, None, None, None)
     }
 
     /// 子 run 暂停时，父 run 的 `run.paused`：node 是父 subflow 的事件 id。
@@ -1613,6 +1697,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                         None,
                         None,
                         None,
+                        None,
                     )?;
                     return Err(NodeError::Paused);
                 }
@@ -1642,7 +1727,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 })
             }
             Node::Human(_) => self.exec_human(node, admission),
-            Node::Wait(_) => self.exec_wait(node, admission),
+            Node::Wait(_) => self.exec_wait(doc, node, admission),
             Node::Region(region) => {
                 self.exec_region(doc, prepared, region, frame, nodes, admission)
             }
@@ -1680,11 +1765,17 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             Some(human.form.schema.clone()),
             deadline_ms,
             None,
+            None,
         )?;
         Err(NodeError::Paused)
     }
 
-    fn exec_wait(&mut self, node: &Node, admission: Value) -> Result<NodeOutput, NodeError> {
+    fn exec_wait(
+        &mut self,
+        doc: &FlowDoc,
+        node: &Node,
+        admission: Value,
+    ) -> Result<NodeOutput, NodeError> {
         let Node::Wait(wait) = node else {
             return Err(NodeError::Fatal(EngineError::Invalid(
                 "exec_wait 收到的不是 wait".into(),
@@ -1704,6 +1795,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     None,
                     Some(deadline),
                     None,
+                    None,
                 )?;
             }
             WaitFor::Signal { signal } => {
@@ -1714,6 +1806,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     None,
                     None,
                     Some(signal.clone()),
+                    signal_schema(doc, &id),
                 )?;
             }
         }

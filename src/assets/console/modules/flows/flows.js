@@ -1821,13 +1821,21 @@ function pausePanel(run) {
     panel.appendChild(submit);
   } else if (run.pause_reason === 'wait') {
     panel.appendChild(flowEl('p', 'run-pause-title', '等待信号' + (run.signal ? '：' + run.signal : '') + '。'));
-    const payloadField = flowEl('label', 'flow-field');
-    payloadField.appendChild(flowEl('span', 'flow-field-name', 'payload（JSON，可留空）'));
-    const payload = flowEl('textarea', 'flow-textarea');
-    payload.dataset.signalPayload = '1';
-    payloadField.appendChild(payload);
-    panel.appendChild(payloadField);
-    panel.appendChild(button('发送信号', '', function () { signalRun(run, payload); }));
+    const schema = run.signal_schema;
+    if (schema && schema.properties && Object.keys(schema.properties).length) {
+      // 字段由引擎从下游引用推导（#828）；值按 JSON 解析，解析不了按字符串。
+      panel.appendChild(flowEl('p', 'flow-hint', 'payload 字段由下游引用推导；数字、布尔与对象按 JSON 输入。'));
+      panel.appendChild(runFormFields(schema));
+      panel.appendChild(button('发送信号', '', function () { signalRunForm(run, panel); }));
+    } else {
+      const payloadField = flowEl('label', 'flow-field');
+      payloadField.appendChild(flowEl('span', 'flow-field-name', 'payload（JSON，可留空）'));
+      const payload = flowEl('textarea', 'flow-textarea');
+      payload.dataset.signalPayload = '1';
+      payloadField.appendChild(payload);
+      panel.appendChild(payloadField);
+      panel.appendChild(button('发送信号', '', function () { signalRun(run, payload); }));
+    }
   } else if (run.pause_reason === 'interrupted') {
     panel.appendChild(flowEl('p', 'run-pause-title', '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
     panel.appendChild(recoverFields(run));
@@ -2051,6 +2059,32 @@ function submitRunForm(run) {
   flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/submit', { wait_id: waitId, values: values }).then(function () {
     controlDone('已提交表单 ' + run.run_id);
   }).catch(function (error) { controlFailed('提交失败', error); });
+}
+
+// wait 的 payload 字段由引擎从下游引用推导（#828）：表单值按 JSON 解析，
+// 数字/布尔/对象保持原类型，解析不了的按字符串。
+function signalPayloadFromForm(panel) {
+  const values = gatherFormValues(panel);
+  const payload = {};
+  Object.keys(values).forEach(function (name) {
+    const raw = String(values[name] === undefined || values[name] === null ? '' : values[name]).trim();
+    if (!raw) return;
+    try {
+      payload[name] = JSON.parse(raw);
+    } catch (_) {
+      payload[name] = raw;
+    }
+  });
+  return payload;
+}
+
+function signalRunForm(run, panel) {
+  flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/signal', {
+    wait_id: waitIdOf(run),
+    payload: signalPayloadFromForm(panel)
+  }).then(function () {
+    controlDone('已发送信号 ' + run.run_id);
+  }).catch(function (error) { controlFailed('发送信号失败', error); });
 }
 
 function signalRun(run, payloadArea) {

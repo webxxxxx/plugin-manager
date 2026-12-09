@@ -142,6 +142,9 @@ pub struct RunView {
     /// human 表单 schema，原样来自 `run.paused`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Value>,
+    /// wait 节点从下游引用推导出的 payload 字段 schema（#828）；其它暂停为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_schema: Option<Value>,
     /// 超时/wait 的绝对毫秒时间。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
@@ -234,6 +237,7 @@ impl RunView {
             pause_node: None,
             wait_id: None,
             form: None,
+            signal_schema: None,
             deadline_ms: None,
             signal: None,
             child_run: None,
@@ -383,6 +387,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             view.pause_node = paused.node.clone();
             view.wait_id = paused.wait_id.clone();
             view.form = paused.form.clone();
+            view.signal_schema = paused.signal_schema.clone();
             view.deadline_ms = paused.deadline_ms;
             view.signal = paused.signal.clone();
             view.child_run = paused.child_run.clone();
@@ -751,6 +756,7 @@ fn clear_pause(view: &mut RunView) {
     view.pause_node = None;
     view.wait_id = None;
     view.form = None;
+    view.signal_schema = None;
     view.deadline_ms = None;
     view.signal = None;
     view.child_run = None;

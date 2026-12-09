@@ -248,7 +248,7 @@ _Avoid_: 错误码、错误信息、异常
 _Avoid_: 审批流、审批节点、断点
 
 **暂停（Paused）**:
-run 的一种状态，`pause_reason` 区分 `gate` / `wait_input` / `wait` / `interrupted` / `manual` / `journal_limit`。不同原因走不同入口恢复：gate 用 `flow.runs.approve`，human/wait 用 `flow.runs.submit` / `flow.runs.signal`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`（`flow.runs.continue` 等价于 compact+continue）。见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md) 与 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
+run 的一种状态，`pause_reason` 区分 `gate` / `wait_input` / `wait` / `interrupted` / `manual` / `journal_limit`。不同原因走不同入口恢复：gate 用 `flow.runs.approve`，human/wait 用 `flow.runs.submit` / `flow.runs.signal`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`（`flow.runs.continue` 等价于 compact+continue）。`wait` 暂停的 `run.paused.signal_schema` 由引擎从文档里对 `/nodes/<wait 节点>/out/...` 的引用推导（#828），控制台据此渲染 payload 表单。见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md) 与 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
 _Avoid_: 挂起、阻塞、等待队列
 
 **操作员暂停（Manual pause，v4）**:
