@@ -596,8 +596,9 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 }
             }
         }
-        // 保留策略的逻辑删除（#801）：允许出现在运行中（loop 边界）与终态
-        // 之后（run 终态 prune；事件写在 run.succeeded 之后，与 v1 顺序一致）。
+        // 保留策略的逻辑删除（#801）：允许出现在运行中（迭代构造的边界）与
+        // 终态之后（run 终态 prune；事件写在 run.succeeded 之后，与 v1 顺序
+        // 一致）。
         EventKind::OutputPruned(pruned) => prune::apply(view, pruned)?,
         // compact 把旧段折叠成 snapshot 时写下的缺口标记；视图不消费它。
         EventKind::JournalTruncated(_) => {}

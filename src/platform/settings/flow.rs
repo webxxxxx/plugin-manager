@@ -46,14 +46,16 @@ impl JournalOnExceed {
     }
 }
 
-/// loop 边界 item output 的保留策略（#801，随 v1 #694 恢复）。
+/// 迭代边界 item output 的保留策略（#801，随 v1 #694 恢复；#816 覆盖全部构造）。
 ///
 /// - `failed`（默认，与 v1 一致）：只保留有失败节点的 item，成功 item 的
 ///   blob 释放；
 /// - `all`：全部保留；
 /// - `none`：成功结算的 item 输出全部释放。
 ///
-/// v4 只有 `region.mode = loop` 的每轮算一个 item；失败 loop 不 prune。
+/// v4 的 `region.mode = map` 每项、`region.mode = loop` 每轮、`recursion` 的
+/// `iterate` 每轮与 `recurse` 每帧各算一个 item（`item` 记帧序号）；失败/中止
+/// 的构造不 prune。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LoopItems {
     All,
@@ -188,7 +190,8 @@ pub struct FlowSettings {
     /// 事件与视图只留引用 + preview。0 = 一律 blob。它不保证事件放得下：
     /// 投影还会按 `max_event_bytes` 校验真实事件大小，放不下改走 blob。
     pub output_inline_bytes: usize,
-    /// 输出保留策略（#801）：loop 边界与 run 终态是否删 blob。
+    /// 输出保留策略（#801）：迭代边界（map/loop/recursion 帧）与 run 终态
+    /// 是否删 blob。
     pub retention: RetentionSettings,
     /// 表达式求值上限（#792）；`submit`/`signal` 等控制动作走同一份。
     pub eval: EvalSettings,

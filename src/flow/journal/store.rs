@@ -49,7 +49,8 @@ impl JournalStore {
         self.config.output_inline_bytes
     }
 
-    /// 输出保留策略（#801）：loop 边界与 run 终态按它决定 prune。
+    /// 输出保留策略（#801）：迭代边界（map/loop/recursion 帧）与 run 终态
+    /// 按它决定 prune。
     pub fn retention(&self) -> crate::platform::settings::RetentionSettings {
         self.config.retention
     }

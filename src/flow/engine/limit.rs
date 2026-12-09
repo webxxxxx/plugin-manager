@@ -92,7 +92,14 @@ impl<R: CapabilityRouter> Executor<'_, R> {
 /// 写 `node.succeeded` / `node.failed` 之后必须过同一个安全边界，否则「正好是
 /// 这次结算越线」时 run 会带着超限的 journal 继续，甚至成功（#800 review）。
 impl<R: CapabilityRouter> Engine<'_, R> {
-    pub(super) fn succeed_node(
+    /// 只追加包装节点的 `node.succeeded` 并 commit，不判定安全边界。
+    ///
+    /// 迭代构造的边界要拆成「结算 → prune → 过边界」三步（#816 review）：先让
+    /// 构造在 journal 里落定，再释放 item 输出，最后过 journal 上限边界。这样
+    /// prune 永远发生在构造已结算之后，崩溃重放会直接 seed 已结算的包装节点，
+    /// 不会把已释放的 item 读回 Null（ADR-0055「不静默 null」）；而暂停现场仍
+    /// 包含 prune 事件，compact 恢复不会漏 prune。
+    pub(super) fn record_success(
         &mut self,
         id: &str,
         attempt: u32,
@@ -111,6 +118,17 @@ impl<R: CapabilityRouter> Engine<'_, R> {
             self.clock.now_ms(),
         )?;
         self.log.commit()?;
+        Ok(())
+    }
+
+    /// 包装节点结算并过安全边界；不需要在两者之间做 prune 的路径用它。
+    pub(super) fn succeed_node(
+        &mut self,
+        id: &str,
+        attempt: u32,
+        output: Value,
+    ) -> Result<(), NodeError> {
+        self.record_success(id, attempt, output)?;
         self.settle_boundary()
     }
 
@@ -134,7 +152,7 @@ impl<R: CapabilityRouter> Engine<'_, R> {
     }
 
     /// 结算后的安全边界；与 `Executor::{succeed,fail}` 同一处理。
-    fn settle_boundary(&mut self) -> Result<(), NodeError> {
+    pub(super) fn settle_boundary(&mut self) -> Result<(), NodeError> {
         match self.log.boundary(self.clock.now_ms())? {
             Boundary::Continue | Boundary::Compacted { .. } => Ok(()),
             Boundary::Paused(hit) => {

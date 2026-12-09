@@ -217,9 +217,10 @@ pub fn generated(settings: &Settings) -> String {
          # 大输出走 blob 数据面（#798）：node/run 输出序列化超过这个字节数就写\n\
          # <journal-root>/<run>/blobs/<sha256>，事件只留引用 + 8 KiB preview。\n\
          # flow_output_inline_bytes = 8192\n\
-         # 输出保留/prune（#801）：loop 边界按 loop_items 释放 item 输出，run 终态\n\
-         # 按 step_output 释放 node 输出（run 最终输出永远保留），只删 blob 并写\n\
-         # output.pruned 审计；off 时完全不 prune。\n\
+         # 输出保留/prune（#801/#816）：迭代构造（map/loop/recursion 帧）到边界\n\
+         # 按 loop_items 释放 item 输出，run 终态按 step_output 释放 node 输出\n\
+         # （run 最终输出永远保留），只删 blob 并写 output.pruned 审计；失败/中止\n\
+         # 的构造不 prune，off 时完全不 prune。\n\
          # flow_retention = on\n\
          # flow_retention_loop_items = failed\n\
          # flow_retention_step_output = keep\n\

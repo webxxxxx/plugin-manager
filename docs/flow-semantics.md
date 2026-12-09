@@ -89,13 +89,18 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
   校验，路径穿越拒绝），返回完整 JSON，走 `SendFile` 流式发送、不整块读进内存，
   也不走控制帧；`flow.runs.get` 只有 preview + 引用，节点 preview 合计受
   256 KiB 预算约束（超出部分只留 blob/bytes），保证视图装进 1 MiB 本机帧。
-- 输出保留/prune（#801）：成功 loop 到边界按 `flow_retention_loop_items` 释放
-  每轮 item 的输出 blob，run 终态按 `flow_retention_step_output` 删除 node 输出，
-  两处都写 `output.pruned{scope,node,item,blob,reason}` 审计事件；视图清 blob、
-  保留 preview 并标 `pruned`，被删的 blob 端点 404。`flow_retention=off` 时完全
-  不 prune，失败 loop 不 prune；GC 按 journal 的 owner 引用回收，snapshot/gap/
-  未提交尾巴时宁留勿删。v1 的 per-flow/step IR `retention` 覆盖未恢复（v4 IR
-  没有该字段）。
+- 输出保留/prune（#801 / #816）：成功迭代构造到边界按
+  `flow_retention_loop_items` 释放 item 的输出 blob——`map` 每项、`loop` 每轮、
+  `recursion` 的 `iterate` 每轮 / `recurse` 每帧都算一个 item（帧 id 形如
+  `<节点 id>#<n>/<节点>`，item 记 n；map/loop/iterate 从 1，recurse 的帧深度
+  从 0）。run 终态按 `flow_retention_step_output` 删除 node 输出。两处都写
+  `output.pruned{scope,node,item,blob,reason}` 审计事件；视图清 blob、保留
+  preview 并标 `pruned`，被删的 blob 端点 404。`flow_retention=off` 时完全
+  不 prune，失败/中止的构造不 prune；迭代边界的顺序是「包装节点结算 → prune
+  → journal 上限判定」，暂停后 compact 恢复不会漏 prune，崩溃重放也不会把
+  已释放 item seed 成 Null。GC 按 journal 的 owner 引用回收，
+  snapshot/gap/未提交尾巴时宁留勿删。v1 的 per-flow/step IR `retention` 覆盖
+  未恢复（v4 IR 没有该字段）。
 - 起跑时冻结 `<run>.flow.json` 文档快照：恢复用快照，不用当前 `flows/` 里同 id 的文档。
 - daemon 启动时 `FlowRuntime::recover` 重放未结束的 run：`queued` 重新入队、`paused` 恢复等待、
   `running` 的未知在飞调用写成 `paused(interrupted)`。
@@ -130,7 +135,7 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `flow_eval_max_collection_items` | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 单次集合项数上限（默认 1000） |
 | `flow_eval_max_reduce_bytes` | `$reduce` 累加值的序列化字节上限（默认 1 MiB） |
 | `flow_retention` | 输出保留/prune 总开关（默认 on）；off 时两个粒度都不 prune |
-| `flow_retention_loop_items` | 成功 loop 到边界时 item 输出的保留策略：`failed`（默认，与 v1 一致）/ `all` / `none` |
+| `flow_retention_loop_items` | 成功迭代构造（map/loop/recursion 帧）到边界时 item 输出的保留策略：`failed`（默认，与 v1 一致）/ `all` / `none` |
 | `flow_retention_step_output` | run 终态 node 输出的保留策略：`keep`（默认）/ `drop`（run 最终输出永远保留） |
 
 求值预算可配（#792）：部署档（`profile`）夹取 journal 的三个上限、输出内联

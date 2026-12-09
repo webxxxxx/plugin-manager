@@ -81,7 +81,8 @@ pub struct Settings {
     pub flow_output_inline_bytes: Option<u64>,
     /// 输出保留总开关（#801，`flow_retention`）；默认 true。
     pub flow_retention: Option<bool>,
-    /// loop 边界 item output 的保留策略（#801）；默认 failed（与 v1 一致）。
+    /// 迭代边界（map/loop/recursion 帧）item output 的保留策略（#801）；
+    /// 默认 failed（与 v1 一致）。
     pub flow_retention_loop_items: Option<LoopItems>,
     /// run 终态 node output 的保留策略（#801）；默认 keep。
     pub flow_retention_step_output: Option<StepOutput>,

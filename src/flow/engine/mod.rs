@@ -1641,6 +1641,10 @@ fn seed_for_prefix(
         if event_prefix_of(id) != prefix {
             continue;
         }
+        // 已 prune 的节点不 seed：output/blob 都空了，读出来只会是 Null（ADR-0055）。
+        if node.pruned {
+            continue;
+        }
         let outcome =
             match node.state {
                 NodeState::Succeeded => Outcome::Succeeded(
@@ -2006,12 +2010,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         };
         match result {
             Ok(output) => {
-                // 先做 loop 边界的输出保留：`succeed_node` 里的 journal 上限
-                // 判定可能把 run 停在这里，之后这个 loop 不会再进入；prune
-                // 放在结算之前，暂停/恢复后不会永远留下已释放的 blob。
-                self.prune_loop_items(region)?;
+                // 顺序：结算 → prune → 过边界（理由见 retention.rs / #816 review）。
                 let attempt = self.attempt_of(&region.common.id);
-                self.succeed_node(&region.common.id, attempt, output.value.clone())?;
+                self.record_success(&region.common.id, attempt, output.value.clone())?;
+                self.prune_region_items(region)?;
+                self.settle_boundary()?;
                 Ok(output)
             }
             Err(NodeError::Run(failure)) => {
@@ -2243,7 +2246,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         match result {
             Ok(output) => {
                 let attempt = self.attempt_of(&id);
-                self.succeed_node(&id, attempt, output.value.clone())?;
+                self.record_success(&id, attempt, output.value.clone())?;
+                self.prune_recursion_items(recursion)?;
+                self.settle_boundary()?;
                 Ok(output)
             }
             Err(NodeError::Run(failure)) => {
@@ -3485,6 +3490,8 @@ fn eval_bool(
 
 #[cfg(test)]
 mod blob_tests;
+#[cfg(test)]
+mod iteration_retention_tests;
 #[cfg(test)]
 mod tests;
 
