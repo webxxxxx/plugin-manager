@@ -16,7 +16,9 @@ use crate::wire::control::channel;
 
 mod logs;
 mod parse;
+mod stats;
 mod ui;
+mod usage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DaemonVerb {
@@ -66,6 +68,10 @@ enum Command {
         level: Option<Level>,
         all: bool,
     },
+    /// 调用统计的汇总视图（ADR-0024）；原始日志与跟随走 `svc logs stats`。
+    Stats {
+        json: bool,
+    },
     Auth {
         action: AuthAction,
     },
@@ -92,7 +98,7 @@ pub fn run(args: Vec<String>) -> i32 {
     let command = match parse(&args) {
         Ok(command) => command,
         Err(()) => {
-            usage();
+            usage::print();
             return EXIT_USAGE;
         }
     };
@@ -116,6 +122,7 @@ pub fn run(args: Vec<String>) -> i32 {
             level,
             all,
         } => logs::show_logs(&config, id.as_deref(), follow, lines, level, all),
+        Command::Stats { json } => stats::show_stats(&config, json),
         Command::Auth { action } => auth_command(&config, action),
         Command::Trust { action } => trust_command(&config, action),
         Command::Resources { json } => resources_command(&config, json),
@@ -178,6 +185,14 @@ fn parse(args: &[String]) -> Result<Command, ()> {
             })
         }
         "logs" => parse::logs(&args[1..]),
+        "stats" => {
+            if args.len() > 2 || args.get(1).is_some_and(|arg| arg != "--json") {
+                return Err(());
+            }
+            Ok(Command::Stats {
+                json: args.get(1).is_some_and(|arg| arg == "--json"),
+            })
+        }
         "compat" => parse::compat(&args[1..]),
         "reload" if args.len() == 1 => Ok(Command::Reload),
         "auth" | "lan" => parse::auth(&args[1..]),
@@ -605,26 +620,6 @@ fn require_root_for_trust() -> Result<(), String> {
     } else {
         Err("root / Administrator is required to change trust roots".into())
     }
-}
-
-// Only the verbs not implemented by #29 reach this helper.
-fn usage() {
-    eprintln!("usage: svc list");
-    eprintln!("       svc status [--json] <id>");
-    eprintln!("       svc <start|stop|restart|enable|disable> <id>");
-    eprintln!("       svc reload");
-    eprintln!("       svc compat [--json]");
-    eprintln!("       svc compat init --device <id> [--dry-run]");
-    eprintln!("       svc logs <id> [--follow|-f] [--lines N] [--level L]");
-    eprintln!("       svc logs --all [--lines N] [--level L]");
-    eprintln!("       svc lan status|passwd <password>");
-    eprintln!("       svc auth ...  (deprecated alias of svc lan)");
-    eprintln!("       svc trust list|add <file.pub>|remove <keyId>");
-    eprintln!("       svc status --resources [--json]");
-    eprintln!("       svc config tune [--write]");
-    eprintln!("       svc ui [--plugin <id>]");
-    eprintln!("       svc ui shortcut add <id> | --all");
-    eprintln!("       svc ui shortcut remove <id> | prune | list");
 }
 
 #[cfg(test)]

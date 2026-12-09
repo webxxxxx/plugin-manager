@@ -131,6 +131,7 @@ fn generated_conf_uses_the_materialized_roots() {
     assert!(!text.contains("\ntemp_dir = "), "{text}");
     assert!(text.contains("temp_retention_secs = 7200"), "{text}");
     assert!(text.contains("temp_cleanup_interval_secs = 300"), "{text}");
+    assert!(text.contains("stats_interval_secs = 300"), "{text}");
     assert!(text.contains("control_timeout_secs = 30"), "{text}");
 }
 

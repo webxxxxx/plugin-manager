@@ -64,6 +64,11 @@
       "concept": "platform/log",
       "layer": "platform"
     },
+    "stats_line": {
+      "concept": "platform/log",
+      "layer": "platform",
+      "note": "stats.log 行契约的解析（ADR-0024）：写侧与 svc stats 共用"
+    },
     "settings": {
       "concept": "platform/config",
       "layer": "platform"
@@ -378,7 +383,9 @@
     "src/cli/svc.rs": "svc",
     "src/cli/svc/logs.rs": "svc",
     "src/cli/svc/parse.rs": "svc",
+    "src/cli/svc/stats.rs": "svc",
     "src/cli/svc/ui.rs": "svc",
+    "src/cli/svc/usage.rs": "svc",
     "src/cli/svcd.rs": "cli",
     "src/cli/tune.rs": "tune",
     "src/cli/upgrade.rs": "cli",
@@ -689,6 +696,7 @@
     "src/platform/settings/parse.rs": "settings",
     "src/platform/settings/values.rs": "settings",
     "src/platform/settings/write.rs": "settings",
+    "src/platform/stats_line.rs": "stats_line",
     "src/platform/storage/gc.rs": "blob",
     "src/platform/storage/meta.rs": "blob",
     "src/platform/storage/mod.rs": "blob",
@@ -799,6 +807,7 @@
     "src/supervise/ops/slot/prelude.rs": "slot",
     "src/supervise/ops/slot/spawn.rs": "slot",
     "src/supervise/ops/slot/started.rs": "slot",
+    "src/supervise/ops/slot/stats.rs": "slot",
     "src/supervise/ops/slot/stop.rs": "slot",
     "src/supervise/ops/slot/tests.rs": "slot",
     "src/supervise/ops/slot/tests/bridge.rs": "slot",
@@ -809,6 +818,7 @@
     "src/supervise/ops/slot/tests/spawn.rs": "slot",
     "src/supervise/ops/slot/tests/wire.rs": "slot",
     "src/supervise/ops/slot/tree.rs": "slot",
+    "src/supervise/ops/stats_log.rs": "supervise",
     "src/wire/contract/mod.rs": "wire",
     "src/wire/contract/rawhub.rs": "rawhub",
     "src/wire/contract/rawhub/control.rs": "rawhub",

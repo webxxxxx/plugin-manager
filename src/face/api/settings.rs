@@ -381,6 +381,7 @@ pub(super) fn effective(
         "flow_eval_max_reduce_bytes" => json!(config.flow.eval.max_reduce_bytes),
         "temp_retention_secs" => json!(settings.temp_retention().as_secs()),
         "temp_cleanup_interval_secs" => json!(settings.temp_cleanup_interval().as_secs()),
+        "stats_interval_secs" => json!(settings.stats_interval_secs()),
         "bind" => json!(bind),
         "mcp_streaming" => json!(settings.mcp_streaming.unwrap_or(false)),
         "allow_insecure_install" => json!(settings.allow_insecure_install),

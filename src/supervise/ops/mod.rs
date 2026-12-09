@@ -17,3 +17,4 @@ pub mod probe;
 pub mod rescan;
 pub mod restart;
 pub mod slot;
+pub mod stats_log;

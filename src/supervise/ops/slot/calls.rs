@@ -234,11 +234,14 @@ impl Slot {
                 format!("cannot write to plugin: {error}"),
             )));
         }
+        // 帧已经交给服务：计数从这一刻起算（ADR-0024），耗时不含此前的排队。
+        self.note_dispatched(invocation.capability.as_str(), now);
         let deadline = now.saturating_add(timeout.as_millis().min(u64::MAX as u128) as u64);
         self.pending.insert(
             id,
             PendingCall {
                 capability: invocation.capability.as_str().to_string(),
+                started_at_ms: now,
                 deadline,
                 progress_token: invocation
                     .progress
@@ -253,7 +256,12 @@ impl Slot {
         Ok(())
     }
 
-    pub(super) fn complete_pending(&mut self, id: u64, message: &serde_json::Map<String, Value>) {
+    pub(super) fn complete_pending(
+        &mut self,
+        id: u64,
+        message: &serde_json::Map<String, Value>,
+        now: u64,
+    ) {
         let Some(pending) = self.pending.remove(id) else {
             warn!("{}: ignoring response for unknown request {}", self.id, id);
             return;
@@ -278,10 +286,16 @@ impl Slot {
             ))
         };
         self.mark_degraded(&outcome);
-        self.finish_pending(pending, outcome);
+        self.finish_pending(pending, outcome, now);
     }
 
-    pub(super) fn finish_pending(&self, pending: PendingCall, outcome: Result<Value, Failure>) {
+    pub(super) fn finish_pending(
+        &mut self,
+        pending: PendingCall,
+        outcome: Result<Value, Failure>,
+        now: u64,
+    ) {
+        self.note_completed(pending.started_at_ms, now, outcome.as_ref().err());
         self.finish_sink(pending.sink, outcome);
     }
 
@@ -324,11 +338,13 @@ impl Slot {
             );
             let outcome = Err(failure);
             self.mark_degraded(&outcome);
-            self.finish_pending(pending, outcome);
+            self.finish_pending(pending, outcome, now);
         }
     }
 
-    pub(super) fn fail_pending(&mut self, reason: &str) {
+    /// 让所有在途调用以 `reason` 失败。`now` 为 `None` 时槽正在被销毁：不会
+    /// 再有发线，统计随槽一起消失，所以这里只兑现调用方的完成回调。
+    pub(super) fn fail_pending(&mut self, reason: &str, now: Option<u64>) {
         let pending = self.pending.take_all();
         for (_, call) in pending {
             let failure = Failure::new(
@@ -337,13 +353,18 @@ impl Slot {
                 reason,
             );
             self.machine.mark_degraded(reason.to_string());
-            self.finish_pending(call, Err(failure));
+            match now {
+                Some(now) => self.finish_pending(call, Err(failure), now),
+                None => self.finish_sink(call.sink, Err(failure)),
+            }
         }
     }
 }
 
 pub(super) struct PendingCall {
     pub(super) capability: String,
+    /// 帧写给服务的时刻（单调毫秒）；完成时用它算耗时。
+    pub(super) started_at_ms: u64,
     pub(super) deadline: u64,
     pub(super) progress_token: Option<String>,
     /// The management request this call belongs to (`call=N`), when the caller

@@ -59,6 +59,9 @@ pub struct Settings {
     pub temp_retention_secs: Option<u64>,
     /// How often the supervisor scans `temp_dir`. `0` disables cleanup.
     pub temp_cleanup_interval_secs: Option<u64>,
+    /// 调用统计的落盘周期（秒）；`0` 关闭统计且不产生 `stats.log`。默认 300。
+    /// 见 ADR-0024。
+    pub stats_interval_secs: Option<u64>,
     /// How often the supervisor compares the `services.d` fingerprint and
     /// reconciles. Milliseconds; `0` disables the periodic rescan. Default:
     /// 5000.
@@ -257,6 +260,12 @@ impl Settings {
     pub fn rescan_interval_ms(&self) -> u64 {
         self.rescan_interval_ms.unwrap_or(5_000)
     }
+
+    /// 调用统计的落盘周期（秒）。`0` 表示关闭：监督循环不建 `stats.log`，
+    /// 也不为它安排定时器（ADR-0024）。
+    pub fn stats_interval_secs(&self) -> u64 {
+        self.stats_interval_secs.unwrap_or(300)
+    }
 }
 
 mod builtin;
@@ -386,7 +395,7 @@ mod tests {
     #[test]
     fn parses_all_keys_and_resolves_relative_paths() {
         let settings = parse(
-            "\u{feff}# svcd runtime\nbind = 0.0.0.0:8787\nallow_insecure_install = on\nconfig_dir = /srv/svcd\ndata_dir = state\nlogs_dir = logs\nstatic_root = public\ninstall_dir = /etc/sr/svcd\nauth_passwd = pbkdf2-sha256$10000$c2FsdA$aGFzaA\nplugins_dir = plugins\nservices_dir = /var/lib/svcd/services.d\ntemp_dir = /var/tmp/svcd\ntemp_retention_secs = 3600\ntemp_cleanup_interval_secs = 60\nrescan_interval_ms = 250\nboot_scan_wait_ms = 0\n",
+            "\u{feff}# svcd runtime\nbind = 0.0.0.0:8787\nallow_insecure_install = on\nconfig_dir = /srv/svcd\ndata_dir = state\nlogs_dir = logs\nstatic_root = public\ninstall_dir = /etc/sr/svcd\nauth_passwd = pbkdf2-sha256$10000$c2FsdA$aGFzaA\nplugins_dir = plugins\nservices_dir = /var/lib/svcd/services.d\ntemp_dir = /var/tmp/svcd\ntemp_retention_secs = 3600\ntemp_cleanup_interval_secs = 60\nstats_interval_secs = 120\nrescan_interval_ms = 250\nboot_scan_wait_ms = 0\n",
             Path::new("/etc/svcd"),
         )
         .expect("parse");
@@ -423,12 +432,14 @@ mod tests {
         );
         assert_eq!(settings.temp_retention_secs, Some(3600));
         assert_eq!(settings.temp_cleanup_interval_secs, Some(60));
+        assert_eq!(settings.stats_interval_secs, Some(120));
         assert_eq!(settings.rescan_interval_ms, Some(250));
         // Removed from behavior but still accepted so an old document boots.
         assert_eq!(settings.boot_scan_wait_ms, Some(0));
         assert_eq!(settings.rescan_interval_ms(), 250);
         assert_eq!(settings.temp_retention().as_secs(), 3600);
         assert_eq!(settings.temp_cleanup_interval().as_secs(), 60);
+        assert_eq!(settings.stats_interval_secs(), 120);
     }
 
     #[test]

@@ -26,6 +26,7 @@ use self::frames::Frames;
 use self::handle::SlotRequest;
 use self::port::PortProbe;
 use self::started::StartedFlow;
+use self::stats::CallStats;
 use self::stop::StopFlow;
 use self::tree::Descendants;
 
@@ -93,6 +94,8 @@ pub(crate) struct Slot {
     raw_hub: Option<Arc<crate::wire::contract::rawhub::RawHub>>,
     log: Option<Arc<Mutex<LogWriter>>>,
     pending: PendingCalls,
+    /// 调用统计（ADR-0024）：只有本槽的事件循环写，发线时读同一份数据。
+    stats: CallStats,
     start_deadline: Option<u64>,
     stop_deadline: Option<u64>,
     kill_deadline: Option<u64>,
@@ -159,7 +162,8 @@ impl Drop for Slot {
         // Dropping the slot means no event loop will ever answer its pending
         // calls. Complete both the in-flight and still-queued ones here instead
         // of dropping the 'FnOnce' sinks and leaving callers waiting forever.
-        self.fail_pending("service runtime stopped");
+        // 槽销毁后不会再发线，统计无处可去，所以这里不记账（`None`）。
+        self.fail_pending("service runtime stopped", None);
         // A hook still running belongs to a slot nobody will drive again.
         self.abort_started();
         while let Ok(request) = self.request_rx.try_recv() {
@@ -200,6 +204,7 @@ impl Slot {
             raw_hub: None,
             log: None,
             pending: PendingCalls::new(),
+            stats: CallStats::new(),
             start_deadline: None,
             stop_deadline: None,
             kill_deadline: None,
@@ -455,7 +460,7 @@ impl Slot {
                     self.stop.reset();
                     self.reset_started();
                     self.abort_port();
-                    self.fail_pending("service is restarting");
+                    self.fail_pending("service is restarting", Some(now));
                     self.begin_start(now);
                 }
                 Action::ArmStart => {
@@ -500,7 +505,7 @@ impl Slot {
                     }
                 }
                 Action::Publish => {}
-                Action::Withdraw => self.fail_pending("service is not available"),
+                Action::Withdraw => self.fail_pending("service is not available", Some(now)),
                 Action::GiveUp => {
                     // The start action is preparation for a process that will
                     // never run; a stop action already cleaning up is allowed
@@ -512,7 +517,7 @@ impl Slot {
                     if self.machine.pid.is_none() && !self.stop.claimed() {
                         self.ensure_stop_action(now);
                     }
-                    self.give_up();
+                    self.give_up(now);
                 }
             }
         }
@@ -631,12 +636,12 @@ impl Slot {
             }
         }
     }
-    fn clear_process(&mut self) {
+    fn clear_process(&mut self, now: u64) {
         debug!(
             "{}: clear process (state {:?}, pid {:?})",
             self.id, self.machine.state, self.machine.pid
         );
-        self.fail_pending("service exited");
+        self.fail_pending("service exited", Some(now));
         self.stdio.unregister(&self.id);
         if let Some(hub) = &self.raw_hub {
             hub.unregister(&self.id);
@@ -665,6 +670,7 @@ mod port;
 mod prelude;
 mod spawn;
 mod started;
+mod stats;
 mod stop;
 mod tree;
 

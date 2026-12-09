@@ -260,6 +260,11 @@ pub fn generated(settings: &Settings) -> String {
          # log_level = error | warn | info | debug | trace (default info;\n\
          #   lower levels are dropped before they reach a file)\n\
          # log = on | off (master switch: off writes no file and no stderr)\n\
+         # 调用统计（ADR-0024）：每 stats_interval_secs 秒给每个服务往 stats.log\n\
+         # 写一行（次数、失败分桶、在飞、耗时总和/最大、累计秒数）；耗时从帧\n\
+         # 写给服务起算，不含控制通道排队。0 关闭且不产生文件。\n\
+         # 读取用 svc stats（汇总）或 svc logs stats（原始/跟随）。\n\
+         # stats_interval_secs = 300\n\
          # mem_budget_bytes = auto (25% of free memory, capped by MEM_LEVEL)\n\
          # mem_budget_percent = 1..100 (the same, as a share of free memory;\n\
          #   mutually exclusive with mem_budget_bytes)\n\

@@ -229,6 +229,16 @@ bind = 127.0.0.1:8787
 # default), debug or trace. A lower level is dropped before it reaches a file.
 # `log = off` is the master switch: no log file and no stderr at all.
 #
+# 调用统计（ADR-0024）：监督循环按 `stats_interval_secs` 把每个服务的累计指标
+# 写成一行独立的 `stats.log`（不写进 `svcd.log`，免得统计把运维事件冲掉）。
+# 行沿用日志契约的固定列，来源列是 `stats`，消息是键值对：调用次数、
+# 按内核失败类别的错误数、在飞调用数、耗时总和与最大值、计数累计秒数。
+# 耗时从槽把 tools/call 帧写给服务那一刻起算，到完成、超时或失败为止；
+# **不含**控制通道里的排队时间。能力名只保留调用最多的 32 个，其余进 `other`。
+# 文件尺寸与份数沿用 `log_max_bytes` / `log_rotations`，没有单独的尺寸键。
+# 0 关闭统计：完全不产生 `stats.log`。默认 300 秒。读取用 `svc stats`
+# （按服务汇总，`--json` 供脚本）或 `svc logs stats`（原始行，支持 `--follow`）。
+#
 # ---------------------------------------------------------------------------
 # Memory budget, workload shape and derived limits (#161)
 # ---------------------------------------------------------------------------
@@ -425,6 +435,7 @@ bind = 127.0.0.1:8787
 # log_to_file = on
 # log_level = info
 # log = on
+# stats_interval_secs = 300
 # mem_budget_bytes = auto
 # workload = interactive
 # cpu_budget_percent = 0

@@ -400,6 +400,151 @@ fn logs_read_svcd_log_and_missing_logs_exit_one() {
     assert!(stderr(&missing).contains("no log"));
 }
 
+const STATS_OLDER: &str = "2023-11-14T22:13:20.123Z INFO  stats demo calls=1 errors=0 in_flight=0 sum_ms=10 max_ms=10 age_s=300 last_s_ago=100 cap.echo=1\n";
+const STATS_ALPHA: &str = "2023-11-14T22:13:25.123Z INFO  stats alpha calls=2 errors=1 in_flight=1 sum_ms=20 max_ms=15 age_s=300 last_s_ago=5 err.timeout=1 cap.echo=2\n";
+const STATS_DEMO: &str = "2023-11-14T22:13:30.123Z INFO  stats demo calls=5 errors=2 in_flight=0 sum_ms=90 max_ms=40 age_s=600 last_s_ago=0 err.timeout=1 err_other=1 cap.echo=4 cap_other=1\n";
+
+/// #180：`svc logs stats` 走「特殊 id」路径读原始 stats.log，不新增动词。
+#[test]
+fn logs_stats_reads_the_raw_stats_log() {
+    let sandbox = Sandbox::new();
+    fs::write(sandbox.logs_dir().join("stats.log"), STATS_DEMO).expect("write stats log");
+
+    let output = sandbox.run(&["logs", "stats"]);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), STATS_DEMO);
+}
+
+/// 跟随起点在打印前取好：这里先读到尾部那一行，再追加一行，跟随必须打印它。
+#[test]
+fn logs_stats_follow_prints_a_line_appended_after_the_tail() {
+    struct KillChild(std::process::Child);
+    impl Drop for KillChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let sandbox = Sandbox::new();
+    let path = sandbox.logs_dir().join("stats.log");
+    fs::write(&path, STATS_OLDER).expect("write stats log");
+
+    let mut child = KillChild(
+        Command::new(&sandbox.binary)
+            .args(["logs", "stats", "--follow"])
+            .env("SVCD_CONFIG_DIR", sandbox.config_dir())
+            .env("SVCD_DATA_DIR", sandbox.data_dir())
+            .env("SVCD_LOG_DIR", sandbox.logs_dir())
+            .env("SVCD_PROBE_AVAILABLE_MEMORY", "8589934592")
+            .env("SVCD_TEST_UNPRIVILEGED", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn svc logs stats --follow"),
+    );
+    let stdout = child.0.stdout.take().expect("follow stdout");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match std::io::BufRead::read_line(&mut reader, &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if sender.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let first = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the tail line");
+    assert!(first.contains("calls=1"), "{first}");
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open stats log");
+    std::io::Write::write_all(&mut file, STATS_DEMO.as_bytes()).expect("append a stats line");
+    let followed = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the followed line");
+
+    assert_eq!(followed, STATS_DEMO);
+    assert!(child.0.try_wait().expect("child state").is_none());
+}
+
+/// #180（维护者补充）：`svc stats` 是按服务的汇总入口，`--json` 的字段名与
+/// stats.log 的键一致。
+#[test]
+fn stats_summarizes_the_latest_line_per_service() {
+    let sandbox = Sandbox::new();
+    fs::write(
+        sandbox.logs_dir().join("stats.log"),
+        format!("{STATS_OLDER}{STATS_ALPHA}{STATS_DEMO}"),
+    )
+    .expect("write stats log");
+
+    let output = sandbox.run(&["stats"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("SERVICE"), "{text}");
+    assert!(text.contains("LAST_S_AGO"), "{text}");
+    assert!(
+        text.contains("  demo errors: err.timeout=1 err_other=1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  demo capabilities: cap.echo=4 cap_other=1"),
+        "{text}"
+    );
+    assert!(text.contains("  alpha errors: err.timeout=1"), "{text}");
+    // 每个服务只出现一行：demo 用的是最后一行（calls=5、age_s=600），不是旧的。
+    let demo_row = text
+        .lines()
+        .find(|line| line.starts_with("demo "))
+        .expect("the demo row");
+    assert!(demo_row.contains(" 5 "), "calls=5: {demo_row:?}");
+    assert!(demo_row.contains("600"), "age_s=600: {demo_row:?}");
+
+    let json_output = sandbox.run(&["stats", "--json"]);
+    assert_eq!(
+        json_output.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&json_output)
+    );
+    let rows: Value = serde_json::from_str(&stdout(&json_output)).expect("stats json");
+    let rows = rows.as_array().expect("an array");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["service"], "alpha");
+    assert_eq!(rows[0]["calls"], 2);
+    assert_eq!(rows[0]["last_s_ago"], 5);
+    assert_eq!(rows[0]["err.timeout"], 1);
+    assert_eq!(rows[1]["service"], "demo");
+    assert_eq!(rows[1]["calls"], 5);
+    assert_eq!(rows[1]["age_s"], 600);
+    assert_eq!(rows[1]["cap_other"], 1);
+    assert!(rows[1].get("buckets").is_none(), "{:?}", rows[1]);
+}
+
+#[test]
+fn stats_without_a_file_says_there_is_nothing_yet() {
+    let sandbox = Sandbox::new();
+
+    let output = sandbox.run(&["stats"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("no call statistics yet"));
+
+    let json_output = sandbox.run(&["stats", "--json"]);
+    assert_eq!(json_output.status.code(), Some(0));
+    assert_eq!(stdout(&json_output).trim(), "[]");
+}
+
 #[test]
 fn logs_filter_by_level_and_pass_unlevelled_lines_through() {
     let sandbox = Sandbox::new();

@@ -48,9 +48,13 @@ pub(super) fn show_logs(
             return EXIT_SERVICE_ERROR;
         }
     };
+    // 跟随起点在打印之前取好：先打印再取长度，会把「打印完但还没取长度」这段
+    // 窗口里新写进来的行算进起点而漏掉。这个顺序保证已经打印的行都落在起点
+    // 之前，之后追加的行一定被跟随读到。
+    let follow_offset =
+        follow.then(|| std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0));
     print!("{}", tail);
-    if follow {
-        let offset = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    if let Some(offset) = follow_offset {
         follow_log(&path, offset, level);
     }
     EXIT_OK
@@ -169,5 +173,21 @@ mod tests {
         assert!(parse(&args(&["logs", "demo", "--level", "loud"])).is_err());
         assert!(parse(&args(&["logs", "demo", "--lines", "nope"])).is_err());
         assert!(parse(&args(&["logs", "demo", "--lines", "2001"])).is_err());
+    }
+
+    /// `stats` 沿用「特殊 id」路径（ADR-0024）：它不是新动词，读取面与
+    /// `svc logs svcd` 同一条，`--follow` 也照常可用。
+    #[test]
+    fn parses_the_stats_log_as_a_special_id_with_follow() {
+        assert_eq!(
+            parse(&args(&["logs", "stats", "--follow", "--lines", "5"])).expect("logs stats"),
+            Command::Logs {
+                id: Some("stats".into()),
+                follow: true,
+                lines: 5,
+                level: None,
+                all: false
+            }
+        );
     }
 }

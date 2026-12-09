@@ -829,6 +829,50 @@ fn modern_bridge_discovers_lists_and_calls_tools() {
     );
 }
 
+/// #180：起 daemon、调一次真实能力、等一个发线周期，`stats.log` 里出现这个
+/// 服务的计数。只断言外部可见的文件，不读槽内状态。
+#[test]
+fn the_stats_log_records_a_called_capability_after_one_interval() {
+    let mut sandbox = Sandbox::new();
+    // 默认 300 秒不能用来跑测试：把周期压到 1 秒，走真实的配置文件解析。
+    fs::write(
+        sandbox.config.join("svcd.conf"),
+        "probe_available_memory = 8589934592\nstats_interval_secs = 1\n",
+    )
+    .expect("write svcd.conf");
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+    sandbox.start_plugin();
+    let mut mcp = sandbox.spawn_mcp("stats");
+    let called = mcp.request(
+        1,
+        "tools/call",
+        modern_params(json!({"name": "demo.echo", "arguments": {}})),
+    );
+    assert_eq!(called["result"]["content"][0]["text"], "pong", "{called}");
+
+    let path = sandbox.logs.join("stats.log");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        if let Some(line) = text.lines().find(|line| line.contains("demo calls=1")) {
+            assert!(
+                line.contains(" INFO  stats "),
+                "the stats source column: {line}"
+            );
+            assert!(line.contains("in_flight=0"), "{line}");
+            assert!(line.contains("cap.echo=1"), "{line}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stats.log never recorded the call: {text:?}\ndaemon: {}",
+            sandbox.daemon_log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn modern_bridge_calls_a_management_tool() {
     let mut sandbox = Sandbox::new();

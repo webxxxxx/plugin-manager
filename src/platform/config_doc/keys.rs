@@ -555,6 +555,17 @@ pub const CONF_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "stats_interval_secs",
+        label: "调用统计周期",
+        group: Group::Logs,
+        kind: Kind::Seconds,
+        default: "300 秒（0 = 关闭）",
+        doc: "监督循环每隔这么久往 stats.log 写一行按服务的调用统计：调用次数、按失败类别的错误数、在飞数、耗时总和与最大值、计数累计秒数；耗时从帧写给服务起算，不含控制通道排队。0 关闭且不产生文件。读取用 svc stats（汇总）或 svc logs stats（原始/跟随）。",
+        recommend: "默认 300 秒；要更长历史就调大周期或 log_max_bytes。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "rescan_interval_ms",
         label: "定义目录重扫间隔",
         group: Group::Lifecycle,
