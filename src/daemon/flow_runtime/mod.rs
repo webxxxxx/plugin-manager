@@ -1071,6 +1071,7 @@ impl FlowRuntime {
             cancel: cancel.clone(),
             pause: pause.clone(),
             eval: self.eval,
+            recursion_max_depth: self.deployment.caps.max_depth,
             requests: self.worker_requests.clone(),
             wake: self.wake.clone(),
             commands: command_rx,

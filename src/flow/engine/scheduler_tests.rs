@@ -1120,6 +1120,30 @@ fn subflow_recursion_shares_the_depth_budget() {
 }
 
 #[test]
+fn the_profile_depth_cap_clamps_a_declared_recursion() {
+    use crate::flow::engine::{drive as engine_drive, Drive};
+
+    let (sum, plan) = recurse_doc(10, 100, 0, -1);
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 5}));
+    let mut router = FakeRouter::ok(Value::Null);
+    let mut cache = CallCache::new();
+    let mut clock = SystemClock;
+    let mut env = Drive::new(&mut clock, &mut cache);
+    // 档位只给 2 层：文档声明 10 层也要按 2 停。
+    env.recursion_max_depth = 2;
+    let view = engine_drive(&mut log, &sum, &plan, &mut router, &mut env).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    let error = view.error.expect("error");
+    assert_eq!(error.class, "limit");
+    assert!(
+        error.detail.contains("max_depth=2"),
+        "错误里要写夹取后的上限：{}",
+        error.detail
+    );
+}
+
+#[test]
 fn a_group_member_cannot_call_an_undeclared_flow() {
     let (a, plan) = flow(json!({
         "ir": "flow/2.0",

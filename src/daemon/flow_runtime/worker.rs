@@ -74,6 +74,8 @@ pub(in crate::daemon) struct RunSpec {
     pub pause: engine::Pause,
     /// 表达式求值上限；来自 daemon 的 `flow_eval_*` 配置。
     pub eval: Limits,
+    /// 递归深度的档位上限（`Caps::max_depth`）；引擎取声明值与它的较小者。
+    pub recursion_max_depth: u32,
     pub requests: Sender<HostRequest>,
     pub wake: Arc<Wake>,
     pub commands: Receiver<Command>,
@@ -117,6 +119,7 @@ fn run(mut spec: RunSpec) {
     env.cancel = Some(spec.cancel.clone());
     env.pause = Some(spec.pause.clone());
     env.eval = spec.eval;
+    env.recursion_max_depth = spec.recursion_max_depth;
 
     let mut view = match engine::drive(&mut log, &spec.doc, &spec.plan, &mut bridge, &mut env) {
         Ok(view) => Some(view),
