@@ -4013,6 +4013,25 @@ const CHECKS = [
     },
   },
   {
+    // #865：节点表按图的连线顺序从上到下，而不是事件投影的插入顺序。
+    id: "nodes-follow-the-edge-order",
+    run(page) {
+      const nodes = functionBody(page, "runNodes");
+      for (const needle of ["RUN_DIALOG.nodeOrder", "rankOf(left) - rankOf(right)", "logicalIds.forEach("]) {
+        if (!nodes.includes(needle)) throw new Error("节点表没有按图的顺序排: " + needle);
+      }
+      const order = functionBody(page, "graphOrder");
+      for (const needle of ["indegree", "queue.push(to)", "body.nodes.forEach(visit)"]) {
+        if (!order.includes(needle)) throw new Error("graphOrder 没有沿边展开: " + needle);
+      }
+      const load = functionBody(page, "loadRunOrder");
+      if (!load.includes("graphOrder(definition)")) throw new Error("详情没有按定义算节点序");
+    },
+    mutate(page) {
+      return page.replace("rankOf(left) - rankOf(right)", "0");
+    },
+  },
+  {
     id: "loop-runs-collapse-into-one-row",
     run(page) {
       // 循环/区域轮次折叠成逻辑节点一行（#830）：事件 id 的帧前缀去掉，
