@@ -177,6 +177,7 @@ pub fn replace_config(
 /// `config.last-good`: the document being replaced is the one that just failed
 /// to start, and promoting it to last-good would leave the operator with a
 /// broken fallback. It also skips `configCheck` — the bytes were active before.
+#[cfg(any(feature = "http", test))]
 pub fn restore_config(paths: &Paths, id: &str, data: &[u8]) -> Result<(), ProblemError> {
     let Some(directory) = package_dir(paths, id) else {
         return Err(Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)));

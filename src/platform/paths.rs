@@ -59,6 +59,7 @@ impl Paths {
 
     /// v4 run journal 的根：`<data>/run/flow`。v1 的 `<data>/flow-runs/` 是另一种
     /// 格式（每条 run 一个 JSON + 不同的事件 schema），不参与扫描，也不做迁移。
+    #[cfg(any(feature = "flow", test))]
     pub fn flow_runs_dir(&self) -> PathBuf {
         self.run_dir.join("flow")
     }
