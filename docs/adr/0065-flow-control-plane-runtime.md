@@ -49,15 +49,25 @@ run 起点解析一次、写 `run.bound`，飞行中不替换、不 fallback。
 
 `RunView` 永远由 journal 投影而来。除此之外，run 起跑时把文档冻结在
 `<journal-root>/<run>.flow.json`：恢复用的是这份快照，不是「当前目录里同 id
-的那份」——定义改了、删了都不影响已起的 run（§2.5「不可变版本」）。
+的那份」——定义改了、删了都不影响已起的 run（§2.5「不可变版本」）。**根 run
+与子 run 都是快照先于 journal**：死在两者之间只会留下没有 journal 的孤儿快照
+（启动清扫删除），反过来会留下一条无法恢复的 run。快照读不成文档时 fail
+closed，不回退当前定义。
 
 子 run 同样在起跑时冻结自己的文档快照（`run.queued.parent` 记父 run id，根
-run 不写），已有子 run 重开不覆盖。`FlowRuntime::recover` **只恢复根 run**：
-子 run 不单独起 worker，由父 run 的引擎打开并驱动（子 run 的 `journal` 仍是
-恢复它的依据），否则父子两个线程会双写同一份 journal。`run.queued` 被 compact
-折叠进 snapshot 时，按子 run id 的父前缀在现存 run 里反推父子关系。子 run 的
-journal 缺失/损坏由父 run 的 ADR-0055 §5/§6 路径裁决，不会因为「找不到文档
-快照」被 `fail_orphan` 判死。
+run 不写），并另写 `<run>.parent` 旁注：`run.queued` 被 compact 折叠进 snapshot
+后仍能拿到显式父子关系；本票之前的旧 journal 没有旁注，恢复才按子 run id 的
+父前缀反推（与 `engine::subflow::child_run_id` 强耦合，改格式必须同步改）。
+`FlowRuntime::recover` **只恢复根 run**：子 run 不单独起 worker，由父 run 的
+引擎打开并驱动，否则父子两个线程会双写同一份 journal。
+
+- **reattach**：父 run 的 subflow 节点停在 `Started`、child run 还在时，父 run
+  恢复后按同一个 child id 继续（终态按 reply 结算），不落 `child_run=None` 的
+  interrupted，也不新开 attempt；child 读不回才等操作员裁决（ADR-0055 §5）。
+- **孤儿**：父 run 已终态或不存在时，仍在跑的子 run 由 `recover` 落
+  `failed(parent_gone)`，保证 `clear` 能收尾。
+- 子 run 的 journal 缺失/损坏由父 run 的 ADR-0055 §5/§6 路径裁决，不会因为
+  「找不到文档快照」被 `fail_orphan` 判死。
 
 journal 根是 `<data>/flow-runs-v4`，与 v1 的 `<data>/flow-runs/` 分开扫描，
 不迁移、不兼容。SSE 的 `Last-Event-ID` 就是 journal 的 `seq`。
@@ -175,7 +185,8 @@ source 固定 `flows`。`daemon/blocking.rs` 的 `LogBase::Flow` tail 与
 ### 10. 清空运行数据
 
 `flow.runs.clear`（`{flow?}`）落到 `FlowRuntime::clear_finished`：删除**终态**
-run 的 journal 与 `<run>.flow.json` 文档快照，返回 `{deleted, skipped}`。
+run 的 journal、`<run>.flow.json` 文档快照与 `<run>.parent` 旁注（三者都算
+`JournalStore` 的归属，单条 `delete` 同一条路径），返回 `{deleted, skipped}`。
 `running / queued / paused` 的 run 保留并计入 `skipped`——正在推进的 journal
 删不得；终态但文件删不掉（Windows 上句柄未释放是典型原因）的也计入
 `skipped` 并写一条 `flows.log`。终态但线程还没被 `reap` 回收的 run 先 join

@@ -1176,3 +1176,6 @@ fn n10_a_signal_wait_inside_a_subflow_region_keeps_its_frame_id() {
 
 #[path = "frozen_doc_tests.rs"]
 mod frozen_doc_tests;
+
+#[path = "reattach_tests.rs"]
+mod reattach_tests;

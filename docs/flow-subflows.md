@@ -26,14 +26,16 @@ flow 用 `subflow` 节点跑另一条 flow：
 不再新建一条。删除/清空父 run 的运行数据不删子 run（各自独立）。
 
 子 run 的 `run.queued` 带 `parent`（父 run id；根 run 不写这个字段），父 run 的
-`children` / `child_run` 则记录这次派发的坐标。**子 run 的文档在起跑时冻结**：
-与根 run 一样写 `<journal-root>/<run>.flow.json`；已有子 run 重开不覆盖快照。
-定义在起跑后被改/删都不影响恢复——父 run 恢复时用快照编译，不再读当前
-`flows/` 目录里的定义。
+`children` / `child_run` 则记录这次派发的坐标。**根 run 与子 run 都在写 journal
+之前冻结起跑文档**：`<journal-root>/<run>.flow.json`；子 run 另写 `<run>.parent`
+旁注（compact 折叠 `run.queued` 后仍能拿到显式父子关系）。已有子 run 重开不覆盖
+快照；定义在起跑后被改/删都不影响恢复——父 run 恢复时用快照编译，不再读当前
+`flows/` 目录里的定义。快照与旁注和 journal 同属一条 run，`delete` / `clear`
+一起删。
 
 daemon 重启时 `FlowRuntime::recover` 只接 `parent = None` 的根 run；子 run 不单独起
 worker（否则会和父 run 的引擎双写同一份子 journal），由父 run 打开并驱动。父 run
-已终态、子 run 目录残留属于各自的 delete/clear 范围，不在这里扩大。
+已终态、子 run 目录残留按“孤儿”收口（见下），不在这里扩大 delete/clear 的语义。
 
 ## 暂停
 
@@ -53,14 +55,18 @@ signal / recover）按 `child_wait_id` 路由到子 run；子 run 终态后父�
 
 ## 崩溃恢复与重试
 
-- 子 run 的文档在起跑时冻结（`<journal-root>/<run>.flow.json`）：恢复用快照，
-  定义被改/删不影响已起的子 run。
+- 根 run 与子 run 的文档都在写 journal 之前冻结（`<journal-root>/<run>.flow.json`）；
+  子 run 另有 `<run>.parent` 旁注。恢复用快照，定义被改/删不影响已起的 run。
 - daemon 重启只恢复根 run；子 run 由父 run 打开并驱动，不单独起 worker。
-- child 已终态：恢复时直接结算父节点，不重派。
-- child 还活着（journal 里有 `children` 指向它）：父 run 重新接上（reattach），等它终态。
-- child 从未创建：用同一个 child id 重派，不新增 attempt。
-- 读不回 child：父 run 停在 `paused(interrupted)`，由操作员用 `flow.runs.recover` 裁决；
-  已有 child 绑定的节点拒绝 `retry`，避免再建一条。
+- **reattach**（ADR-0055 §5）：父 run 在 subflow 节点 in-flight 时崩溃，重启后按
+  `<父 run>.<节点事件>.<attempt>.<子 flow>`（含帧坐标）定位已存在的 child run。
+  child 还在——非终态就接上继续驱动/保持暂停路由，终态就直接按 reply 结算父节点；
+  都不新开 attempt、不重新派发已完成的 child。
+- child 读不回（journal 缺失/损坏）才落 `paused(interrupted)` 等操作员
+  `flow.runs.recover` 裁决；已有 child 绑定的节点拒绝 `retry`，避免再建一条。
+- **孤儿子 run**：父 run 已终态或不存在时，`recover` 把仍在跑的子 run 落
+  `failed(parent_gone)`（`paused`/有在飞节点的先补 `run.resumed` + 逐节点
+  `node.failed`）；否则它会永远 queued/running，`flow.runs.clear` 也清不掉。
 - 父节点 `policy.retry` 重放时新建 child；`attempt` 区分是哪一次派发。
 
 帧坐标（`region` 的 item、`recursion` 的 round/depth）见

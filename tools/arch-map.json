@@ -519,6 +519,8 @@
     "src/flow/engine/nesting_tests.rs": "flow",
     "src/flow/engine/parameter_matrix_tests.rs": "flow",
     "src/flow/engine/pause_tests.rs": "flow",
+    "src/flow/engine/reattach_tests.rs": "flow",
+    "src/flow/engine/recovery.rs": "flow",
     "src/flow/engine/retention.rs": "flow",
     "src/flow/engine/scheduler_tests.rs": "flow",
     "src/flow/engine/scope.rs": "flow",

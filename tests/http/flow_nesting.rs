@@ -759,12 +759,12 @@ fn a_killed_daemon_reports_a_nested_in_flight_call_as_interrupted() {
 
 /// N11（subflow 版）：子流里的慢 provider 在飞时硬杀 daemon → 重启。
 ///
-/// 子 run 有自己的冻结文档、由父 run 驱动；`recover` 不单独恢复它，所以不能
-/// 出现 `flow_missing`/failed（日志与 run 列表都不许有），也不另开 worker。
-/// 父 run 落 `paused(interrupted)`，operator success 后输出精确；子 run id 与
-/// attempts 不变，没有重复派发。
+/// ADR-0055 §5：child 还活着就 reattach——父 run 恢复后重新接上同一 child（暂停
+/// 路由带 `child_run`），不是落一个 `child_run=None` 的 interrupted 让子 run 永远
+/// running；operator 通过父 run 裁决 child 的未知调用，最终输出精确、子 run
+/// 终态可被 `clear` 收尾。
 #[test]
-fn a_killed_daemon_keeps_an_in_flight_subflow_run_out_of_recovery() {
+fn a_killed_daemon_reattaches_an_in_flight_subflow_run() {
     let (mut sandbox, address) = daemon_with_web_event_plugin(0x6b);
     let child = json!({
         "ir": "flow/2.0", "id": "n11-child", "version": "1.0.0",
@@ -783,14 +783,22 @@ fn a_killed_daemon_keeps_an_in_flight_subflow_run_out_of_recovery() {
             // 只为声明 slow@1 绑定：子 run 继承父 run 的解析结果。
             {"id": "warm", "kind": "task", "uses": "slow@1"},
             {"id": "s", "kind": "subflow", "flow": "n11-child",
-             "out": {"ok": {"$from": "/reply/ok"}}}
+             "out": {"ok": {"$from": "/reply/ok"}}},
+            {"id": "done", "kind": "value",
+             "join": {"mode": "best_effort"},
+             "out": {"ok": {"$from": "/nodes/s/out/ok"}}}
         ], "edges": [
             {"from": "start", "to": "warm", "when": false},
-            {"from": "start", "to": "s"}
+            {"from": "start", "to": "s"},
+            {"from": "s", "to": "done"},
+            // warm 跳过也算 done 的一条入边，done 是唯一 sink，输出就是它的值。
+            {"from": "warm", "to": "done", "on": "settled"}
         ]}
     });
-    assert_eq!(put_definition(&address, "n11-child", &child).status, 200);
-    assert_eq!(put_definition(&address, "n11-root", &root).status, 200);
+    let child_put = put_definition(&address, "n11-child", &child);
+    assert_eq!(child_put.status, 200, "{}", child_put.body);
+    let root_put = put_definition(&address, "n11-root", &root);
+    assert_eq!(root_put.status, 200, "{}", root_put.body);
     let started = request(
         &address,
         "POST",
@@ -821,12 +829,30 @@ fn a_killed_daemon_keeps_an_in_flight_subflow_run_out_of_recovery() {
     kill_and_restart(&mut sandbox);
     let address = sandbox.wait_for_http();
 
-    let paused = wait_for_pause(&sandbox, &address, &run, "interrupted", None);
-    assert_eq!(paused["pause_node"], "s");
-    // 子 run 没有被 recover 误判：状态不是 failed、没有 error，日志里也没有
-    // `flow_missing`；它仍然只此一条，slow 的 attempt 不变。
+    // reattach：父 run 从「Running + subflow 节点 started」恢复，重新接上同一
+    // child；child 的慢调用是未知副作用（非幂等写），由父 run 的暂停路由等裁决。
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        "parent never reattached the in-flight child",
+        Duration::from_secs(60),
+        || {
+            *last.borrow_mut() = run_record(&address, &run);
+            let record = last.borrow();
+            record["status"] == "paused"
+                && record["pause_reason"] == "interrupted"
+                && record["child_run"] == json!(child_run)
+        },
+        || format!("last parent: {}", last.borrow()),
+    );
+    let reattached = last.into_inner();
+    assert_eq!(reattached["pause_node"], "s");
+    assert_eq!(reattached["status"], "paused");
+    // 子 run 没有被 recover 误判/丢下：不是 failed、没有 flow_missing，仍是同一条
+    // 且已随父 run 进入暂停（不是永远 running）。
     let child_after = run_record(&address, &child_run);
-    assert_ne!(child_after["status"], "failed", "{child_after}");
+    assert_eq!(child_after["status"], "paused", "{child_after}");
+    assert_eq!(child_after["pause_reason"], "interrupted", "{child_after}");
     assert!(child_after.get("error").is_none(), "{child_after}");
     assert_eq!(run_ids(&address, "n11-child"), vec![child_run.clone()]);
     assert_eq!(child_after["nodes"]["slow"]["attempts"], 1, "{child_after}");
@@ -836,7 +862,7 @@ fn a_killed_daemon_keeps_an_in_flight_subflow_run_out_of_recovery() {
         "子 run 被误判 flow_missing：{log}"
     );
 
-    // operator success：补上子流节点这次派发的 mapped output，父 run 继续收口。
+    // operator success 经父 run 路由到 child 的 slow：补上这次派发的 mapped output。
     let decided = request(
         &address,
         "POST",
@@ -846,14 +872,31 @@ fn a_killed_daemon_keeps_an_in_flight_subflow_run_out_of_recovery() {
     );
     assert_eq!(decided.status, 202, "{}", decided.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    // 两个 sink：warm 被 `when: false` 跳过，输出只收 s。
-    assert_eq!(finished["output"], json!({"s": {"ok": true}}));
+    assert_eq!(finished["output"], json!({"ok": true}));
     assert_eq!(finished["nodes"]["s"]["attempts"], 1);
     // 恢复不重派子流：child run id、attempt 都不变，也没有新 child。
+    let child_done = run_record(&address, &child_run);
+    assert_eq!(child_done["status"], "succeeded", "{child_done}");
+    assert_eq!(child_done["nodes"]["slow"]["attempts"], 1);
     assert_eq!(run_ids(&address, "n11-child"), vec![child_run.clone()]);
+
+    // 父子都终态后 clear 能收尾，不留不可清理的 running 子 run。
+    let cleared = request(&address, "DELETE", "/api/v1/runs", "", b"");
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert!(cleared.body["deleted"]
+        .as_array()
+        .expect("deleted")
+        .contains(&json!(child_run)));
     assert_eq!(
-        run_record(&address, &child_run)["nodes"]["slow"]["attempts"],
-        1
+        request(
+            &address,
+            "GET",
+            &format!("/api/v1/runs/{child_run}"),
+            "",
+            b""
+        )
+        .status,
+        404
     );
 }
 

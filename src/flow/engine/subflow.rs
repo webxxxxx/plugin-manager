@@ -156,8 +156,8 @@ pub(super) fn open_child_log(
 ///
 /// 这个拼装规则与恢复时的判定强耦合：`FlowRuntime::recover` 的
 /// `parent_by_run_id`（id 前缀反推，只服务没有 `run.queued.parent`、也没有
-/// `<run>.parent` 旁注的旧 journal）假定子 run id 以父 run id 加 `.` 开头。
-/// 改格式必须同时改那两处。
+/// `<run>.parent` 旁注的旧 journal）与 reattach 探测都假定子 run id 以父 run id
+/// 加 `.` 开头。改格式必须同时改那两处。
 pub(super) fn child_run_id(
     parent_run: &str,
     parent_event: &str,
@@ -168,6 +168,23 @@ pub(super) fn child_run_id(
         "{parent_run}.{}.{attempt}.{child_flow}",
         run_id_component(parent_event)
     )
+}
+
+/// `Started` 的 subflow 节点在恢复时能否 reattach 到已存在的 child run。
+///
+/// 子 run id 由 `child_run_id` 唯一确定（含父节点帧坐标与 attempt）；journal
+/// 读得到就算「child 还活着」——终态由 `drive` 直接按 reply 结算，非终态继续
+/// 驱动。读不到（缺失 / 损坏 / 旧数据）返回 `None`，父 run 退回
+/// `paused(interrupted)` 等操作员裁决（ADR-0055 §5）。
+pub(super) fn reattached_child(
+    store: &JournalStore,
+    parent_run: &str,
+    parent_event: &str,
+    attempt: u32,
+    child_flow: &str,
+) -> Option<String> {
+    let run_id = child_run_id(parent_run, parent_event, attempt, child_flow);
+    store.read(&run_id).ok().map(|_| run_id)
 }
 
 #[cfg(test)]
