@@ -11,11 +11,11 @@ use serde_json::Value;
 use crate::platform::clock::iso8601;
 
 use super::event::{
-    preview_text_within, BlobRef, Event, EventKind, NodeSucceeded, RunQueued, RunSucceeded,
-    PREVIEW_BYTES,
+    preview_text_within, BlobRef, Event, EventKind, NodeRecovered, NodeSucceeded, RecoveryAction,
+    RunQueued, RunSucceeded, PREVIEW_BYTES,
 };
 use super::journal::{Boundary, Error as JournalError, JournalRead, JournalStore, JournalWriter};
-use super::run::{apply, NodeView, ProjectionError, RunView};
+use super::run::{apply, NodeView, ProjectionError, RunView, VIEW_INLINE_BUDGET_BYTES};
 
 /// journal 写入与投影错误的合并类型。
 pub enum LogError {
@@ -65,6 +65,8 @@ pub type EventTap = Box<dyn Fn(&Event) + Send>;
 pub struct RunLog {
     writer: JournalWriter,
     view: RunView,
+    /// 视图里现有内联输出的序列化字节数；[`VIEW_INLINE_BUDGET_BYTES`] 是上限。
+    inline_bytes: usize,
     run_id: String,
     /// 创建这条 run 的 store；subflow 起子 run 时复用同一份配置。
     store: JournalStore,
@@ -92,6 +94,7 @@ impl RunLog {
         Ok(RunLog {
             writer,
             view,
+            inline_bytes: 0,
             run_id: run_id.to_string(),
             store: store.clone(),
             tap: None,
@@ -102,10 +105,12 @@ impl RunLog {
     pub fn open(store: &JournalStore, run_id: &str) -> Result<RunLog, LogError> {
         let read = store.read(run_id)?;
         let view = rebuild(&read)?;
+        let inline_bytes = view.inline_output_bytes();
         let writer = store.writer(run_id)?;
         Ok(RunLog {
             writer,
             view,
+            inline_bytes,
             run_id: run_id.to_string(),
             store: store.clone(),
             tap: None,
@@ -137,6 +142,12 @@ impl RunLog {
     /// 两个配置互相独立（阈值可到 1 MiB，事件上限默认 64 KiB），只按阈值投影
     /// 会写出放不下的事件，writer 拒绝后 run 就卡死了。放不下时改走 blob，
     /// preview 也按同一上限收缩。
+    ///
+    /// 第三条预算：**整份视图**的内联输出合计不超过
+    /// [`VIEW_INLINE_BUDGET_BYTES`]（本机管理帧的一半）。超出的输出即使没到
+    /// 单节点内联上限也转 blob——内联输出会原样进 `RunView`，而视图要装进
+    /// 1 MiB 的本机管理帧（`GET /api/v1/runs/{id}` 走控制帧）；不设总量预算，
+    /// 节点数 × 内联上限就能把帧撑破。#814。
     pub fn append(&mut self, kind: EventKind, epoch_ms: u64) -> Result<Event, LogError> {
         let envelope = Envelope {
             seq: self.writer.next_seq(),
@@ -144,11 +155,15 @@ impl RunLog {
             run_id: &self.run_id,
             max_event_bytes: self.writer.max_event_bytes(),
         };
+        let previous_inline = self.previous_inline_bytes(&kind);
+        let view_remaining = VIEW_INLINE_BUDGET_BYTES
+            .saturating_sub(self.inline_bytes.saturating_sub(previous_inline));
         let kind = project(
             kind,
             &self.store,
             &self.run_id,
             self.store.output_inline_bytes(),
+            view_remaining,
             &envelope,
         )?;
         let candidate = Event::new(
@@ -159,9 +174,11 @@ impl RunLog {
         );
         let mut next_view = self.view.clone();
         apply(&mut next_view, &candidate)?;
+        let new_inline = inline_output_bytes(&candidate.kind);
         let event = self.writer.append(kind, epoch_ms)?;
         debug_assert_eq!(event, candidate);
         self.view = next_view;
+        self.inline_bytes = self.inline_bytes.saturating_sub(previous_inline) + new_inline;
         self.notify(&event);
         Ok(event)
     }
@@ -177,6 +194,32 @@ impl RunLog {
     pub fn commit(&mut self) -> Result<(), LogError> {
         self.writer.commit()?;
         Ok(())
+    }
+
+    /// 这条事件会替换掉的旧内联输出字节数：同一节点重试、run 输出重写时，
+    /// 旧值已经算在 `inline_bytes` 里，要扣掉再加新值。
+    fn previous_inline_bytes(&self, kind: &EventKind) -> usize {
+        let node = match kind {
+            // node.started 会把节点重置成 Started（旧输出清空），先扣掉旧值。
+            EventKind::NodeStarted(started) => Some(&started.node),
+            EventKind::NodeSucceeded(succeeded) => Some(&succeeded.node),
+            EventKind::NodeRecovered(recovered) if recovered.action == RecoveryAction::Success => {
+                Some(&recovered.node)
+            }
+            _ => None,
+        };
+        match node {
+            Some(node) => self
+                .view
+                .nodes
+                .get(node)
+                .and_then(|node| node.output.as_ref())
+                .map_or(0, serialized_len),
+            None => match kind {
+                EventKind::RunSucceeded(_) => self.view.output.as_ref().map_or(0, serialized_len),
+                _ => 0,
+            },
+        }
     }
 
     /// 把当前视图写成 snapshot；返回它折叠到的 seq。
@@ -307,20 +350,43 @@ impl Envelope<'_> {
 }
 
 /// 输出投影：能内联就内联，否则写 blob 并返回引用 + preview。
+///
+/// `inline_limit` 是单节点阈值（`0` = 一律 blob）；`view_remaining` 是整份
+/// 视图内联预算的剩余额度（`0` = 没有额度，不是不限）。两个 `usize` 的 0
+/// 含义相反，参数名必须带着这层语义读。
 fn project(
     kind: EventKind,
     store: &JournalStore,
     run: &str,
-    inline_bytes: usize,
+    inline_limit: usize,
+    view_remaining: usize,
     envelope: &Envelope<'_>,
 ) -> Result<EventKind, LogError> {
     match kind {
-        EventKind::NodeSucceeded(succeeded) => {
-            project_node_succeeded(succeeded, store, run, inline_bytes, envelope)
-        }
-        EventKind::RunSucceeded(succeeded) => {
-            project_run_succeeded(succeeded, store, run, inline_bytes, envelope)
-        }
+        EventKind::NodeSucceeded(succeeded) => project_node_succeeded(
+            succeeded,
+            store,
+            run,
+            inline_limit,
+            view_remaining,
+            envelope,
+        ),
+        EventKind::RunSucceeded(succeeded) => project_run_succeeded(
+            succeeded,
+            store,
+            run,
+            inline_limit,
+            view_remaining,
+            envelope,
+        ),
+        EventKind::NodeRecovered(recovered) => project_node_recovered(
+            recovered,
+            store,
+            run,
+            inline_limit,
+            view_remaining,
+            envelope,
+        ),
         other => Ok(other),
     }
 }
@@ -329,14 +395,15 @@ fn project_node_succeeded(
     mut succeeded: NodeSucceeded,
     store: &JournalStore,
     run: &str,
-    inline_bytes: usize,
+    inline_limit: usize,
+    view_remaining: usize,
     envelope: &Envelope<'_>,
 ) -> Result<EventKind, LogError> {
     let Some(output) = succeeded.output.take() else {
         return Ok(EventKind::NodeSucceeded(succeeded));
     };
     let bytes = serialize(&output)?;
-    if inline_bytes != 0 && bytes.len() <= inline_bytes {
+    if inline_limit != 0 && bytes.len() <= inline_limit.min(view_remaining) {
         succeeded.output = Some(output);
         let kind = EventKind::NodeSucceeded(succeeded);
         if envelope.fits(&kind) {
@@ -366,14 +433,15 @@ fn project_run_succeeded(
     mut succeeded: RunSucceeded,
     store: &JournalStore,
     run: &str,
-    inline_bytes: usize,
+    inline_limit: usize,
+    view_remaining: usize,
     envelope: &Envelope<'_>,
 ) -> Result<EventKind, LogError> {
     let Some(output) = succeeded.output.take() else {
         return Ok(EventKind::RunSucceeded(succeeded));
     };
     let bytes = serialize(&output)?;
-    if inline_bytes != 0 && bytes.len() <= inline_bytes {
+    if inline_limit != 0 && bytes.len() <= inline_limit.min(view_remaining) {
         succeeded.output = Some(output);
         let kind = EventKind::RunSucceeded(succeeded);
         if envelope.fits(&kind) {
@@ -400,6 +468,253 @@ fn project_run_succeeded(
 
 fn serialize(value: &Value) -> Result<Vec<u8>, LogError> {
     serde_json::to_vec(value).map_err(|error| LogError::Corrupt(format!("输出无法序列化: {error}")))
+}
+
+/// `node.recovered(success)` 也带输出：与 `node.succeeded` 同一套预算。
+///
+/// 这条事件以前没有 blob/preview 字段、也绕过了投影，server 档的大输出能直接
+/// 把视图顶出 1 MiB 帧（#814 复审）。现在超出预算时写 blob，事件只留引用 +
+/// preview。
+fn project_node_recovered(
+    mut recovered: NodeRecovered,
+    store: &JournalStore,
+    run: &str,
+    inline_limit: usize,
+    view_remaining: usize,
+    envelope: &Envelope<'_>,
+) -> Result<EventKind, LogError> {
+    if recovered.action != RecoveryAction::Success {
+        return Ok(EventKind::NodeRecovered(recovered));
+    }
+    let Some(output) = recovered.output.take() else {
+        return Ok(EventKind::NodeRecovered(recovered));
+    };
+    let bytes = serialize(&output)?;
+    if inline_limit != 0 && bytes.len() <= inline_limit.min(view_remaining) {
+        recovered.output = Some(output);
+        let kind = EventKind::NodeRecovered(recovered);
+        if envelope.fits(&kind) {
+            return Ok(kind);
+        }
+        let EventKind::NodeRecovered(mut recovered) = kind else {
+            unreachable!("刚装好的就是 node.recovered 事件");
+        };
+        recovered.output = None;
+        return blob_kind(store, run, &bytes, envelope, |blob, preview| {
+            let mut candidate = recovered.clone();
+            candidate.blob = Some(blob.clone());
+            candidate.preview = preview.map(str::to_string);
+            EventKind::NodeRecovered(candidate)
+        });
+    }
+    blob_kind(store, run, &bytes, envelope, |blob, preview| {
+        let mut candidate = recovered.clone();
+        candidate.blob = Some(blob.clone());
+        candidate.preview = preview.map(str::to_string);
+        EventKind::NodeRecovered(candidate)
+    })
+}
+
+/// 事件里内联输出的序列化字节数；blob 投影的事件是 0。
+fn inline_output_bytes(kind: &EventKind) -> usize {
+    let output = match kind {
+        EventKind::NodeSucceeded(succeeded) => succeeded.output.as_ref(),
+        EventKind::RunSucceeded(succeeded) => succeeded.output.as_ref(),
+        EventKind::NodeRecovered(recovered) => recovered.output.as_ref(),
+        _ => None,
+    };
+    output.map_or(0, serialized_len)
+}
+
+/// 输出值的序列化字节数；序列化失败按 0 计（与 `project` 的失败路径分开）。
+fn serialized_len(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flow::event::{
+        NodeRecovered, NodeStarted, NodeSucceeded, RunPaused, RunQueued, RunSucceeded,
+    };
+    use crate::flow::journal::JournalConfig;
+    use crate::flow::run::{NodeState, PauseReason};
+    use crate::platform::test_support::TempDir;
+
+    const AT: u64 = 1_700_000_000_000;
+
+    fn store(dir: &TempDir) -> JournalStore {
+        JournalStore::new(
+            dir.path(),
+            JournalConfig {
+                output_inline_bytes: 1024 * 1024,
+                ..JournalConfig::default()
+            },
+        )
+    }
+
+    fn queued() -> RunQueued {
+        RunQueued {
+            flow: "demo".into(),
+            version: "1.0.0".into(),
+            input: None,
+            params: None,
+            trigger: None,
+            bindings: None,
+        }
+    }
+
+    fn succeed(log: &mut RunLog, node: &str, bytes: usize) {
+        log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: node.into(),
+                attempt: 1,
+                admission: None,
+            }),
+            AT,
+        )
+        .expect("node.started");
+        log.append(
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: node.into(),
+                attempt: 1,
+                output: Some(serde_json::json!({"pad": "x".repeat(bytes)})),
+                blob: None,
+                preview: None,
+                cached: false,
+            }),
+            AT,
+        )
+        .expect("node.succeeded");
+    }
+
+    /// 单个输出没到内联上限，但视图总量超预算：后面的转 blob，重开接上账。
+    #[test]
+    fn the_view_inline_budget_spills_to_blobs_and_reopens_with_the_same_account() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        let mut log = RunLog::create(&store, "run-1", queued(), AT).expect("create");
+        log.append(EventKind::RunStarted, AT).expect("run.started");
+        // 每个输出 20 KiB：没到内联上限（1 MiB）也没到单事件上限（64 KiB），
+        // 但 30 个加起来 600 KiB，超过视图总预算（512 KiB）。
+        for index in 0..30 {
+            succeed(&mut log, &format!("n{index}"), 20 * 1024);
+        }
+        assert!(log.view().nodes["n0"].output.is_some(), "第一个输出应内联");
+        assert!(
+            log.view().nodes["n29"].blob.is_some(),
+            "n29 超过视图总预算，应转 blob"
+        );
+        assert!(log.view().inline_output_bytes() <= VIEW_INLINE_BUDGET_BYTES);
+
+        // 转 blob 不丢数据：完整值能读回。
+        let blob = log.view().nodes["n29"].blob.clone().expect("n29 blob");
+        let value = store.read_blob_value("run-1", &blob).expect("读回 blob");
+        assert_eq!(value["pad"].as_str().map(str::len), Some(20 * 1024));
+
+        drop(log);
+        let mut reopened = RunLog::open(&store, "run-1").expect("reopen");
+        assert_eq!(reopened.inline_bytes, reopened.view().inline_output_bytes());
+        succeed(&mut reopened, "n30", 20 * 1024);
+        assert!(
+            reopened.view().nodes["n30"].blob.is_some(),
+            "重开后预算账没有接上，n30 又内联了"
+        );
+    }
+
+    /// `node.recovered(success)` 的输出也走投影：超过单节点内联上限就转 blob。
+    #[test]
+    fn a_recovered_success_output_is_projected_into_a_blob() {
+        let dir = TempDir::new();
+        let store = JournalStore::new(
+            dir.path(),
+            JournalConfig {
+                output_inline_bytes: 8 * 1024,
+                ..JournalConfig::default()
+            },
+        );
+        let mut log = RunLog::create(&store, "run-rec", queued(), AT).expect("create");
+        log.append(EventKind::RunStarted, AT).expect("run.started");
+        log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: "n0".into(),
+                attempt: 1,
+                admission: None,
+            }),
+            AT,
+        )
+        .expect("node.started");
+        log.append(
+            EventKind::RunPaused(RunPaused {
+                reason: PauseReason::Interrupted,
+                node: Some("n0".into()),
+                wait_id: None,
+                form: None,
+                deadline_ms: None,
+                signal: None,
+                child_run: None,
+                child_wait_id: None,
+                journal_limit: None,
+            }),
+            AT,
+        )
+        .expect("run.paused");
+        log.append(
+            EventKind::NodeRecovered(NodeRecovered {
+                node: "n0".into(),
+                attempt: 1,
+                action: RecoveryAction::Success,
+                output: Some(serde_json::json!({"pad": "x".repeat(20 * 1024)})),
+                blob: None,
+                preview: None,
+                note: None,
+            }),
+            AT,
+        )
+        .expect("node.recovered");
+
+        let node = &log.view().nodes["n0"];
+        assert_eq!(node.state, NodeState::Succeeded);
+        assert!(node.blob.is_some(), "恢复的大输出应写成 blob");
+        assert!(node.output.is_none());
+        let blob = node.blob.clone().expect("blob");
+        let value = store
+            .read_blob_value("run-rec", &blob)
+            .expect("读回恢复输出");
+        assert_eq!(value["pad"].as_str().map(str::len), Some(20 * 1024));
+        assert_eq!(log.inline_bytes, log.view().inline_output_bytes());
+    }
+
+    /// `run.succeeded` 的输出与节点输出共用同一份视图预算。
+    #[test]
+    fn a_run_output_that_exceeds_the_view_budget_becomes_a_blob() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        let mut log = RunLog::create(&store, "run-out", queued(), AT).expect("create");
+        log.append(EventKind::RunStarted, AT).expect("run.started");
+        for index in 0..25 {
+            succeed(&mut log, &format!("n{index}"), 20 * 1024);
+        }
+        log.append(
+            EventKind::RunSucceeded(RunSucceeded {
+                output: Some(serde_json::json!({"pad": "x".repeat(20 * 1024)})),
+                blob: None,
+                preview: None,
+                partial: false,
+            }),
+            AT,
+        )
+        .expect("run.succeeded");
+
+        let view = log.view();
+        assert!(view.output.is_none(), "run 输出超过剩余预算应转 blob");
+        let blob = view.blob.clone().expect("run blob");
+        let value = store
+            .read_blob_value("run-out", &blob)
+            .expect("读回 run 输出");
+        assert_eq!(value["pad"].as_str().map(str::len), Some(20 * 1024));
+        assert_eq!(log.inline_bytes, view.inline_output_bytes());
+    }
 }
 
 /// 把序列化后的输出写成 blob，并按事件上限收缩 preview，直到整条事件放得下。

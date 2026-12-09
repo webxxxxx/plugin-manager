@@ -699,6 +699,10 @@ impl FlowRuntime {
     }
 
     /// roster：active + 已结束，按 run id 倒序（id 以毫秒时间戳开头）。
+    ///
+    /// 列表是 roster：只带状态、暂停元数据、触发器与 blob 引用，不带节点表、
+    /// 输入与输出（[`RunView::trim_for_list`]）。一页 `limit` 可到 1000，完整
+    /// 视图会把 1 MiB 本机管理帧撑破；完整投影用 `flow.runs.get`。
     pub fn runs(&self, flow: Option<&str>, limit: usize) -> Vec<RunView> {
         let mut rows: Vec<RunView> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -707,7 +711,7 @@ impl FlowRuntime {
             if matches!(flow, Some(flow) if view.flow != flow) {
                 continue;
             }
-            view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
+            view.trim_for_list();
             seen.insert(run.clone());
             rows.push(view);
         }
@@ -724,7 +728,7 @@ impl FlowRuntime {
             if matches!(flow, Some(flow) if view.flow != flow) {
                 continue;
             }
-            view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
+            view.trim_for_list();
             rows.push(view);
         }
         rows.truncate(limit);
@@ -1068,6 +1072,7 @@ impl FlowRuntime {
             cancel: cancel.clone(),
             pause: pause.clone(),
             eval: self.eval,
+            recursion_max_depth: self.deployment.caps.max_depth,
             requests: self.worker_requests.clone(),
             wake: self.wake.clone(),
             commands: command_rx,

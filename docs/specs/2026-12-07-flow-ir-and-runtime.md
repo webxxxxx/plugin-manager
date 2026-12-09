@@ -629,21 +629,29 @@ UI 是**适配器**，不是 profile：
 | platform agent | 可选 | 可选 | 可选 | — |
 | 多租户 | — | — | — | ✓ |
 
-### 23.3 资源预算（默认，可配置）
+### 23.3 资源预算（档位硬上限）
 
-| 项 | edge | pc | server |
-|---|---|---|---|
-| 展开节点数 | 64 | 128 | 128 |
-| 单 run 调用数 | 256 | 1024 | 1024 |
-| loop items | 100 | 1000 | 1000 |
-| 并行 step | 2 | 8 | 32 |
-| journal 事件/字节 | 1 MiB | 16 MiB | 可配 |
-| cache 条目 | 100 | 1000 | 10000 |
-| 事件缓冲 | 64 KiB | 1 MiB | 可配 |
-| 递归深度 | 8 | 32 | 64 |
+数值按 #747 的实测校准（[2026-12-09-flow-profile-budgets.md](../perf/2026-12-09-flow-profile-budgets.md)）。
+v1 的单 run 调用数、loop items、并行 step、cache 条目与事件缓冲随 v1 执行器在 P4 删除，不再出现在表里；
+v4 单 run 内按图顺序执行，并发只有「并发根 run」（`flow_max_runs`，默认 4），不属于档位表。
 
-- 加载期：`contract.limits` 必须 ≤ profile 硬上限，否则拒绝。
-- 运行期：预算按 profile 预设夹取；超限失败，不静默截断。
+| 项 | edge | pc | server | 强制面 |
+|---|---|---|---|---|
+| 展开节点数 | 64 | 128 | 128 | 加载期按实际图规模（含 `region`/`recursion` 的嵌套 body）拒绝；subflow 是另一条 run，各自检查 |
+| 递归深度 | 8 | 32 | 64 | 运行期取文档声明值与档位值的较小者 |
+| journal 事件 | 5 000 | 50 000 | 200 000 | 运行期上限；超限按 `flow_journal_on_exceed`（默认 `pause`） |
+| journal 字节 | 1 MiB | 16 MiB | 64 MiB | 磁盘预算（segment，不含 blob），不进常驻内存 |
+| 单条 journal 事件 | 64 KiB | 1 MiB | 16 MiB | 序列化上限；装不下改走 blob，preview 随之收缩 |
+| 输出内联 | 4 KiB | 16 KiB | 64 KiB | 每节点/run 输出的内联上限；视图内联总量另有 `VIEW_INLINE_BUDGET_BYTES` 约束 |
+| 表达式求值步数 | 50 000 | 1 000 000 | 10 000 000 | 单次求值，运行期 |
+| 集合算子项数 | 1 000 | 10 000 | 1 000 000 | `$split`/`$map` 等一次处理的项数 |
+| `$reduce` 累加字节 | 1 MiB | 16 MiB | 1 GiB | 累加值的序列化字节 |
+
+- 加载期：`contract.limits` 声明不能超过档位上限；文档实际规模（节点数）同样不能超过。
+- 运行期：递归深度按档位夹取；journal、事件与求值预算超限失败或按 `flow_journal_on_exceed` 处理，不静默截断。
+- 单条 run 的视图要把内联输出压在 1 MiB 本机管理帧内（#814）；列表只带状态与 blob 引用，不带节点表、输入与输出。
+- 表里是**硬上限**，operator 在 `svcd.conf` 里的同名键默认更小（journal 事件默认 50 000、内联默认 8 KiB），只能收窄；写超的值被夹取并记 `profile-cap`。
+- v1 的调用数、并行 step、缓存条目与事件缓冲已由本表删除（ADR-0063 记录的是当时的维度），不要再按旧表对实现。
 - edge 的默认值要能落在单二进制 + 小内存预算内；所有队列/缓存有界。
 
 ### 23.4 单机模式（standalone）

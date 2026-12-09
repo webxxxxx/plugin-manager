@@ -10,9 +10,11 @@
 //! 一律用 `DeploymentProfile` 与 `ResourceProfile` 两个名字，词条见
 //! `GLOSSARY.md`「部署档」。
 //!
-//! 数值取自 §23.3 的表，标 provisional：校准由 #747 的实测负责。内存预算比
-//! 档位预期小时按比例缩小，避免在 64 MiB 的 edge 设备上承诺 128 MiB 档位的
-//! 数值；放大则永远不发生。
+//! 数值取自 §23.3 的表，已按 #747 的实测校准
+//! （`docs/perf/2026-12-09-flow-profile-budgets.md`）。节点数与递归深度在
+//! 加载/运行期强制（#815）；journal 字节是磁盘预算，不是常驻内存预算。
+//! 内存预算比档位预期小时按比例缩小，避免在 64 MiB 的 edge 设备上承诺
+//! 128 MiB 档位的数值；放大则永远不发生。
 
 use std::fmt;
 
@@ -81,11 +83,9 @@ impl fmt::Display for DeploymentProfile {
 
 /// 一个档位的 v4 硬上限。
 ///
-/// 覆盖 §23.3 里能落到 v4 的维度：静态图规模（节点、深度，加载期拒绝文档）、
-/// journal 上限与表达式求值预算。v1 的调用数、并行 step、缓存条目随 v1 执行器
-/// 删除；§23.3 的 loop items 在 v4 没有对应节点（循环由 `recursion` 的
-/// `max_calls` 表达），事件缓冲的上级仍是引擎常量（每 step 256 条 / 64 KiB、
-/// 每 run 256 KiB），都不在这里伪造一个没有消费方的字段。
+/// 覆盖 §23.3 的 v4 维度：静态图规模（节点、深度）、journal 上限与表达式求值
+/// 预算。v1 的调用数、并行 step、缓存条目与事件缓冲随 v1 执行器删除，不在档位
+/// 表里；循环由 `recursion` 的 `max_calls` 表达，没有单独的 loop items 上限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
     /// 展开后可加载的节点数。
@@ -109,12 +109,13 @@ pub struct Caps {
 }
 
 impl Caps {
-    /// §23.3 的档位表（provisional，校准见 #747）。`server` 的 journal 与缓存
-    /// 在规格里是「可配」，这里取一个宽容默认。
+    /// §23.3 的档位表（按 #747 的实测校准）。`server` 的 journal 在规格里是
+    /// 「可配」，这里取 64 MiB 的宽容默认。
     ///
     /// 求值预算按档位放大约一个数量级：edge 只允许小表达式，pc 能跑中等批处理，
-    /// server 允许到配置解析上限（例如 1 MiB 文本按行聚合的十几万项）。这些值
-    /// 仍是 provisional，由 #747 的实测校准。
+    /// server 允许到配置解析上限（例如 1 MiB 文本按行聚合的十几万项）。校准见
+    /// `docs/perf/2026-12-09-flow-profile-budgets.md`：内存不构成这些数值的约束，
+    /// 它们按产品语义与吞吐定；节点数与深度另有加载/运行期强制（#815）。
     pub fn table(profile: DeploymentProfile) -> Caps {
         match profile {
             DeploymentProfile::Edge => Caps {

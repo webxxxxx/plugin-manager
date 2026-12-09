@@ -24,7 +24,8 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 ## 2. 加载、校验与编译
 
 1. 解析 + schema 校验（`flow.def.validate`）；未知字段拒绝。
-2. 部署档检查：`contract.limits` / `contract.requirements` 超当前档位拒绝。
+2. 部署档检查：`contract.limits` / `contract.requirements` 超当前档位拒绝；文档实际
+   节点数（含 `region`/`recursion` 的嵌套 body）超过档位 `max_nodes` 也拒绝。
 3. 编译 DAG：边决定依赖，`join` / `on_error` / `region` 的形状在这里确定；输出 Plan
    （`order` / `roots` / `hash`）。
 
@@ -87,8 +88,11 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
   按新 attempt 重派子流，`fail` / `success` 按 ADR-0055 §6 结算父节点。
   `GET /api/v1/runs/{id}/blobs/{digest}` 在 face 直接读盘（run id 与 64 位 hex 都
   校验，路径穿越拒绝），返回完整 JSON，走 `SendFile` 流式发送、不整块读进内存，
-  也不走控制帧；`flow.runs.get` 只有 preview + 引用，节点 preview 合计受
-  256 KiB 预算约束（超出部分只留 blob/bytes），保证视图装进 1 MiB 本机帧。
+
+  也不走控制帧；`flow.runs.get` 只有 preview + 引用，run 视图的内联输出合计受
+  `VIEW_INLINE_BUDGET_BYTES`（512 KiB）约束、节点 preview 合计受 256 KiB 预算
+  约束，合起来保证视图装进 1 MiB 本机帧；`flow.runs.list` 是 roster，只带状态
+  与 blob 引用，不带节点表、输入与输出。
 - 输出保留/prune（#801 / #816）：成功迭代构造到边界按
   `flow_retention_loop_items` 释放 item 的输出 blob——`map` 每项、`loop` 每轮、
   `recursion` 的 `iterate` 每轮 / `recurse` 每帧都算一个 item（帧 id 形如
@@ -140,7 +144,8 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 
 求值预算可配（#792）：部署档（`profile`）夹取 journal 的三个上限、输出内联
 上限与这三个求值上限——未写的键按档位压低默认值，写超的键被夹取并在启动报告
-里记 `profile-cap`。输出内联上限的档位值：edge 4 KiB、pc 16 KiB、server 64 KiB。`stream.fold` 仍用默认上限，不读 daemon 配置。v4 没有 v1 的队列、
+里记 `profile-cap`。输出内联上限的档位值：edge 4 KiB、pc 16 KiB、server 64 KiB。
+部署档还按实际节点数在加载期拒绝文档，并把递归深度在运行期夹到档位值（#815）。`stream.fold` 仍用默认上限，不读 daemon 配置。v4 没有 v1 的队列、
 每流并发、run 记录保留、重试上限、target 并发与缓存键；旧 `flow_max_eval_*`
 （run 级预算）已随 v1 执行器删除，与现在的单次求值上限不是一组键。
 

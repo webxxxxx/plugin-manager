@@ -117,6 +117,14 @@ pub struct NodeView {
 /// 文本，二次转义最坏翻倍，256 KiB 预算仍余量充足。
 pub const VIEW_PREVIEW_BUDGET_BYTES: usize = 256 * 1024;
 
+/// 单条 run 视图里内联输出的总预算：本机管理帧（1 MiB）的一半。
+///
+/// 内联输出和 preview 一起装进 `LOCAL_FRAME_MAX`（1 MiB，见
+/// `crate::wire::message::ipc`）：preview 预算 256 KiB，信封、节点表与错误还要
+/// 留余量，内联输出因此砍到 512 KiB。投影（`RunLog::append`）在写事件时就按
+/// 这个预算决定内联还是转 blob，所以视图从构造上就有界，不靠读端裁剪。
+pub const VIEW_INLINE_BUDGET_BYTES: usize = 512 * 1024;
+
 /// 由事件序列物化出来的 run 视图。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunView {
@@ -272,6 +280,33 @@ impl RunView {
                 node.preview = Some(preview);
             }
         }
+    }
+
+    /// 列表投影：只留状态、暂停元数据、触发器与 blob 引用。
+    ///
+    /// `flow.runs.list` 是 roster，不是详情：一页 `limit` 可到 1000，节点表、
+    /// input/params 与输出都会把 1 MiB 本机管理帧撑破。完整投影用
+    /// `flow.runs.get`（或具体 blob 端点）。
+    pub fn trim_for_list(&mut self) {
+        self.nodes.clear();
+        self.input = None;
+        self.params = None;
+        self.form = None;
+        self.output = None;
+        self.preview = None;
+    }
+
+    /// 视图里内联输出的序列化字节数；[`VIEW_INLINE_BUDGET_BYTES`] 是它的上限。
+    pub fn inline_output_bytes(&self) -> usize {
+        fn len(value: &Value) -> usize {
+            serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
+        }
+        self.nodes
+            .values()
+            .filter_map(|node| node.output.as_ref())
+            .map(len)
+            .sum::<usize>()
+            + self.output.as_ref().map_or(0, len)
     }
 }
 
@@ -583,16 +618,26 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     });
                 }
                 RecoveryAction::Success => {
-                    let Some(output) = recovered.output.clone() else {
-                        return Err(ProjectionError::Node {
-                            node: recovered.node.clone(),
-                            event: "node.recovered",
-                            detail: "success 必须带显式 output".into(),
-                        });
-                    };
-                    node.state = NodeState::Succeeded;
-                    node.output = Some(output);
-                    node.error = None;
+                    if let Some(blob) = recovered.blob.clone() {
+                        node.state = NodeState::Succeeded;
+                        node.output = None;
+                        node.blob = Some(blob);
+                        node.preview = recovered.preview.clone();
+                        node.error = None;
+                    } else {
+                        let Some(output) = recovered.output.clone() else {
+                            return Err(ProjectionError::Node {
+                                node: recovered.node.clone(),
+                                event: "node.recovered",
+                                detail: "success 必须带显式 output".into(),
+                            });
+                        };
+                        node.state = NodeState::Succeeded;
+                        node.output = Some(output);
+                        node.blob = None;
+                        node.preview = None;
+                        node.error = None;
+                    }
                 }
             }
         }

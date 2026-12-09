@@ -224,7 +224,7 @@ svcd 可占用本机 CPU 的比例，键是 `cpu_budget_percent`（0..100，默�
 _Avoid_: CPU 配额（那是 cgroup 的量）、限速（那是调用级别的）、线程数
 
 **部署档（Deployment profile）**:
-v4 运行期的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**journal 的三个上限（`flow_journal_max_events` / `flow_journal_max_bytes` / `flow_journal_max_event_bytes`）与三个求值上限（`flow_eval_max_*`）**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它不改内存预算（那是另一本账），也不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值暂为 provisional，校准见 #747。
+v4 运行期的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**journal 的三个上限（`flow_journal_max_events` / `flow_journal_max_bytes` / `flow_journal_max_event_bytes`）与三个求值上限（`flow_eval_max_*`）**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它不改内存预算（那是另一本账），也不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值按 #747 的实测校准（`docs/perf/2026-12-09-flow-profile-budgets.md`）；节点数与递归深度在加载/运行期强制（#815），journal 字节是磁盘预算。
 _Avoid_: 内存预算（两回事）、资源档位
 
 **负载形状（Workload shape）**:
