@@ -16,7 +16,6 @@ use serde_json::{json, Value};
 
 use crate::kernel::failure::{Class, Failure, Retry};
 
-const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 1024;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -151,9 +150,6 @@ fn read(roots: &[PathBuf], arguments: &Value) -> Result<Value, Failure> {
     if !metadata.is_file() {
         return Err(failure(format!("not a file: {}", relative.display())));
     }
-    if metadata.len() > MAX_TEXT_BYTES {
-        return Err(failure("file is larger than 1 MiB"));
-    }
     let bytes = fs::read(&path).map_err(|error| failure(format!("read failed: {error}")))?;
     let bytes_len = bytes.len();
     let text = String::from_utf8(bytes).map_err(|_| failure("file is not valid UTF-8"))?;
@@ -213,9 +209,6 @@ fn write(roots: &[PathBuf], arguments: &Value) -> Result<Value, Failure> {
         .get("text")
         .and_then(Value::as_str)
         .ok_or_else(|| failure("text must be a string"))?;
-    if text.len() as u64 > MAX_TEXT_BYTES {
-        return Err(failure("text is larger than 1 MiB"));
-    }
     let target = writable(roots, &relative)?;
     let tmp = write_tmp(&target, text)?;
     #[cfg(windows)]
@@ -347,21 +340,18 @@ mod tests {
     }
 
     #[test]
-    fn large_text_is_refused_on_write_and_read() {
+    fn large_text_round_trips() {
         let dir = TempDir::new();
         let root = root(&dir);
-        let text = "x".repeat((MAX_TEXT_BYTES + 1) as usize);
-        assert!(write(
+        let text = "x".repeat(2 * 1024 * 1024);
+        write(
             std::slice::from_ref(&root),
-            &json!({"path": "big.txt", "text": text})
+            &json!({"path": "big.txt", "text": text}),
         )
-        .is_err());
-        fs::write(
-            root.join("big.txt"),
-            vec![b'x'; (MAX_TEXT_BYTES + 1) as usize],
-        )
-        .expect("big file");
-        assert!(read(std::slice::from_ref(&root), &json!({"path": "big.txt"})).is_err());
+        .expect("big write");
+        let read =
+            read(std::slice::from_ref(&root), &json!({"path": "big.txt"})).expect("big read");
+        assert_eq!(read["text"], json!(text));
     }
 
     #[cfg(unix)]
