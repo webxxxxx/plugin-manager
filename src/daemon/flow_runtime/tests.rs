@@ -1008,3 +1008,87 @@ fn a_step_calls_a_tool_only_provider_through_its_hook() {
     assert_eq!(node.state, NodeState::Succeeded, "{node:?}");
     assert_eq!(node.output, Some(json!({})), "{node:?}");
 }
+
+/// #814：128 个节点各带 15 KiB 输出时，run 视图不能超过本机管理帧。
+///
+/// 内联输出是视图的一部分；pc 档允许的内联上限 × 节点数会远超 1 MiB。
+/// 投影按总预算把超出的输出转成 blob，视图因此有界，值仍能从 blob 读回。
+#[test]
+fn a_big_run_view_stays_inside_the_local_frame() {
+    use crate::flow::run::{VIEW_INLINE_BUDGET_BYTES, VIEW_PREVIEW_BUDGET_BYTES};
+    use crate::wire::message::ipc::LOCAL_FRAME_MAX;
+
+    assert!(
+        VIEW_INLINE_BUDGET_BYTES + VIEW_PREVIEW_BUDGET_BYTES < LOCAL_FRAME_MAX,
+        "内联输出与 preview 的预算之和必须留在本机管理帧内"
+    );
+
+    let mut harness = Harness::with_settings(Settings {
+        flow_output_inline_bytes: Some(16 * 1024),
+        ..Settings::default()
+    });
+    let nodes: Vec<serde_json::Value> = (0..128)
+        .map(|i| {
+            json!({
+                "id": format!("n{i}"),
+                "kind": "value",
+                "out": {"i": i, "pad": "x".repeat(15 * 1024)},
+            })
+        })
+        .collect();
+    let edges: Vec<serde_json::Value> = (1..128)
+        .map(|i| json!({"from": format!("n{}", i - 1), "to": format!("n{i}")}))
+        .collect();
+    let doc = json!({
+        "ir": "flow/2.0",
+        "id": "big-view",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": nodes, "edges": edges},
+    });
+
+    let run = harness.start(doc, json!({}));
+    let view = harness.terminal(&run);
+    assert_eq!(view.status, RunStatus::Succeeded, "{view:?}");
+
+    let bytes = serde_json::to_vec(&view).expect("视图可序列化");
+    assert!(
+        bytes.len() <= LOCAL_FRAME_MAX,
+        "run 视图 {} 字节，超过本机管理帧 {} 字节",
+        bytes.len(),
+        LOCAL_FRAME_MAX
+    );
+    assert!(
+        view.nodes.values().any(|node| node.blob.is_some()),
+        "超出总预算的内联输出应转成 blob"
+    );
+    // 裁剪不能丢数据：每个节点的输出都能读回完整值。
+    for (id, node) in &view.nodes {
+        let resolved =
+            crate::flow::runlog::resolved_node_output(&harness.runtime.journal, &run, node)
+                .unwrap_or_else(|error| panic!("节点 {id} 的输出读不回来：{error}"));
+        assert_eq!(
+            resolved.get("i").and_then(serde_json::Value::as_u64),
+            id.strip_prefix('n').and_then(|n| n.parse::<u64>().ok()),
+            "节点 {id} 的输出内容不对"
+        );
+    }
+
+    // 列表是摘要：不带输出与 preview，整页留在管理帧内。
+    let rows = harness.runtime.runs(None, 50);
+    let row = rows
+        .iter()
+        .find(|row| row.run_id == run)
+        .expect("run 应在列表里");
+    assert!(
+        row.nodes
+            .values()
+            .all(|node| node.output.is_none() && node.preview.is_none()),
+        "列表投影不应带节点输出或 preview"
+    );
+    assert!(
+        serde_json::to_vec(&rows).expect("列表可序列化").len() <= LOCAL_FRAME_MAX,
+        "列表投影超过本机管理帧"
+    );
+}
