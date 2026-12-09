@@ -345,6 +345,8 @@ fn the_aggregate_sample_tolerates_a_signal_without_payload() {
     assert_eq!(submitted.status, 202, "{}", submitted.body);
 
     let wait = wait_for_pause(&sandbox, &address, &run, "wait", Some("go"));
+    // 下游 total 引用 `/nodes/pause/out/amount`（#828）：暂停视图带推导出的字段树。
+    assert_eq!(wait["signal_schema"]["properties"]["amount"], json!({}));
     let signalled = signal(&address, &run, &wait_id_of(&wait), Value::Null);
     assert_eq!(signalled.status, 202, "{}", signalled.body);
 

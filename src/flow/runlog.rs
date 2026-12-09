@@ -742,6 +742,7 @@ mod tests {
                 form: None,
                 deadline_ms: None,
                 signal: None,
+                signal_schema: None,
                 child_run: None,
                 child_wait_id: None,
                 journal_limit: None,

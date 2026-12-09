@@ -199,6 +199,10 @@ pub struct RunPaused {
     /// wait 的信号名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<String>,
+    /// wait 节点从下游引用推导出的 payload 字段 schema（#828）：只在
+    /// `reason = wait` 且下游确实引用了该节点输出时出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_schema: Option<Value>,
     /// 暂停发生在子 run 里时，子 run 的 id；提交/信号/裁决都路由到它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_run: Option<String>,

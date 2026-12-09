@@ -76,6 +76,37 @@ fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
     (doc, plan)
 }
 
+#[test]
+fn signal_schema_reads_the_fields_downstream_dereferences() {
+    let (document, _plan) = doc(
+        json!([
+            {"id": "pause", "kind": "wait", "for": {"signal": "go"}},
+            {"id": "total", "kind": "value", "out": {
+                "amount": {"$from": "/nodes/pause/out/amount"},
+                "nested": {"$from": "/nodes/pause/out/detail/value"}
+            }}
+        ]),
+        json!([]),
+    );
+    let schema = crate::flow::engine::signal_schema(&document, "pause").expect("schema");
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["properties"]["amount"], json!({}));
+    assert_eq!(schema["properties"]["detail"]["type"], "object");
+    assert_eq!(
+        schema["properties"]["detail"]["properties"]["value"],
+        json!({})
+    );
+}
+
+#[test]
+fn signal_schema_is_absent_without_downstream_dereferences() {
+    let (document, _plan) = doc(
+        json!([{"id": "pause", "kind": "wait", "for": {"signal": "go"}}]),
+        json!([]),
+    );
+    assert!(crate::flow::engine::signal_schema(&document, "pause").is_none());
+}
+
 fn bindings(entries: &[(&str, &str)]) -> Value {
     let mut map = serde_json::Map::new();
     for (uses, provider) in entries {

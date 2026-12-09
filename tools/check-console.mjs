@@ -3892,6 +3892,28 @@ const CHECKS = [
     },
   },
   {
+    id: "wait-payload-schema-renders-a-form",
+    run(page) {
+      // wait 暂停的 payload 字段由引擎从下游引用推导（#828），控制台渲染表单。
+      const panel = functionBody(page, "pausePanel");
+      for (const needle of ["run.signal_schema", "runFormFields(schema)", "signalRunForm(run, panel)"]) {
+        if (!panel.includes(needle)) throw new Error("wait 面板没有用推导字段渲染表单: " + needle);
+      }
+      const payload = functionBody(page, "signalPayloadFromForm");
+      for (const needle of ["gatherFormValues(panel)", "JSON.parse(raw)"]) {
+        if (!payload.includes(needle)) throw new Error("signalPayloadFromForm lost " + needle);
+      }
+      const run = functionBody(page, "signalRunForm");
+      for (const needle of ["wait_id", "payload: signalPayloadFromForm(panel)", "/signal"]) {
+        if (!run.includes(needle)) throw new Error("signalRunForm lost " + needle);
+      }
+      return "wait 暂停按下游引用推导的字段渲染表单，值按 JSON 解析后提交";
+    },
+    mutate(page) {
+      return page.replace("      panel.appendChild(runFormFields(schema));\n", "");
+    },
+  },
+  {
     id: "actions-refresh-through-the-console-channel",
     run(page) {
       if (!page.includes("function consoleChannelLive")) {
