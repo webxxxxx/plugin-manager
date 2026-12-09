@@ -3645,6 +3645,58 @@ const CHECKS = [
     },
   },
   {
+    id: "map-dialog-drags-a-source-onto-a-field",
+    run(page) {
+      // #877：参数映射弹框的左列字段可以直接拖到右列字段接线：拖放复用目录里
+      // 「可引用字段 → 字段行」的同一条路径（data-map-target + data-node/…）。
+      const bind = functionBody(page, "bind");
+      for (const needle of [
+        '[data-action="map-source"]',
+        "JSON.stringify({ pointer: source.getAttribute('data-pointer') })",
+        "payload.pointer",
+        "state().setMappingField(",
+        "commitMapDraft()",
+      ]) {
+        if (!bind.includes(needle)) throw new Error("映射弹框的拖放/新增接线缺了 " + needle);
+      }
+      const target = functionBody(page, "mapTargetRow");
+      for (const needle of ['data-map-target="1"', 'data-node="', 'data-section="', 'data-key="']) {
+        if (!target.includes(needle)) throw new Error("映射弹框的目标行缺了 " + needle);
+      }
+      const source = functionBody(page, "mapSourceRow");
+      for (const needle of ['data-action="map-source"', 'data-action="map-field-from"', "mapIcon(kind)", 'draggable="true"']) {
+        if (!source.includes(needle)) throw new Error("映射弹框的来源行缺了 " + needle);
+      }
+      const icon = functionBody(page, "mapIcon");
+      for (const needle of ["fv4-map-icon", "data-kind=", 'title="']) {
+        if (!icon.includes(needle)) throw new Error("来源图标缺了 tip 或类型: " + needle);
+      }
+      const draft = functionBody(page, "mapDraftRow");
+      for (const needle of ['data-role="map-draft"', 'data-action="map-field-add"', 'data-action="map-field-commit"']) {
+        if (!draft.includes(needle)) throw new Error("映射弹框的新增字段行缺了 " + needle);
+      }
+      const dialog = functionBody(page, "mapDialogHtml");
+      for (const needle of ['data-role="map-columns"', 'data-side="left"', "mapDraftRow(state)"]) {
+        if (!dialog.includes(needle)) throw new Error("映射弹框缺了 " + needle);
+      }
+      // 来源不再用表头分区（#877）。
+      if (dialog.includes("上游参数") || dialog.includes(">全局变量<")) {
+        throw new Error("映射弹框还在用表头区分来源");
+      }
+      const commit = functionBody(page, "commitMapDraft");
+      for (const needle of ['data-role="map-draft"', "state().commitMapField("]) {
+        if (!commit.includes(needle)) throw new Error("新增字段草稿没有接线: " + needle);
+      }
+      return "映射弹框左列可拖到右列接线，右列可新增字段，来源靠图标区分";
+    },
+    mutate(page) {
+      return page.replace(
+        "JSON.stringify({ pointer: source.getAttribute('data-pointer') })",
+        "JSON.stringify({})",
+      );
+    },
+  },
+  {
     id: "flow-editor-run-shares-the-sse-parser",
     run(page) {
       // 编辑器试运行与运行详情共用一份 SSE 帧解析；再写一份 TextDecoder

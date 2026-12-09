@@ -1213,8 +1213,12 @@ function run() {
     );
     state.openMapDialog(node.id, "in");
     let dialog = state.render().mapDialog;
-    assert.ok(dialog.includes("上游参数"), "upstream params section");
-    assert.ok(dialog.includes("全局变量"), "global vars section");
+    // #877：来源不再用「上游参数 / 全局变量」表头，改成每行图标 + title。
+    assert.ok(!dialog.includes("上游参数"), "no upstream section header");
+    assert.ok(!dialog.includes(">全局变量<"), "no global vars section header");
+    assert.ok(dialog.includes('title="输入参数"'), "input source icon carries a tip");
+    assert.ok(dialog.includes('data-kind="input"'), "input source row is typed");
+    assert.ok(dialog.includes("fv4-map-icon"), "source rows carry an icon");
     assert.ok(dialog.includes("fv4-modal"), "unified modal shell");
     assert.ok(dialog.includes("fv4-dialog"), "unified dialog structure");
     assert.ok(dialog.includes('data-role="map-columns"'), "two-column layout");
@@ -1225,6 +1229,10 @@ function run() {
     assert.ok(dialog.includes('data-action="map-source"'), "source items");
     assert.ok(dialog.includes('data-action="map-target"'), "target fields");
     assert.ok(dialog.includes('data-wire="/input/url"'), "existing mapping wire");
+    // 拖放接线复用既有路径：右列行带 data-map-target 与 data-node/section/key。
+    assert.ok(dialog.includes('data-map-target="1"'), "target rows are drop targets");
+    assert.ok(dialog.includes('data-action="map-field-add"'), "right column offers add");
+    assert.ok(dialog.includes('data-action="map-field-from"'), "source rows offer +");
     state.pickMapSource("/input/url");
     assert.equal(state.mapPending, "/input/url");
     state.connectMap("token", "/input/url");
@@ -1232,6 +1240,46 @@ function run() {
     assert.ok(state.render().mapDialog.includes('data-wire'), "new wire");
     state.disconnectMap("token");
     assert.equal(state.doc.node(node.id).in.token, undefined, "wire removed");
+
+    // #877：弹框里直接新增字段——空白新增走草稿行，成功后属性表单同时出现。
+    state.beginMapField("");
+    let drafted = state.render().mapDialog;
+    assert.ok(drafted.includes('data-role="map-draft"'), "draft row has a name input");
+    assert.ok(drafted.includes('data-action="map-field-commit"'), "draft can be committed");
+    assert.equal(state.commitMapField(""), false, "empty name is rejected");
+    assert.equal(state.commitMapField("$eq"), false, "$ names are rejected");
+    assert.equal(state.commitMapField("token2"), true, "draft commits");
+    assert.equal(JSON.stringify(state.doc.node(node.id).in.token2), JSON.stringify({ $from: "/input" }));
+    assert.equal(state.mapDraft, null, "draft closes after commit");
+    assert.ok(
+      state.render().inspector.includes('data-key="token2"'),
+      "new field shows up in the property form"
+    );
+    state.beginMapField("");
+    state.setMapDraftName("token2");
+    assert.equal(state.commitMapField("token2"), false, "duplicate name is rejected");
+    assert.ok(
+      state.render().mapDialog.includes('value="token2"'),
+      "a rejected name stays in the draft"
+    );
+    state.setMapDraftName("telegram");
+    assert.equal(state.commitMapField(), true, "commit falls back to the draft name");
+    assert.equal(
+      state.doc.node(node.id).in.telegram.$from,
+      "/input",
+      "the drafted field is added"
+    );
+
+    // 基于某个上游字段新增：确认后直接写成 {$from: 该字段}。
+    state.beginMapField("/input/url");
+    assert.ok(state.render().mapDialog.includes("引用 /input/url"), "draft shows its source");
+    assert.equal(state.commitMapField("mirror"), true, "source-bound field commits");
+    assert.equal(
+      state.doc.node(node.id).in.mirror.$from,
+      "/input/url",
+      "source-bound field points at the picked source"
+    );
+
     state.openMapDialog(node.id, "in", "url");
     state.pickMapSource("/input/url");
     assert.equal(state.mapDialog, null, "target entry closes after pick");
