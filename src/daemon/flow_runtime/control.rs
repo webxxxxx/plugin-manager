@@ -11,6 +11,7 @@
 
 use serde_json::Value;
 
+use crate::flow::run::{PauseReason, RunStatus, RunView};
 use crate::kernel::contract::{CancelToken, ReplySink};
 
 /// 一次等待控制队列的 `svcd.*` 步骤调用。
@@ -57,4 +58,23 @@ pub enum ControlError {
     Busy(String),
     /// 读写 journal 本身失败。
     Io(String),
+}
+
+/// 操作员暂停的前置校验（#870）：`running` 与「定时等待中的 paused」都可以停。
+///
+/// 定时等待（`wait` 的 `for.duration_ms`）在接口上投影成 `running`，journal 里
+/// 是 `paused(wait)`；不放开这一条，界面允许点暂停、控制面却报「不在运行状态」。
+pub(super) fn require_pausable(run: &str, view: &RunView) -> Result<(), ControlError> {
+    match view.status {
+        RunStatus::Running => Ok(()),
+        RunStatus::Paused
+            if view.pause_reason == Some(PauseReason::Wait) && view.signal.is_none() =>
+        {
+            Ok(())
+        }
+        RunStatus::Queued | RunStatus::Paused => Err(ControlError::NotRunning(run.to_string())),
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
+            Err(ControlError::Finished(run.to_string()))
+        }
+    }
 }
