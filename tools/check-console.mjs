@@ -4212,7 +4212,45 @@ const CHECKS = [
       return "暂停态按 pause_reason 给 approve/form/signal/recover；运行中能取消，终态能删记录";
     },
     mutate(page) {
-      return page.replace("run.pause_reason === 'wait_input'", "run.pause_reason === 'wait-input'");
+      return page.replace("panel.appendChild(runFormFields(run.form));", "panel.appendChild(runFormFields({}));");
+    },
+  },
+  {
+    id: "list-continue-paused-runs",
+    run(page) {
+      // 列表按 pause_reason 给继续入口（#831）：human/wait 先弹表单，gate 直接批准。
+      const row = functionBody(page, "flowRow");
+      for (const needle of ["listContinueAction(latest)", "openListContinue(latest)"]) {
+        if (!row.includes(needle)) throw new Error("列表没有给暂停 run 的继续入口: " + needle);
+      }
+      const action = functionBody(page, "listContinueAction");
+      for (const needle of [
+        "run.pause_reason === 'gate'",
+        "'wait_input'",
+        "'wait'",
+        "kind: 'approve'",
+        "kind: 'form'",
+        "kind: 'signal'",
+      ]) {
+        if (!action.includes(needle)) throw new Error("listContinueAction lost " + needle);
+      }
+      const open = functionBody(page, "openListContinue");
+      for (const needle of [
+        "'/api/v1/runs/'",
+        "openContinueDialog(full, 'form')",
+        "openContinueDialog(full, 'signal')",
+        "approveRun(full)",
+      ]) {
+        if (!open.includes(needle)) throw new Error("openListContinue lost " + needle);
+      }
+      const dialog = functionBody(page, "openContinueDialog");
+      for (const needle of ["runFormFields(", "gatherFormValues(body)", "/submit", "postSignal(run, payload)"]) {
+        if (!dialog.includes(needle)) throw new Error("openContinueDialog lost " + needle);
+      }
+      return "编排列表按暂停原因给继续入口，human/wait 先弹表单再提交";
+    },
+    mutate(page) {
+      return page.replace("listContinueAction(latest)", "null");
     },
   },
   {
@@ -4287,7 +4325,7 @@ const CHECKS = [
         if (!lifecycle.includes(needle)) throw new Error("runLifecycle lost " + needle);
       }
       const row = functionBody(page, "flowRow");
-      for (const needle of ["flowRunCell(flow)", "latestRun(flow.id)", "runLifecycle(latest)", "actRun(latest.run_id, runAction.kind)", "openRunHistory(flow.id)"]) {
+      for (const needle of ["flowRunCell(flow)", "latestRun(flow.id)", "runLifecycle(latest)", "listContinueAction(latest)", "openListContinue(latest)", "actRun(latest.run_id, runAction.kind)", "openRunHistory(flow.id)"]) {
         if (!row.includes(needle)) throw new Error("the flow row lost " + needle);
       }
       if (row.includes("actFlowRuns") || row.includes("flowRunAction")) {
@@ -4302,7 +4340,10 @@ const CHECKS = [
       return "the roster shows each flow's latest run status and pauses/resumes only that run";
     },
     mutate(page) {
-      return page.replace("const runAction = runLifecycle(latest);", "const runAction = null;");
+      return page.replace(
+        "const runAction = runLifecycle(latest) || listContinueAction(latest);",
+        "const runAction = null;",
+      );
     },
   },
   {

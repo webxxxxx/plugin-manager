@@ -114,11 +114,108 @@ function triggerLabel(trigger) {
 // gate/interrupted 的暂停走各自审批/恢复入口，不能从这里「继续」。
 function runLifecycle(run) {
   if (!run) return null;
-  if (run.status === 'running') return { kind: 'pause', label: '暂停', icon: 'pause' };
+  if (run.status === 'running') {
+    return { kind: 'pause', label: '暂停', icon: 'pause', title: '暂停这条运行（已派发的节点继续收尾）' };
+  }
   if (run.status === 'paused' && run.pause_reason === 'manual') {
-    return { kind: 'continue', label: '恢复', icon: 'resume' };
+    return { kind: 'continue', label: '恢复', icon: 'resume', title: '恢复这条手动暂停的运行' };
   }
   return null;
+}
+
+// 列表里的继续入口（#831）：human/wait 要参数，点了先拉完整 run 视图再弹表单；
+// gate 直接批准；manual 的恢复在 runLifecycle，interrupted/journal_limit 留在详情页。
+function listContinueAction(run) {
+  if (!run || run.status !== 'paused') return null;
+  if (run.pause_reason === 'gate') {
+    return { kind: 'approve', label: '批准', icon: 'check', title: '批准这个 gate，run 继续执行' };
+  }
+  if (run.pause_reason === 'wait_input') {
+    return { kind: 'form', label: '继续', icon: 'resume', title: '填写表单并继续' };
+  }
+  if (run.pause_reason === 'wait') {
+    return { kind: 'signal', label: '继续', icon: 'resume', title: '发送信号并继续' };
+  }
+  return null;
+}
+
+// 列表行是 roster 投影（没有 form/signal_schema）：点继续先拉完整视图。
+function openListContinue(run) {
+  api('/api/v1/runs/' + encodeURIComponent(run.run_id)).then(function (full) {
+    if (full.status !== 'paused') {
+      toast('run 状态已变化，先刷新列表', 'info');
+      refreshRuns();
+      return;
+    }
+    if (full.pause_reason === 'gate') {
+      approveRun(full);
+      return;
+    }
+    if (full.pause_reason === 'wait_input') {
+      openContinueDialog(full, 'form');
+      return;
+    }
+    if (full.pause_reason === 'wait') {
+      openContinueDialog(full, 'signal');
+      return;
+    }
+    refreshRuns();
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('打开继续入口失败：' + error.message, 'err');
+  });
+}
+
+function parseOptionalJson(text) {
+  const raw = String(text || '').trim();
+  return raw ? JSON.parse(raw) : undefined;
+}
+
+// human/wait 的继续弹框：有 schema 渲染字段，否则保留 JSON textarea。
+function openContinueDialog(run, kind) {
+  const isForm = kind === 'form';
+  const dialog = openDialog({
+    title: (isForm ? '填写表单并继续 ' : '发送信号并继续 ') + run.run_id,
+    hint: isForm ? '提交后这个暂停节点继续执行。' : '字段由下游引用推导；没有字段时按 JSON 填 payload。',
+    className: 'run-dialog',
+    width: '720px'
+  });
+  const body = flowEl('div', 'run-form');
+  let payloadArea = null;
+  if (isForm) {
+    body.appendChild(runFormFields(run.form));
+  } else if (run.signal_schema && run.signal_schema.properties && Object.keys(run.signal_schema.properties).length) {
+    body.appendChild(runFormFields(run.signal_schema));
+  } else {
+    const field = flowEl('label', 'flow-field');
+    field.appendChild(flowEl('span', 'flow-field-name', 'payload（JSON，可留空）'));
+    payloadArea = flowEl('textarea', 'flow-textarea');
+    payloadArea.dataset.continuePayload = '1';
+    field.appendChild(payloadArea);
+    body.appendChild(field);
+  }
+  dialog.body.appendChild(body);
+  const submit = button('提交并继续', '', function () {
+    try {
+      if (isForm) {
+        flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/submit', {
+          wait_id: waitIdOf(run),
+          values: gatherFormValues(body)
+        }).then(function () {
+          dialog.close();
+          controlDone('已提交表单 ' + run.run_id);
+        }).catch(function (error) { controlFailed('提交失败', error); });
+        return;
+      }
+      const payload = payloadArea ? parseOptionalJson(payloadArea.value) : signalPayloadFromForm(body);
+      postSignal(run, payload);
+      dialog.close();
+    } catch (error) {
+      runError(error instanceof SyntaxError ? 'payload 不是合法 JSON' : error.message);
+    }
+  });
+  dialog.actions.appendChild(submit);
+  dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
 }
 
 // run 控制的 URL 统一拼这里：路径最后一段就是动作名（pause / continue），
@@ -468,17 +565,22 @@ function flowRow(flow) {
     icon: 'play', label: '起一个 run', title: '用这份定义起一个新的 run',
     run: function () { openRunDialog(flow.id); }
   }));
-  // 只对最新一条 run 给暂停/恢复：运行中才能暂停，手动暂停后按钮变成恢复。
+  // 只对最新一条 run 给暂停/恢复/继续（#831）：运行中能暂停；paused 按
+  // pause_reason 决定是直接动作（manual/gate）还是先弹参数表单（human/wait）。
   const latest = latestRun(flow.id);
-  const runAction = runLifecycle(latest);
+  const runAction = runLifecycle(latest) || listContinueAction(latest);
   if (runAction) {
     buttons.appendChild(rowActionButton({
       icon: runAction.icon,
       label: runAction.label + ' ' + latest.run_id,
-      title: runAction.kind === 'pause'
-        ? '暂停这条运行（已派发的节点继续收尾）'
-        : '恢复这条手动暂停的运行',
-      run: function () { actRun(latest.run_id, runAction.kind); }
+      title: runAction.title,
+      run: function () {
+        if (runAction.kind === 'pause' || runAction.kind === 'continue') {
+          actRun(latest.run_id, runAction.kind);
+        } else {
+          openListContinue(latest);
+        }
+      }
     }));
   }
   buttons.appendChild(rowActionButton({
