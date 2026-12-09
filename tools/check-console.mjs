@@ -3785,6 +3785,25 @@ const CHECKS = [
     },
   },
   {
+    id: "map-dialog-row-keys-do-not-hijack-nested-actions",
+    run(page) {
+      // #886：map 行的 Enter/Space 只在事件目标就是行本身时转 click；行里
+      // 嵌套的「＋」「×」按钮与 input/select/textarea 有自己的键盘语义，
+      // 不能被整行点击吃掉。
+      const bind = functionBody(page, "bind");
+      if (!bind.includes("mapRow === event.target")) {
+        throw new Error("map 行仍会劫持嵌套控件的 Enter/Space");
+      }
+      if (!bind.includes("if (mapRow && mapRow === event.target")) {
+        throw new Error("map 行的键盘守卫没有接在 Enter/Space 上");
+      }
+      return "map 行的 Enter/Space 只对行本身生效";
+    },
+    mutate(page) {
+      return page.replace("mapRow === event.target", "true");
+    },
+  },
+  {
     id: "flow-editor-run-shares-the-sse-parser",
     run(page) {
       // 编辑器试运行与运行详情共用一份 SSE 帧解析；再写一份 TextDecoder

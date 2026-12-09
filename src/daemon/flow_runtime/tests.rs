@@ -34,7 +34,7 @@ pub(super) struct Harness {
 }
 
 impl Harness {
-    fn new() -> Harness {
+    pub(super) fn new() -> Harness {
         Harness::with_settings(Settings::default())
     }
 
@@ -101,7 +101,7 @@ impl Harness {
     }
 
     /// 推进到 `until` 成立：每轮回答一次宿主请求（管理工具调用）。
-    fn serve(&mut self, run: &str, until: impl Fn(&RunView) -> bool) -> RunView {
+    pub(super) fn serve(&mut self, run: &str, until: impl Fn(&RunView) -> bool) -> RunView {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let calls = self.runtime.pump(&mut self.host, &self.blocking);
@@ -124,7 +124,7 @@ impl Harness {
         }
     }
 
-    fn paused(&mut self, run: &str) -> RunView {
+    pub(super) fn paused(&mut self, run: &str) -> RunView {
         self.serve(run, |view| view.status == RunStatus::Paused)
     }
 
@@ -133,7 +133,7 @@ impl Harness {
     }
 }
 
-fn task_doc(id: &str, uses: &str) -> serde_json::Value {
+pub(super) fn task_doc(id: &str, uses: &str) -> serde_json::Value {
     json!({
         "ir": "flow/2.0",
         "id": id,
@@ -182,7 +182,7 @@ fn two_value_doc(id: &str) -> serde_json::Value {
     })
 }
 
-fn human_doc(id: &str) -> serde_json::Value {
+pub(super) fn human_doc(id: &str) -> serde_json::Value {
     json!({
         "ir": "flow/2.0",
         "id": id,
@@ -204,7 +204,7 @@ fn human_doc(id: &str) -> serde_json::Value {
     })
 }
 
-fn svcd(uses: &str) -> serde_json::Value {
+pub(super) fn svcd(uses: &str) -> serde_json::Value {
     json!({ uses: {"provider": "svcd"} })
 }
 

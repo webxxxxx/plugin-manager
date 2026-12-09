@@ -29,16 +29,16 @@ const MAX_CAPABILITY_NAME_BYTES: usize = 64;
 
 /// 一个槽的累计调用指标。
 pub(super) struct CallStats {
-    /// 计数窗口的起点（单调毫秒）：第一次把调用帧写给服务时确定。
+    /// 计数窗口的起点（单调毫秒）：第一次调用尝试（发出或在发线前被拒）时确定。
     /// `None` 表示还没有调用，`age_s` 记为 0。
     since_ms: Option<u64>,
-    /// 按内核失败类别分桶的错误数；键是 `Class::as_str()`。
-    errors: BTreeMap<&'static str, u64>,
-    /// 所有已完成调用的耗时总和（毫秒）。
+    /// 按内核失败类别分桶的错误数；键是 `Class` 本身，不是它的名字（#886）。
+    errors: BTreeMap<Class, u64>,
+    /// 所有已完成调用的耗时总和（毫秒）。发线前被拒的调用不累计耗时。
     duration_sum_ms: u64,
-    /// 最长的一次调用耗时（毫秒）。
+    /// 最长的一次调用耗时（毫秒）。发线前被拒的调用不参与。
     duration_max_ms: u64,
-    /// 最后一次把调用帧写给服务的时刻（单调毫秒）。
+    /// 最后一次调用尝试（发出或在发线前被拒）的时刻（单调毫秒）。
     last_at_ms: Option<u64>,
     /// 按能力的调用次数，最多 [`CAPABILITY_WORKING_SET`] 个键。
     capabilities: BTreeMap<String, u64>,
@@ -68,17 +68,23 @@ impl CallStats {
         self.bucket(capability);
     }
 
+    /// 一次调用在把帧写给服务之前就被拒绝（#886 / #180）：算一次调用、按失败
+    /// 类别记一个错误，但**不**累计耗时——没有发出的调用没有「从写帧到完成」
+    /// 的耗时（ADR-0024 的耗时口径）。
+    pub(super) fn rejected(&mut self, capability: &str, class: Class, now_ms: u64) {
+        if self.since_ms.is_none() {
+            self.since_ms = Some(now_ms);
+        }
+        self.last_at_ms = Some(now_ms);
+        self.bucket(capability);
+        let count = self.errors.entry(class).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
     /// 一次调用结束（成功、失败或超时）：累计耗时，失败时按类别记一次。
     ///
-    /// `error` 是失败类别的稳定名字；`None` 表示成功。名字不在
-    /// [`Class::ALL`] 里时由 [`CallStats::message`] 折进 `err_other`，
-    /// 发线不会因为一条没见过的类别失败。
-    pub(super) fn completed(
-        &mut self,
-        started_at_ms: u64,
-        now_ms: u64,
-        error: Option<&'static str>,
-    ) {
+    /// `error` 是失败类别；`None` 表示成功。
+    pub(super) fn completed(&mut self, started_at_ms: u64, now_ms: u64, error: Option<Class>) {
         let elapsed = now_ms.saturating_sub(started_at_ms);
         self.duration_sum_ms = self.duration_sum_ms.saturating_add(elapsed);
         self.duration_max_ms = self.duration_max_ms.max(elapsed);
@@ -165,15 +171,17 @@ impl CallStats {
             age_s,
             last_s_ago,
         );
-        // 已知类别按 Class::ALL 的固定顺序输出；剩下的（未来的类别）折进 other。
+        // 错误桶按 `Class::ALL` 的固定顺序输出（与内核类别表同源）。
         let mut known = 0u64;
         for class in Class::ALL {
-            let count = self.errors.get(class.as_str()).copied().unwrap_or(0);
+            let count = self.errors.get(&class).copied().unwrap_or(0);
             if count > 0 {
                 known = known.saturating_add(count);
                 message.push_str(&format!(" err.{}={}", class.as_str(), count));
             }
         }
+        // 兜底只为将来往 `Class` 里加类别、却忘了同步 `Class::ALL` 的构建
+        // （生产路径今天不可达）：不能让发线因为一个没见过的类别失败。
         let unknown = errors.saturating_sub(known);
         if unknown > 0 {
             message.push_str(&format!(" err_other={}", unknown));
@@ -208,6 +216,11 @@ impl Slot {
         self.stats.dispatched(capability, now_ms);
     }
 
+    /// 一次调用在发线前被拒（#886）：计一次调用与一个错误桶，耗时记 0。
+    pub(super) fn note_rejected(&mut self, capability: &str, class: Class, now_ms: u64) {
+        self.stats.rejected(capability, class, now_ms);
+    }
+
     /// 一次调用结束；`failure` 为 `None` 表示成功。
     pub(super) fn note_completed(
         &mut self,
@@ -215,11 +228,8 @@ impl Slot {
         now_ms: u64,
         failure: Option<&Failure>,
     ) {
-        self.stats.completed(
-            started_at_ms,
-            now_ms,
-            failure.map(|failure| failure.class.as_str()),
-        );
+        self.stats
+            .completed(started_at_ms, now_ms, failure.map(|failure| failure.class));
     }
 }
 
@@ -252,9 +262,9 @@ mod tests {
     fn a_failed_call_adds_its_class_bucket_and_its_duration() {
         let mut stats = stats();
         stats.dispatched("echo", 1_000);
-        stats.completed(1_000, 1_400, Some(Class::ImplementationError.as_str()));
+        stats.completed(1_000, 1_400, Some(Class::ImplementationError));
         stats.dispatched("echo", 2_000);
-        stats.completed(2_000, 2_050, Some(Class::Timeout.as_str()));
+        stats.completed(2_000, 2_050, Some(Class::Timeout));
 
         assert_eq!(stats.calls(), 2);
         assert_eq!(stats.errors_total(), 2);
@@ -267,19 +277,24 @@ mod tests {
         );
     }
 
+    /// #886 / #180：发线前被拒的调用也算一次调用与一个错误桶，但耗时记 0——
+    /// 没有发出的调用没有「从写帧到完成」的耗时。
     #[test]
-    fn an_unknown_failure_class_folds_into_other_instead_of_failing_the_line() {
+    fn a_refused_call_counts_once_and_adds_no_duration() {
         let mut stats = stats();
-        stats.dispatched("echo", 1_000);
-        stats.completed(1_000, 1_100, Some(Class::Timeout.as_str()));
-        stats.completed(1_000, 1_100, Some("future_class"));
+        stats.rejected("ghost", Class::ImplementationError, 1_000);
+        stats.rejected("echo", Class::NotRunning, 1_100);
 
+        assert_eq!(stats.calls(), 2);
         assert_eq!(stats.errors_total(), 2);
+        assert_eq!(stats.duration_sum_ms, 0);
+        assert_eq!(stats.duration_max_ms, 0);
+        assert_eq!(stats.last_at_ms, Some(1_100));
         let line = stats.message("demo", 2_000, 0);
-        assert!(line.contains("errors=2"), "{line}");
-        assert!(line.contains(" err.timeout=1"), "{line}");
-        assert!(line.contains(" err_other=1"), "{line}");
-        assert!(!line.contains("future_class"), "{line}");
+        assert!(line.contains("err.implementation_error=1"), "{line}");
+        assert!(line.contains("err.not_running=1"), "{line}");
+        assert!(line.contains("cap.ghost=1"), "{line}");
+        assert!(line.contains("cap.echo=1"), "{line}");
     }
 
     /// 写侧与 `svc stats` 的读侧用同一个解析器回读：整行经过日志契约的
@@ -288,7 +303,7 @@ mod tests {
     fn the_reader_parses_back_the_line_the_writer_emits() {
         let mut stats = stats();
         stats.dispatched("echo", 1_000);
-        stats.completed(1_000, 1_250, Some(Class::Timeout.as_str()));
+        stats.completed(1_000, 1_250, Some(Class::Timeout));
         stats.dispatched("echo", 2_000);
         stats.completed(2_000, 2_050, None);
         let message = stats.message("demo", 2_100, 1);

@@ -73,7 +73,12 @@ impl StatsLog {
         let Some(sink) = self.sink.as_mut() else {
             return;
         };
-        let line = log::format_line(self.clock.epoch_ms(), Level::Info, "stats", message);
+        let line = log::format_line(
+            self.clock.epoch_ms(),
+            Level::Info,
+            crate::platform::stats_line::SOURCE,
+            message,
+        );
         let _ = sink.line(&line);
     }
 }

@@ -1178,6 +1178,9 @@ fn an_operator_pause_stops_a_duration_wait() {
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("operator pause");
     assert_eq!(view.status, RunStatus::Paused);
     assert_eq!(view.pause_reason, Some(PauseReason::Manual), "{view:?}");
+    // #882：手动暂停的落点就是被收掉的等待节点；这个断言必须在
+    // `run.resumed` 投影清掉 `pause_node` 之前仍拿到等待节点（#886）。
+    assert_eq!(view.pause_node.as_deref(), Some("w"), "{view:?}");
 
     // 到点也不再自动唤醒：手动暂停优先。
     now.set(AT + 10_000);

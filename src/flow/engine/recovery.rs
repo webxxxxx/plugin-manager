@@ -116,14 +116,12 @@ pub(super) fn enter_running(
                     // 操作员在定时等待期间点了暂停（#870）：先收掉等待，再落
                     // paused(manual)，之后只有 continue 能放行。
                     if env.pause.as_ref().is_some_and(Pause::is_paused) {
-                        log.append(EventKind::RunResumed, env.clock.now_ms())?;
                         // 定时等待期间被手动暂停：暂停节点就是等着的那个节点（#882）。
-                        manual_pause::append(
-                            log,
-                            env.clock.now_ms(),
-                            log.view().pause_node.clone(),
-                        )?;
-                        log.commit()?;
+                        // 必须先在 append 之前取出来：`run.resumed` 会立刻投影并
+                        // `clear_pause`，之后 `pause_node` 恒为 `None`（#886）。
+                        let waiting = log.view().pause_node.clone();
+                        log.append(EventKind::RunResumed, env.clock.now_ms())?;
+                        manual_pause::append(log, env.clock.now_ms(), waiting)?;
                         return Ok(false);
                     }
                     let progressed = wait_wake(log, doc, env, env.clock.now_ms())?;
