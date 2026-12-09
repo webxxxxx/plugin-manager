@@ -14,26 +14,35 @@
   var isObject = global.FlowV4Util.isObject;
   var clone = global.FlowV4Util.clone;
 
-  /// 表达式指针 `/nodes/<id>[/...]` 的 id 替换（#872）：改名要连引用一起搬。
-  function rewritePointers(value, from, to) {
-    if (typeof value === 'string') {
-      if (value === '/nodes/' + from) return '/nodes/' + to;
-      if (value.indexOf('/nodes/' + from + '/') === 0) {
-        return '/nodes/' + to + value.slice('/nodes/'.length + from.length);
-      }
-      return value;
-    }
+  /// 表达式指针 `/nodes/<id>[/...]` 的 id 替换（#872）：原地改字符串。
+  function rewriteIdRefs(value, from, to) {
+    if (typeof value === 'string') return;
     if (Array.isArray(value)) {
-      return value.map(function (each) {
-        return rewritePointers(each, from, to);
+      value.forEach(function (each, index) {
+        if (typeof each === 'string') {
+          value[index] = rewritePointerString(each, from, to);
+        } else {
+          rewriteIdRefs(each, from, to);
+        }
       });
+      return;
     }
     if (isObject(value)) {
-      var out = {};
       Object.keys(value).forEach(function (key) {
-        out[key] = rewritePointers(value[key], from, to);
+        var each = value[key];
+        if (typeof each === 'string') {
+          value[key] = rewritePointerString(each, from, to);
+        } else {
+          rewriteIdRefs(each, from, to);
+        }
       });
-      return out;
+    }
+  }
+
+  function rewritePointerString(value, from, to) {
+    if (value === '/nodes/' + from) return '/nodes/' + to;
+    if (value.indexOf('/nodes/' + from + '/') === 0) {
+      return '/nodes/' + to + value.slice('/nodes/'.length + from.length);
     }
     return value;
   }
@@ -386,11 +395,17 @@
         if (isObject(each.body)) rewrite(each.body);
       });
     })(this.doc.graph);
-    // 表达式指针、interface.entry 也引用节点 id（#872）。
-    this.doc.graph = rewritePointers(this.doc.graph, id, next);
+    // 表达式指针、interface.entry 也引用节点 id（#872）；原地改，别换掉
+    // 图对象——否则返回的 node 与原文档脱钩（#874）。
+    rewriteIdRefs(this.doc.graph, id, next);
     if (isObject(this.doc.interface)) {
-      this.doc.interface = rewritePointers(this.doc.interface, id, next);
-      if (this.doc.interface.entry === id) this.doc.interface.entry = next;
+      rewriteIdRefs(this.doc.interface, id, next);
+      // 入口/出口挂在 interface.capability 上（#872 复核）。
+      var capability = this.doc.interface.capability;
+      if (isObject(capability)) {
+        if (capability.entry === id) capability.entry = next;
+        if (capability.output === id) capability.output = next;
+      }
     }
     var layout = this.doc.layout;
     if (isObject(layout) && isObject(layout.positions) && layout.positions[id]) {

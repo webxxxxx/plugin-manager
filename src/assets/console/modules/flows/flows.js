@@ -463,7 +463,7 @@ function triggerChip(trigger) {
 function triggerActionButton(flow, trigger) {
   const run = flowEl('button', 'flow-trigger-run', '立即触发');
   run.type = 'button';
-  run.title = '按这个触发器立即起一个 run';
+  run.title = '按这个触发器立即执行一次';
   run.onclick = function () { triggerFlowNow(flow, trigger, run); };
   return run;
 }
@@ -1368,7 +1368,7 @@ function loadStartContext(ui) {
     renderBindingRows(ui.bindingsBox, usesList(definition), result[1]);
     ui.submit.disabled = false;
     if (record.valid === false) {
-      ui.warn.textContent = '这份定义当前无效，起 run 会被控制面拒绝；先打开编辑器修好再试。';
+      ui.warn.textContent = '这份定义当前无效，执行会被控制面拒绝；先打开编辑器修好再试。';
       ui.warn.hidden = false;
     }
   }).catch(function (error) {
@@ -1653,7 +1653,7 @@ function submitRun(ui) {
     refreshRuns();
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
-    showDialogError(ui.error, '起 run 失败：' + error.message);
+    showDialogError(ui.error, '执行失败：' + error.message);
   }).finally(function () {
     // 失败时对话框还开着，按钮必须还回来，否则没法重试。
     ui.submit.disabled = false;
@@ -2527,7 +2527,7 @@ function retryNodeButton(run, nodeId) {
 // 运行详情的节点表按这份序号从上到下排，跟画布的连线一致。
 function graphOrder(definition) {
   const graph = (definition && definition.graph) || {};
-  const roots = Array.isArray(graph.nodes) ? graph.nodes : [];
+  const topNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
   const entries = [];
   const visit = function (node) {
     if (!node || !node.id) return;
@@ -2535,18 +2535,20 @@ function graphOrder(definition) {
     const body = node.body;
     if (body && Array.isArray(body.nodes)) body.nodes.forEach(visit);
   };
-  roots.forEach(visit);
-  const next = new Map();
+  topNodes.forEach(visit);
+  const outgoing = new Map();
   const indegree = new Map();
   entries.forEach(function (id) { indegree.set(id, 0); });
   (Array.isArray(graph.edges) ? graph.edges : []).forEach(function (edge) {
     if (!edge || !edge.from || !edge.to) return;
-    const list = next.get(edge.from) || [];
+    const list = outgoing.get(edge.from) || [];
     list.push(edge.to);
-    next.set(edge.from, list);
+    outgoing.set(edge.from, list);
     if (indegree.has(edge.to)) indegree.set(edge.to, indegree.get(edge.to) + 1);
   });
-  const queue = entries.filter(function (id) { return indegree.get(id) === 0; });
+  const queue = topNodes
+    .map(function (node) { return node && node.id; })
+    .filter(function (id) { return id && indegree.get(id) === 0; });
   const order = [];
   const seen = new Set();
   while (queue.length) {
@@ -2554,7 +2556,7 @@ function graphOrder(definition) {
     if (seen.has(id)) continue;
     seen.add(id);
     order.push(id);
-    (next.get(id) || []).forEach(function (to) {
+    (outgoing.get(id) || []).forEach(function (to) {
       if (!indegree.has(to)) return;
       indegree.set(to, indegree.get(to) - 1);
       if (indegree.get(to) === 0) queue.push(to);
@@ -2678,9 +2680,13 @@ function runNodes(run) {
   const rankOf = function (id) {
     return orderRank.has(id) ? orderRank.get(id) : Number.MAX_SAFE_INTEGER;
   };
+  // 兜底比较用码点：localeCompare 跟宿主 locale 走，顺序会因机器而异（#874）。
+  const byCodepoint = function (left, right) {
+    return left < right ? -1 : left > right ? 1 : 0;
+  };
   const logicalIds = Array.from(groups.keys()).sort(function (left, right) {
     const delta = rankOf(left) - rankOf(right);
-    return delta !== 0 ? delta : left.localeCompare(right);
+    return delta !== 0 ? delta : byCodepoint(left, right);
   });
   const wrap = flowEl('div', 'run-nodes-wrap');
   const table = flowEl('table', 'run-nodes');

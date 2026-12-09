@@ -943,8 +943,11 @@
       .fieldsOf(node.kind)
       .map(function (field) {
         if (field.key === 'id') {
+          // 可编辑的节点 id（#871）；名字冲突由 model.nodeIdProblem 拦（#874）。
           return (
-            '<label class="fv4-field"><span>节点 id</span><input class="fv4-inline" readonly title="节点 id 创建后只读；改名迁移归 P4" value="' +
+            '<label class="fv4-field"><span>节点 id</span><input class="fv4-inline" data-action="set-node-id" data-node="' +
+            attr(node.id) +
+            '" data-type="string" value="' +
             attr(node.id) +
             '"></label>'
           );
@@ -1765,13 +1768,7 @@
       ) +
       (state.codeMode
         ? codeEditor(state)
-        : '<label class="fv4-field"><span>节点 id</span><input class="fv4-inline" data-action="set-node-id" data-node="' +
-          attr(node.id) +
-          '" data-type="string" value="' +
-          attr(node.id) +
-          '"></label>' +
-          selectionTools(state, 'node') +
-          nodeFields(state, node)) +
+        : selectionTools(state, 'node') + nodeFields(state, node)) +
       '</div>'
     );
   }
@@ -2009,7 +2006,6 @@
   }
 
   global.FlowV4View = {
-    EDGE_UNSET: '(不设置)',
     render: render,
     // 单面板快照：画布拖动/平移/缩放只需要这些，避免整页视图字符串都重建。
     canvas: canvas,

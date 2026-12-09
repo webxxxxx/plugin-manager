@@ -143,7 +143,7 @@ v1 的暂停/恢复在 v4 保留：`flow.runs.pause` / `flow.runs.continue`（HT
 `POST /api/v1/runs/{id}/pause` / `POST /api/v1/runs/{id}/continue`，均回 202
 `{run_id, accepted: true}`）。语义与 v1 对齐：
 
-- **只有 `running` 的 run 可暂停，只有 `paused(manual)` 的 run 可继续**；其它
+- **只有 `running`（以及投影为 running 的定时等待 `paused(wait)`，见 #870）的 run 可暂停，只有 `paused(manual)` 的 run 可继续**；其它
   状态是 409（没有推进线程、已结束、暂停原因不是 manual 各有明确错误），
   未知 run 是 404。gate / wait_input / wait / interrupted 的暂停仍走各自入口
   （`approve` / `submit` / `signal` / `recover`），不混用。
