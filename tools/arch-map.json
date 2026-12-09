@@ -501,6 +501,7 @@
     "src/face/plugin_streams/ws.rs": "face",
     "src/face/plugin_ui.rs": "face",
     "src/face/prebody.rs": "face",
+    "src/face/range.rs": "face",
     "src/face/reply.rs": "face",
     "src/face/routes.rs": "face",
     "src/face/routes/sse.rs": "face",

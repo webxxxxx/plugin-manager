@@ -76,23 +76,46 @@ impl Level {
     }
 }
 
-/// The fixed length of the timestamp column: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+/// 时间戳列的固定长度：`YYYY-MM-DDTHH:MM:SS.mmmZ`。
 const STAMP_LEN: usize = 24;
 
-/// Read the level column of a new-format line. Returns `None` for an old
-/// (unlevelled) line, which the read side must pass through unchanged.
-pub fn parse_level(line: &str) -> Option<Level> {
+/// 级别列的固定长度（见 `Level::as_str`）。
+const LEVEL_LEN: usize = 5;
+
+/// 来源列的起始偏移，紧接在 `<时间> <级别> ` 之后。固定列宽只在这里相加。
+const SOURCE_OFFSET: usize = STAMP_LEN + 1 + LEVEL_LEN + 1;
+
+/// 把新格式行拆成四列：`<时间> <级别> <来源> <消息>`（ADR-0022）。
+/// 读侧只要列宽时走这里，不要再自己推导偏移。
+pub fn split_line(line: &str) -> Option<(&str, Level, &str, &str)> {
+    let (stamp, level, rest) = head_fields(line)?;
+    let (source, message) = rest.split_once(' ')?;
+    Some((stamp, level, source, message))
+}
+
+/// `<时间> <级别> ` 头部与行尾剩余部分。只有这个函数读固定列的偏移；
+/// [`split_line`] 与 [`parse_level`] 都建在它上面。
+fn head_fields(line: &str) -> Option<(&str, Level, &str)> {
     let bytes = line.as_bytes();
-    if bytes.len() < STAMP_LEN + 7 || !valid_stamp(&bytes[..STAMP_LEN]) {
+    if bytes.len() < SOURCE_OFFSET || !valid_stamp(&bytes[..STAMP_LEN]) {
         return None;
     }
-    if bytes[STAMP_LEN] != b' ' || bytes[STAMP_LEN + 6] != b' ' {
+    if bytes[STAMP_LEN] != b' ' || bytes[SOURCE_OFFSET - 1] != b' ' {
         return None;
     }
-    // Validate the level column as UTF-8 before slicing it: a legacy line may
-    // put a multi-byte character across these byte offsets.
-    let level = std::str::from_utf8(&bytes[STAMP_LEN + 1..STAMP_LEN + 6]).ok()?;
-    Level::parse(level.trim())
+    // 先验证级别列是 UTF-8 再切片：旧格式行可能把多字节字符跨在这些字节偏移上。
+    let level = std::str::from_utf8(&bytes[STAMP_LEN + 1..SOURCE_OFFSET - 1]).ok()?;
+    // 已验证的前缀都是 ASCII，所以 `SOURCE_OFFSET` 一定是字符边界。
+    Some((
+        &line[..STAMP_LEN],
+        Level::parse(level.trim())?,
+        &line[SOURCE_OFFSET..],
+    ))
+}
+
+/// 读新格式行的级别列。旧格式（无级别）返回 `None`，读侧必须原样放行。
+pub fn parse_level(line: &str) -> Option<Level> {
+    head_fields(line).map(|(_, level, _)| level)
 }
 
 /// The timestamp column of a new-format line, byte-comparable in time order
@@ -680,6 +703,24 @@ mod tests {
 
         let text = fs::read_to_string(dir.0.join("demo.log")).expect("read");
         assert_eq!(text, "hello\nworld\n");
+    }
+
+    #[test]
+    fn split_line_reads_the_four_fixed_columns() {
+        let line = format_line(1_700_000_000_123, Level::Warn, "stats", "demo calls=1");
+        assert_eq!(
+            split_line(&line),
+            Some((
+                "2023-11-14T22:13:20.123Z",
+                Level::Warn,
+                "stats",
+                "demo calls=1"
+            ))
+        );
+        // 旧格式、短行与没有来源列的行都不是完整的新格式行。
+        assert_eq!(split_line("old format line"), None);
+        assert_eq!(split_line("2023-11-14T22:13:20.123Z INFO "), None);
+        assert_eq!(split_line("2023-11-14T22:13:20.123Z INFO"), None);
     }
 
     #[test]

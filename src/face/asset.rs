@@ -11,6 +11,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::face::range::{self, Policy, RangeRequest};
 use crate::face::webui;
 use crate::server::http::model as http;
 use crate::server::http::{
@@ -268,71 +269,11 @@ impl AssetStream {
     }
 }
 
-/// `Range` 头的判定结果：全量、单段命中或不可满足。
-enum RangeRequest {
-    Full,
-    Partial { start: u64, end: u64 },
-    Unsatisfiable,
-}
-
-/// 严格解析单段 `Range: bytes=...`（#864）。
-///
-/// 只接受 RFC 9110 §14.1.2 的三种单段形式；和静态下载（`face::blob`）不同，
-/// 多段在这里是 416 而不是退化成 200 全量——本票要求「多段被拒」，否则客户端
-/// 会把单段字节误当成 `multipart/byteranges`。`bytes=` 之后语法不对的输入也
-/// 按 416 拒绝；不认识的 range-unit（不是 `bytes`）按 RFC 9110 §14.2 忽略，
-/// 回 200 全量。
-///
-/// `end` 给定且大于等于总长时回 416，而不是 RFC 允许的 `total - 1` 截断：
-/// 这是 #886 按票面选的严格口径，理由与静态下载的取舍写在
-/// [`AssetStream::json_blob`] 上。suffix 形式（`bytes=-N`）的 `end` 是推导出来
-/// 的，`N` 超过总长仍按 RFC 取整份，不受这条影响。
+/// 输出 blob 的 `Range` 策略（#864/#886）：多段/语法错误与显式 `end` 越界都回
+/// 416，不静默截断。解析规则与静态下载共用，差异只在这个策略里；为什么不同写
+/// 在 [`AssetStream::json_blob`] 上。
 fn parse_range(value: &str, total: u64) -> RangeRequest {
-    let value = value.trim();
-    let rest = match value.get(..6) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("bytes=") => &value[6..],
-        _ => return RangeRequest::Full,
-    };
-    let mut specs = rest.split(',').map(str::trim);
-    let spec = specs.next().unwrap_or_default();
-    if specs.next().is_some() {
-        // 多段（含逗号）：拒绝，避免 multipart/byteranges 的歧义。
-        return RangeRequest::Unsatisfiable;
-    }
-    let Some((first, last)) = spec.split_once('-') else {
-        return RangeRequest::Unsatisfiable;
-    };
-    if first.is_empty() {
-        let Ok(suffix) = last.parse::<u64>() else {
-            return RangeRequest::Unsatisfiable;
-        };
-        if suffix == 0 || total == 0 {
-            return RangeRequest::Unsatisfiable;
-        }
-        return RangeRequest::Partial {
-            start: total.saturating_sub(suffix),
-            end: total - 1,
-        };
-    }
-    let Ok(start) = first.parse::<u64>() else {
-        return RangeRequest::Unsatisfiable;
-    };
-    if start >= total {
-        return RangeRequest::Unsatisfiable;
-    }
-    let end = if last.is_empty() {
-        total - 1
-    } else {
-        match last.parse::<u64>() {
-            Ok(end) if end < total => end,
-            Ok(_) => return RangeRequest::Unsatisfiable,
-            Err(_) => return RangeRequest::Unsatisfiable,
-        }
-    };
-    if end < start {
-        return RangeRequest::Unsatisfiable;
-    }
-    RangeRequest::Partial { start, end }
+    range::parse(value, total, Policy::Blob)
 }
 
 impl StreamHandler for AssetStream {
@@ -358,50 +299,19 @@ impl StreamHandler for AssetStream {
 mod tests {
     use super::{parse_range, RangeRequest};
 
-    fn partial(value: &str, total: u64) -> Option<(u64, u64)> {
-        match parse_range(value, total) {
-            RangeRequest::Partial { start, end } => Some((start, end)),
-            _ => None,
-        }
-    }
-
-    fn full(value: &str, total: u64) -> bool {
-        matches!(parse_range(value, total), RangeRequest::Full)
-    }
-
-    fn unsatisfiable(value: &str, total: u64) -> bool {
-        matches!(parse_range(value, total), RangeRequest::Unsatisfiable)
-    }
-
-    /// 单段 range 的三种形式与 suffix 的整份回落（RFC 9110 §14.1.2）。
+    /// 输出 blob 选严格策略（#886）：多段、语法错误与显式 `end` 越界都 416；
+    /// `BYTES=` 按 RFC 不区分大小写。解析规则本身与静态下载共用，两个策略的
+    /// 对照测试在 `face::range` 里。
     #[test]
-    fn a_single_range_parses_to_an_inclusive_interval() {
-        assert_eq!(partial("bytes=2-5", 10), Some((2, 5)));
-        assert_eq!(partial("bytes=2-", 10), Some((2, 9)));
-        assert_eq!(partial("bytes=-3", 10), Some((7, 9)));
-        assert_eq!(partial("bytes=-30", 10), Some((0, 9)));
-        // 显式覆盖全量仍是 206（Range 命中），由调用方保持 206 状态码。
-        assert_eq!(partial("bytes=0-9", 10), Some((0, 9)));
-        assert_eq!(partial("BYTES=1-2", 10), Some((1, 2)));
-    }
-
-    /// 越界（含 `end >= total`）、反序、多段与语法错误一律 416；不认识的单位
-    /// 忽略成全量。`end` 越界按 416 而不是截断（#886，见 `parse_range` 注释）。
-    #[test]
-    fn an_illegal_range_is_unsatisfiable() {
-        assert!(unsatisfiable("bytes=10-", 10));
-        assert!(unsatisfiable("bytes=99-100", 10));
-        assert!(unsatisfiable("bytes=5-2", 10));
-        // end 越界：与静态下载的截断取舍不同（#886）。
-        assert!(unsatisfiable("bytes=4-999", 10));
-        assert!(unsatisfiable("bytes=0-10", 10));
-        assert!(unsatisfiable("bytes=0-1,4-5", 10));
-        assert!(unsatisfiable("bytes=0-1,", 10));
-        assert!(unsatisfiable("bytes=abc", 10));
-        assert!(unsatisfiable("bytes=", 10));
-        assert!(unsatisfiable("bytes=-0", 10));
-        assert!(unsatisfiable("bytes=0-", 0));
-        assert!(unsatisfiable("bytes=-1", 0));
-        assert!(full("items=0-1", 10));
+    fn the_output_blob_picks_the_strict_range_policy() {
+        assert_eq!(
+            parse_range("bytes=0-1,4-5", 10),
+            RangeRequest::Unsatisfiable
+        );
+        assert_eq!(parse_range("bytes=4-999", 10), RangeRequest::Unsatisfiable);
+        assert_eq!(
+            parse_range("BYTES=1-2", 10),
+            RangeRequest::Partial { start: 1, end: 2 }
+        );
     }
 }

@@ -44,6 +44,8 @@ pub mod plugin_ui;
 #[cfg(feature = "http")]
 pub mod prebody;
 #[cfg(feature = "http")]
+pub mod range;
+#[cfg(feature = "http")]
 pub mod reply;
 #[cfg(feature = "http")]
 pub mod routes;

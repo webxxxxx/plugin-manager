@@ -63,14 +63,8 @@ impl Snapshot {
 
 /// 解析一行 `stats.log`。不是统计行（别的来源、旧格式、缺固定列）时返回 `None`。
 pub fn parse(line: &str) -> Option<Snapshot> {
-    // 固定列布局：时间 24 字节、空格、级别 5 字节、空格、来源、空格、消息。
-    if line.len() < 24 + 1 + 5 + 1 {
-        return None;
-    }
-    // 时间与级别列由日志契约校验；这不是统计行就尽早退出。
-    log::parse_level(line)?;
-    let rest = line.get(31..)?;
-    let (source, message) = rest.split_once(' ')?;
+    // 固定列（时间/级别/来源）的列宽只在日志层定义，这里不再复制（#887）。
+    let (_, _, source, message) = log::split_line(line)?;
     if source != SOURCE {
         return None;
     }

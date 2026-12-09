@@ -223,12 +223,34 @@ fn collect_nested_ids(node: &Node, ids: &mut BTreeSet<String>) {
 }
 
 /// `/nodes/<id>` 的可见域：本图 + 祖先图 + 当前节点的 body（#872/#875）。
+///
+/// 只检查真正的指针位置（#887）：`$from` / `$exists` 的操作数，嵌在 `$if` /
+/// `$default` 等算子分支里也算。普通字符串常量、`uses` 等即使以 `/nodes/`
+/// 开头也不是指针，不能报悬空。
 fn pointer_issues(
     value: &Value,
     node_path: &str,
     visible: &BTreeSet<String>,
     issues: &mut Vec<Issue>,
 ) {
+    fn check_pointer(
+        text: &str,
+        node_path: &str,
+        visible: &BTreeSet<String>,
+        issues: &mut Vec<Issue>,
+    ) {
+        let Some(rest) = text.strip_prefix("/nodes/") else {
+            return;
+        };
+        let id = rest.split('/').next().unwrap_or_default();
+        if !id.is_empty() && !visible.contains(id) {
+            issues.push(issue(
+                node_path,
+                "flow.pointer",
+                format!("表达式引用不存在的节点 {id}"),
+            ));
+        }
+    }
     fn walk(value: &Value, node_path: &str, visible: &BTreeSet<String>, issues: &mut Vec<Issue>) {
         match value {
             Value::Array(items) => {
@@ -238,23 +260,17 @@ fn pointer_issues(
             }
             Value::Object(map) => {
                 for (key, item) in map {
+                    // body 由各自的 walk_graph 负责。
                     if key == "body" {
                         continue;
                     }
-                    if let Some(text) = item.as_str() {
-                        if let Some(rest) = text.strip_prefix("/nodes/") {
-                            let id = rest.split('/').next().unwrap_or_default();
-                            if !id.is_empty() && !visible.contains(id) {
-                                issues.push(issue(
-                                    node_path,
-                                    "flow.pointer",
-                                    format!("表达式引用不存在的节点 {id}"),
-                                ));
-                            }
+                    if key == "$from" || key == "$exists" {
+                        if let Some(text) = item.as_str() {
+                            check_pointer(text, node_path, visible, issues);
                         }
-                    } else {
-                        walk(item, node_path, visible, issues);
+                        continue;
                     }
+                    walk(item, node_path, visible, issues);
                 }
             }
             _ => {}

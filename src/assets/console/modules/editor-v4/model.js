@@ -31,6 +31,16 @@
     return value;
   }
 
+  /// 把 `container` 里以 `oldPrefix` 开头的表达式指针整段换成 `newPrefix`
+  /// （#887）：graph 与 interface 两段共用同一份遍历与替换规则。
+  function rewritePointerPrefix(container, oldPrefix, newPrefix) {
+    global.FlowV4Util.eachString(container, function (text) {
+      if (text === oldPrefix) return newPrefix;
+      if (text.indexOf(oldPrefix + '/') === 0) return newPrefix + text.slice(oldPrefix.length);
+      return text;
+    });
+  }
+
   function assertObject(value, what) {
     if (!isObject(value)) throw new Error(what + ' 必须是对象');
   }
@@ -391,17 +401,9 @@
     if (section === 'out') {
       var oldPrefix = '/nodes/' + id + '/out/' + from;
       var newPrefix = '/nodes/' + id + '/out/' + next;
-      global.FlowV4Util.eachString(this.doc.graph, function (text) {
-        if (text === oldPrefix) return newPrefix;
-        if (text.indexOf(oldPrefix + '/') === 0) return newPrefix + text.slice(oldPrefix.length);
-        return text;
-      });
+      rewritePointerPrefix(this.doc.graph, oldPrefix, newPrefix);
       if (isObject(this.doc.interface)) {
-        global.FlowV4Util.eachString(this.doc.interface, function (text) {
-          if (text === oldPrefix) return newPrefix;
-          if (text.indexOf(oldPrefix + '/') === 0) return newPrefix + text.slice(oldPrefix.length);
-          return text;
-        });
+        rewritePointerPrefix(this.doc.interface, oldPrefix, newPrefix);
       }
     }
     return node;
@@ -429,17 +431,17 @@
     if (problem) throw new Error(problem);
     if (next === id) return node;
     node.id = next;
-    // id 全局唯一，跨 body 重写边也安全。
-    (function rewrite(graph) {
-      if (!isObject(graph)) return;
+    // id 全局唯一，跨 body 重写边也安全；图的递归遍历用共享的 `eachNode`。
+    var rewriteEdges = function (graph) {
       (graph.edges || []).forEach(function (edge) {
         if (edge.from === id) edge.from = next;
         if (edge.to === id) edge.to = next;
       });
-      (graph.nodes || []).forEach(function (each) {
-        if (isObject(each.body)) rewrite(each.body);
-      });
-    })(this.doc.graph);
+    };
+    rewriteEdges(this.doc.graph);
+    eachNode(this.doc.graph, function (each) {
+      if (isObject(each.body)) rewriteEdges(each.body);
+    });
     // 表达式指针、interface.entry 也引用节点 id（#872）；原地改，别换掉
     // 图对象——否则返回的 node 与原文档脱钩（#874）。
     rewriteIdRefs(this.doc.graph, id, next);

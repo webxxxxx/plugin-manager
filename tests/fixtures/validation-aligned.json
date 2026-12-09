@@ -204,6 +204,28 @@
     ]
   },
   {
+    "name": "literal-node-prefix-constant",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-literal-node-prefix",
+      "version": "1.0.0",
+      "contract": { "input": { "type": "object", "properties": { "path": { "type": "string" } } } },
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "fetch",
+            "kind": "task",
+            "uses": "file.read@1",
+            "in": { "path": "/nodes/ghost/out/x" }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": []
+  },
+  {
     "name": "duplicate-id",
     "doc": {
       "ir": "flow/2.0",
