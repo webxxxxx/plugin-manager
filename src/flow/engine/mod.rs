@@ -342,7 +342,7 @@ pub fn drive<R: CapabilityRouter>(
     let resolved = resolved_bindings(log, doc, router)?;
     let prepared = prepare(doc, &resolved, env.catalog)?;
     if log.view().status == RunStatus::Paused && log.view().child_run.is_some() {
-        if !advance_child(log, doc, router, env)? {
+        if !limit::advance_child_or_interrupt(log, doc, router, env)? {
             return Ok(log.view().clone());
         }
         return execute(log, doc, plan, router, env, resolved, prepared);
@@ -855,6 +855,19 @@ pub fn recover<R: CapabilityRouter>(
         }
         return drive(log, doc, plan, router, env);
     }
+    // ADR-0055 §6：父 step 已有 child 绑定时 `--retry` 返回 conflict，只允许
+    // `fail` / `success` 裁决；再 retry 会绕过原 child 造成重复派发。
+    if action == RecoveryAction::Retry {
+        if let Some(child) = view.children.get(node) {
+            return Err(EngineError::Rejected(RunError {
+                class: "conflict".into(),
+                detail: format!(
+                    "节点 {node} 已有 child run {}，retry 会重复派发；只允许 fail/success",
+                    child.run_id
+                ),
+            }));
+        }
+    }
     let attempt = view
         .nodes
         .get(node)
@@ -1089,62 +1102,6 @@ fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
             journal_limit: info.journal_limit,
         }
     }
-}
-
-/// 打开子 run，驱动到终态或下一次暂停；终态时父 run 补 `run.resumed`。
-fn advance_child<R: CapabilityRouter>(
-    log: &mut RunLog,
-    doc: &FlowDoc,
-    router: &mut R,
-    env: &mut Drive<'_>,
-) -> Result<bool, EngineError> {
-    let view = log.view().clone();
-    let child_run = view
-        .child_run
-        .clone()
-        .ok_or_else(|| EngineError::Invalid("父 run 没有 child_run".into()))?;
-    let parent_event = view
-        .pause_node
-        .clone()
-        .ok_or_else(|| EngineError::Invalid("父子暂停没有 node".into()))?;
-    let (child_doc, child_plan) = child_document(doc, &parent_event, env.catalog)?;
-    let store = log.store().clone();
-    let mut child_log = RunLog::open(&store, &child_run)?;
-    let child_view = {
-        let mut child_env = env.child();
-        drive(
-            &mut child_log,
-            &child_doc,
-            &child_plan,
-            router,
-            &mut child_env,
-        )?
-    };
-    if child_view.is_terminal() {
-        log.append(EventKind::RunResumed, env.clock.now_ms())?;
-        log.commit()?;
-        return Ok(true);
-    }
-    let info = child_pause_of(&child_run, &child_view)?;
-    let paused = child_pause_event(&parent_event, &info);
-    let unchanged = view.pause_reason == Some(paused.reason)
-        && view.child_wait_id == paused.child_wait_id
-        && view.form == paused.form
-        && view.deadline_ms == paused.deadline_ms
-        && view.signal == paused.signal
-        && view.wait_id == paused.wait_id
-        // 子 run 再次超限时计数会变：漏比 journal_limit 会让父视图一直显示
-        // 旧的 events/bytes（#800 review）。
-        && view.journal_limit == paused.journal_limit;
-    if unchanged {
-        return Ok(false);
-    }
-    // 子暂停信息变了（例如提交后进入下一次等待）：先 resume 清旧令牌，再
-    // 以新令牌 pause；中间没有派发。
-    let now = env.clock.now_ms();
-    log.append(EventKind::RunResumed, now)?;
-    write_child_pause(log, paused, now)?;
-    Ok(false)
 }
 
 /// 父 run 暂停在子 run 上时的提交/信号/裁决：路由到子 run。

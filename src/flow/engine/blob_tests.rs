@@ -759,19 +759,48 @@ fn a_missing_subflow_reply_pauses_the_parent_for_recovery() {
         "暂停原因是 reply 读不回，不是停在子 run 里，不应设置 child_run"
     );
 
-    // retry 重新派发子流：新 attempt 会开新的 child run，而不是卡在原处。
+    // ADR-0055 §6：父 step 已经绑定过 child，retry 返回 conflict，不能再开
+    // 一条新 child；只允许 fail / success 裁决。
+    assert!(paused.children.contains_key("s"), "{:?}", paused.children);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+    env.catalog = Some(&catalog);
+    let error = recover(
+        &mut log,
+        &parent,
+        &plan,
+        &mut set,
+        &mut env,
+        "s",
+        RecoveryAction::Retry,
+        None,
+        None,
+    )
+    .expect_err("retry conflict");
+    match error {
+        EngineError::Rejected(rejected) => assert_eq!(rejected.class, "conflict"),
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    // success 用操作员输出直接结算父节点；旧 child 保持原终态。
     let view = recover_with(
         &mut log,
         &parent,
         &plan,
         Some(&catalog),
         "s",
-        RecoveryAction::Retry,
-        None,
+        RecoveryAction::Success,
+        Some(json!({"text": text})),
     );
-    assert_eq!(view.status, RunStatus::Paused);
-    assert_eq!(view.pause_reason, Some(PauseReason::WaitInput));
-    assert_eq!(view.child_run.as_deref(), Some("r-1.s.2.child"));
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert!(view.output.is_none(), "大输出按 blob 投影");
+    assert_eq!(
+        resolved_run_output(&store, &view).expect("run output"),
+        json!({"text": text})
+    );
+    assert_eq!(view.nodes["s"].attempts, 1);
     let old_child = crate::flow::runlog::replay(&store, &child_id).expect("old child");
     assert_eq!(
         old_child.status,

@@ -1180,12 +1180,13 @@ fn a_step_calls_a_tool_only_provider_through_its_hook() {
 /// 投影按总预算把超出的输出转成 blob，视图因此有界，值仍能从 blob 读回。
 #[test]
 fn a_big_run_view_stays_inside_the_local_frame() {
-    use crate::flow::run::{VIEW_INLINE_BUDGET_BYTES, VIEW_PREVIEW_BUDGET_BYTES};
     use crate::wire::message::ipc::LOCAL_FRAME_MAX;
 
-    assert!(
-        VIEW_INLINE_BUDGET_BYTES + VIEW_PREVIEW_BUDGET_BYTES < LOCAL_FRAME_MAX,
-        "内联输出与 preview 的预算之和必须留在本机管理帧内"
+    // 编译期不变量：内联输出与 preview 的预算之和必须留在本机管理帧内。
+    // 放在 const 里求值，避免运行时断言恒为真被 clippy 判成常量断言。
+    const _: () = assert!(
+        crate::flow::run::VIEW_INLINE_BUDGET_BYTES + crate::flow::run::VIEW_PREVIEW_BUDGET_BYTES
+            < LOCAL_FRAME_MAX
     );
 
     let mut harness = Harness::with_settings(Settings {

@@ -531,6 +531,66 @@ fn serialized_len(value: &Value) -> usize {
     serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
 }
 
+/// 把序列化后的输出写成 blob，并按事件上限收缩 preview，直到整条事件放得下。
+///
+/// preview 是 JSON 文本的前缀，装进事件会被再转义一次（引号、反斜杠变两
+/// 字节），所以不能按固定 8 KiB 硬算。这里从 8 KiB 起对半缩；`end == 0` 仍放
+/// 不下说明信封本身超过上限，交给 writer 按 `EventTooLarge` 拒绝。
+fn blob_kind(
+    store: &JournalStore,
+    run: &str,
+    bytes: &[u8],
+    envelope: &Envelope<'_>,
+    mut make: impl FnMut(&BlobRef, Option<&str>) -> EventKind,
+) -> Result<EventKind, LogError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| LogError::Corrupt(format!("输出不是 UTF-8 JSON: {error}")))?;
+    let id = store.put_blob(run, bytes)?;
+    let blob = BlobRef {
+        id,
+        bytes: bytes.len(),
+    };
+    let mut end = PREVIEW_BYTES.min(text.len());
+    loop {
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let preview = (end > 0).then(|| preview_text_within(text, end));
+        let kind = make(&blob, preview.as_deref());
+        if end == 0 || envelope.fits(&kind) {
+            return Ok(kind);
+        }
+        end /= 2;
+    }
+}
+
+/// 从读取结果重建视图：有 snapshot 就从 snapshot 起，否则从 `run.queued` 起。
+pub(crate) fn rebuild(read: &JournalRead) -> Result<RunView, LogError> {
+    let mut view = match &read.snapshot {
+        Some(snapshot) => serde_json::from_value::<RunView>(snapshot.state.clone())
+            .map_err(|error| LogError::Corrupt(format!("snapshot 不是 RunView: {error}")))?,
+        None => {
+            let first = read
+                .events
+                .first()
+                .ok_or(LogError::Corrupt("journal 里没有 run.queued".into()))?;
+            RunView::begin(first)?
+        }
+    };
+    let start = if read.snapshot.is_some() { 0 } else { 1 };
+    let skip = read
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.seq)
+        .unwrap_or(0);
+    for event in read.events.iter().skip(start) {
+        if event.seq > skip {
+            apply(&mut view, event)?;
+        }
+    }
+    Ok(view)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,64 +775,4 @@ mod tests {
         assert_eq!(value["pad"].as_str().map(str::len), Some(20 * 1024));
         assert_eq!(log.inline_bytes, view.inline_output_bytes());
     }
-}
-
-/// 把序列化后的输出写成 blob，并按事件上限收缩 preview，直到整条事件放得下。
-///
-/// preview 是 JSON 文本的前缀，装进事件会被再转义一次（引号、反斜杠变两
-/// 字节），所以不能按固定 8 KiB 硬算。这里从 8 KiB 起对半缩；`end == 0` 仍放
-/// 不下说明信封本身超过上限，交给 writer 按 `EventTooLarge` 拒绝。
-fn blob_kind(
-    store: &JournalStore,
-    run: &str,
-    bytes: &[u8],
-    envelope: &Envelope<'_>,
-    mut make: impl FnMut(&BlobRef, Option<&str>) -> EventKind,
-) -> Result<EventKind, LogError> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|error| LogError::Corrupt(format!("输出不是 UTF-8 JSON: {error}")))?;
-    let id = store.put_blob(run, bytes)?;
-    let blob = BlobRef {
-        id,
-        bytes: bytes.len(),
-    };
-    let mut end = PREVIEW_BYTES.min(text.len());
-    loop {
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        let preview = (end > 0).then(|| preview_text_within(text, end));
-        let kind = make(&blob, preview.as_deref());
-        if end == 0 || envelope.fits(&kind) {
-            return Ok(kind);
-        }
-        end /= 2;
-    }
-}
-
-/// 从读取结果重建视图：有 snapshot 就从 snapshot 起，否则从 `run.queued` 起。
-pub(crate) fn rebuild(read: &JournalRead) -> Result<RunView, LogError> {
-    let mut view = match &read.snapshot {
-        Some(snapshot) => serde_json::from_value::<RunView>(snapshot.state.clone())
-            .map_err(|error| LogError::Corrupt(format!("snapshot 不是 RunView: {error}")))?,
-        None => {
-            let first = read
-                .events
-                .first()
-                .ok_or(LogError::Corrupt("journal 里没有 run.queued".into()))?;
-            RunView::begin(first)?
-        }
-    };
-    let start = if read.snapshot.is_some() { 0 } else { 1 };
-    let skip = read
-        .snapshot
-        .as_ref()
-        .map(|snapshot| snapshot.seq)
-        .unwrap_or(0);
-    for event in read.events.iter().skip(start) {
-        if event.seq > skip {
-            apply(&mut view, event)?;
-        }
-    }
-    Ok(view)
 }

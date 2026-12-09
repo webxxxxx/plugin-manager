@@ -297,6 +297,10 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
             Problem::Conflict,
             format!("run {run} 不在 paused(journal_limit)，没有可 compact 的 journal"),
         ),
+        ControlError::ChildBound(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 的节点已有 child run，retry 会重复派发；只允许 fail/success"),
+        ),
         ControlError::StaleWait(_) => ProblemError::new(
             Problem::Conflict,
             format!("wait_id 已过期或不属于 run {run}"),

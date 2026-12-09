@@ -1011,3 +1011,140 @@ fn a_subflow_inside_a_map_body_gets_one_child_per_item() {
         assert_eq!(child.output, Some(json!({"v": expected})));
     }
 }
+
+/// N10：depth=2 的 region 里 human 超时 `fail`。暂停点带正确 deadline，
+/// 到点后节点 failed(class=timeout)，不是整条 run 静默继续。
+#[test]
+fn a_human_timeout_inside_two_regions_fails_the_nested_node() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "outer",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {
+                "nodes": [{
+                    "id": "inner",
+                    "kind": "region",
+                    "mode": "sequence",
+                    "body": {"nodes": [human(None, Some(5), "fail")], "edges": []},
+                    "out": {"$from": "/nodes/ask/out"}
+                }],
+                "edges": []
+            },
+            "out": {"$from": "/nodes/inner/out"}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let now = clock.handle();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::WaitInput));
+    assert_eq!(paused.deadline_ms, Some(AT + 5_000));
+
+    now.set(AT + 5_000);
+    let failed = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("timeout");
+    assert_eq!(failed.status, RunStatus::Failed);
+    assert_eq!(failed.nodes["ask"].state, NodeState::Failed);
+    assert_eq!(
+        failed.nodes["ask"].error.as_ref().expect("error").class,
+        "timeout"
+    );
+}
+
+/// N10：depth=2 的 region 里 human 超时 `cancel`，整条 run cancelled，
+/// 错误 detail 是稳定的 `human timeout`。
+#[test]
+fn a_human_timeout_inside_two_regions_cancels_the_run() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "outer",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {
+                "nodes": [{
+                    "id": "inner",
+                    "kind": "region",
+                    "mode": "sequence",
+                    "body": {"nodes": [human(None, Some(5), "cancel")], "edges": []},
+                    "out": {"$from": "/nodes/ask/out"}
+                }],
+                "edges": []
+            },
+            "out": {"$from": "/nodes/inner/out"}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let now = clock.handle();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    now.set(AT + 5_000);
+    let cancelled = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("timeout");
+    assert_eq!(cancelled.status, RunStatus::Cancelled);
+    assert_eq!(cancelled.nodes["ask"].state, NodeState::Cancelled);
+    assert_eq!(cancelled.error.expect("error").detail, "human timeout");
+}
+
+/// N10：depth=2 的 region 里 wait(duration)；时钟没到保持 paused，到点自动
+/// 继续并输出精确的 `waited_ms`。
+#[test]
+fn a_duration_wait_inside_two_regions_resumes_after_the_deadline() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "outer",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {
+                "nodes": [{
+                    "id": "inner",
+                    "kind": "region",
+                    "mode": "sequence",
+                    "body": {
+                        "nodes": [{"id": "w", "kind": "wait",
+                                   "for": {"duration_ms": 5_000}}],
+                        "edges": []
+                    },
+                    "out": {"$from": "/nodes/w/out"}
+                }],
+                "edges": []
+            },
+            "out": {"$from": "/nodes/inner/out"}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let now = clock.handle();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(paused.pause_reason, Some(PauseReason::Wait));
+    assert_eq!(paused.deadline_ms, Some(AT + 5_000));
+    now.set(AT + 4_999);
+    let early = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("early");
+    assert_eq!(early.status, RunStatus::Paused);
+
+    now.set(AT + 5_000);
+    let done = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("wake");
+    assert_eq!(done.status, RunStatus::Succeeded);
+    assert_eq!(done.output, Some(json!({"waited_ms": 5_000})));
+    assert_eq!(done.nodes["w"].attempts, 1);
+}

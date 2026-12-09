@@ -13,15 +13,15 @@ use serde_json::Value;
 
 use super::execute::execute;
 use super::{
-    child_document, drive, prepare, resolved_bindings, CapabilityRouter, Drive, Engine,
-    EngineError, Executor, NodeError,
+    child_document, child_pause_event, child_pause_of, drive, prepare, resolved_bindings,
+    write_child_pause, CapabilityRouter, Drive, Engine, EngineError, Executor, NodeError,
 };
 use crate::flow::compile::Plan;
 use crate::flow::doc::FlowDoc;
 use crate::flow::event::{EventKind, NodeFailed, NodeSucceeded, RunPaused};
-use crate::flow::journal::{Boundary, LimitHit};
+use crate::flow::journal::{Boundary, Error as JournalError, LimitHit};
 use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
-use crate::flow::runlog::RunLog;
+use crate::flow::runlog::{LogError, RunLog};
 
 impl<R: CapabilityRouter> Executor<'_, R> {
     /// reply → 节点 `out` 映射 → `node.succeeded` → 安全边界。
@@ -270,4 +270,101 @@ fn require_journal_limit(view: &RunView) -> Result<(), EngineError> {
             view.run_id, view.status
         ),
     }))
+}
+
+/// 子 run 的 journal 读不回：父 run 从「等在 child 上」转成
+/// `paused(interrupted)`，child_run 清空、children 绑定保留。
+///
+/// 需要先 `run.resumed`（`run.paused` 只能从 running 进入），这一步同时把
+/// 「父节点 attempt + child run」记进 `RunView.children`；`recover` 因此拒绝
+/// `retry`，只允许 `fail` / `success` 裁决（ADR-0055 §6）。
+fn limit_pause_missing_child(
+    log: &mut RunLog,
+    parent_event: &str,
+    epoch_ms: u64,
+) -> Result<(), EngineError> {
+    log.append(EventKind::RunResumed, epoch_ms)
+        .map_err(EngineError::Log)?;
+    log.commit().map_err(EngineError::Log)?;
+    log.append(
+        EventKind::RunPaused(RunPaused {
+            reason: PauseReason::Interrupted,
+            node: Some(parent_event.to_string()),
+            wait_id: None,
+            form: None,
+            deadline_ms: None,
+            signal: None,
+            child_run: None,
+            child_wait_id: None,
+            journal_limit: None,
+        }),
+        epoch_ms,
+    )?;
+    log.commit()?;
+    Ok(())
+}
+/// 打开子 run，驱动到终态或下一次暂停；终态时父 run 补 `run.resumed`。
+pub(super) fn advance_child_or_interrupt<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    router: &mut R,
+    env: &mut Drive<'_>,
+) -> Result<bool, EngineError> {
+    let view = log.view().clone();
+    let child_run = view
+        .child_run
+        .clone()
+        .ok_or_else(|| EngineError::Invalid("父 run 没有 child_run".into()))?;
+    let parent_event = view
+        .pause_node
+        .clone()
+        .ok_or_else(|| EngineError::Invalid("父子暂停没有 node".into()))?;
+    let (child_doc, child_plan) = child_document(doc, &parent_event, env.catalog)?;
+    let store = log.store().clone();
+    // 只打开一次：journal 读不回（clear/误删）时按 ADR-0055 落
+    // `paused(interrupted)`，并保留 children 绑定；已绑定 child 的 step
+    // 不允许再 retry（见 `recover`）。
+    let mut child_log = match RunLog::open(&store, &child_run) {
+        Ok(log) => log,
+        Err(LogError::Journal(JournalError::NotFound(_))) => {
+            limit_pause_missing_child(log, &parent_event, env.clock.now_ms())?;
+            return Ok(false);
+        }
+        Err(error) => return Err(EngineError::Log(error)),
+    };
+    let child_view = {
+        let mut child_env = env.child();
+        drive(
+            &mut child_log,
+            &child_doc,
+            &child_plan,
+            router,
+            &mut child_env,
+        )?
+    };
+    if child_view.is_terminal() {
+        log.append(EventKind::RunResumed, env.clock.now_ms())?;
+        log.commit()?;
+        return Ok(true);
+    }
+    let info = child_pause_of(&child_run, &child_view)?;
+    let paused = child_pause_event(&parent_event, &info);
+    let unchanged = view.pause_reason == Some(paused.reason)
+        && view.child_wait_id == paused.child_wait_id
+        && view.form == paused.form
+        && view.deadline_ms == paused.deadline_ms
+        && view.signal == paused.signal
+        && view.wait_id == paused.wait_id
+        // 子 run 再次超限时计数会变：漏比 journal_limit 会让父视图一直显示
+        // 旧的 events/bytes（#800 review）。
+        && view.journal_limit == paused.journal_limit;
+    if unchanged {
+        return Ok(false);
+    }
+    // 子暂停信息变了（例如提交后进入下一次等待）：先 resume 清旧令牌，再
+    // 以新令牌 pause；中间没有派发。
+    let now = env.clock.now_ms();
+    log.append(EventKind::RunResumed, now)?;
+    write_child_pause(log, paused, now)?;
+    Ok(false)
 }
