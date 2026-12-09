@@ -175,7 +175,19 @@
 - 未覆盖：provider 调用（script/bin/plugin）、human wait 暂停、subflow 展开、journal compact 与
   崩溃恢复重放。
 - 墙钟含 fsync 与视图克隆，未分离 CPU 与磁盘；「单核」目标没有量化。
-- `eval_*` 三个预算与表达式内存未测。
+- `eval_*` 三个预算与表达式内存未测；#826 只按 aggregate 样例校准了 pc 档（见 §7.1），
+  更大集合、表达式峰值内存与 Linux 侧仍未实测。
+
+### 7.1 #826：pc 档求值预算
+
+`pc` 档的 `eval_max_ops` / `eval_max_collection_items` 原来是 1 000 000 / 10 000（#747 时
+未实测的保守估计）。用 `samples/flows/aggregate.flow.json`（1 MiB 文本、131 072 行）复现：
+`$split` 在 pc 档 10 000 项上限处失败。
+
+同一份样例在 `tests/http/flow_samples.rs` 的「pc 档 + `flow_eval_max_collection_items = 200000`
++ `flow_eval_max_ops = 5000000`」用例跑通后，pc 档调整为 **200 000 项 / 5 000 000 步**；
+edge（1 000 / 50 000）与 server（1 000 000 / 10 000 000）不变。`$reduce` 累加字节保持
+16 MiB。表达式峰值内存与更大集合的线性度仍未实测。
 
 ## 8. 复跑
 
