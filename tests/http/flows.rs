@@ -112,6 +112,15 @@ fn start_big(address: &str) -> String {
     started.body["run_id"].as_str().expect("run_id").to_string()
 }
 
+fn view_output(view: &Value) -> Value {
+    if let Some(preview) = view["preview"].as_str() {
+        if let Ok(value) = serde_json::from_str(preview) {
+            return value;
+        }
+    }
+    view["output"].clone()
+}
+
 fn body(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).expect("json body")
 }
@@ -472,7 +481,7 @@ fn a_human_gate_pauses_until_the_submit_arrives() {
     assert_eq!(submitted.status, 202, "{}", submitted.body);
 
     let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true}));
+    assert_eq!(view_output(&finished), json!({"ok": true}));
 }
 
 #[test]
@@ -935,7 +944,7 @@ fn declared_params_are_resolved_and_reach_the_run_scope() {
     assert_eq!(started.status, 202, "{}", started.body);
     let run = started.body["run_id"].as_str().expect("run_id").to_string();
     assert_eq!(
-        wait_for_run(&sandbox, &address, &run, "succeeded")["output"],
+        view_output(&wait_for_run(&sandbox, &address, &run, "succeeded")),
         json!({"city": "Paris"})
     );
 
@@ -953,7 +962,7 @@ fn declared_params_are_resolved_and_reach_the_run_scope() {
     assert_eq!(started.status, 202, "{}", started.body);
     let run = started.body["run_id"].as_str().expect("run_id").to_string();
     assert_eq!(
-        wait_for_run(&sandbox, &address, &run, "succeeded")["output"],
+        view_output(&wait_for_run(&sandbox, &address, &run, "succeeded")),
         json!({"city": "Rome"})
     );
 
@@ -1378,7 +1387,11 @@ fn a_pruned_output_is_flagged_in_the_view_and_its_blob_is_a_404() {
             .is_some_and(|preview| !preview.is_empty()),
         "preview 保留（v1 口径）：{big}"
     );
-    assert_eq!(finished["output"], json!({"done": true}), "run 输出保留");
+    assert_eq!(
+        view_output(&finished),
+        json!({"done": true}),
+        "run 输出保留"
+    );
     // 文件已按 prune 事件回收：同一 digest 的端点返回 404。
     assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
 }
@@ -1508,7 +1521,7 @@ fn iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404() {
                 .is_some_and(|preview| !preview.is_empty()),
             "preview 保留（v1 口径）：{big}"
         );
-        assert_eq!(finished["output"], want_output, "{finished}");
+        assert_eq!(view_output(&finished), want_output, "{finished}");
         // 文件已按迭代边界的 prune 事件回收。
         assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
     }

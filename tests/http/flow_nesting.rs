@@ -7,6 +7,15 @@
 
 use super::*;
 
+fn view_output(view: &Value) -> Value {
+    if let Some(preview) = view["preview"].as_str() {
+        if let Ok(value) = serde_json::from_str(preview) {
+            return value;
+        }
+    }
+    view["output"].clone()
+}
+
 fn body(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).expect("json body")
 }
@@ -203,7 +212,7 @@ fn a_deep_human_inside_nested_regions_resumes_over_http() {
     assert_eq!(submitted.status, 202, "{}", submitted.body);
 
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true, "n": 2}));
+    assert_eq!(view_output(&finished), json!({"ok": true, "n": 2}));
     // 已完成节点只跑一次；外层/内层 region 包装节点在暂停前还没结算，
     // 恢复后会重新进入（ADR-0062 的暂停落点），这不是重跑已完成节点。
     for node in ["pre", "ask", "done"] {
@@ -272,7 +281,7 @@ fn a_killed_daemon_resumes_a_three_level_subflow_at_the_deepest_human() {
     let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
     assert_eq!(submitted.status, 202, "{}", submitted.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true}));
+    assert_eq!(view_output(&finished), json!({"ok": true}));
     assert_eq!(finished["nodes"]["s1"]["attempts"], 1);
     // 逐层恢复：每层 only one attempt，没有重复派发/新开 child run。
     assert_eq!(run_ids(&address, "root"), vec![run.clone()]);
@@ -328,7 +337,7 @@ fn a_parallel_region_of_subflows_joins_each_reply() {
     let run = started.body["run_id"].as_str().expect("run_id").to_string();
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
     assert_eq!(
-        finished["output"],
+        view_output(&finished),
         json!({
             "left": {"pair": {"x": {"v": 10}, "y": {"v": 11}}},
             "right": {"pair": {"x": {"v": 20}, "y": {"v": 21}}}
@@ -392,7 +401,7 @@ fn a_wait_inside_a_subflow_region_survives_a_restart() {
     assert_eq!(signalled.status, 202, "{}", signalled.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
     assert_eq!(
-        finished["output"],
+        view_output(&finished),
         json!({"r": {"payload": {"amount": 7}, "box": true}})
     );
     let child = run_record(&address, &child_run);
@@ -451,7 +460,7 @@ fn a_port_join_and_human_flow_runs_end_to_end() {
     let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
     assert_eq!(submitted.status, 202, "{}", submitted.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true, "sum": 3}));
+    assert_eq!(view_output(&finished), json!({"ok": true, "sum": 3}));
     assert_eq!(finished["nodes"]["joined"]["attempts"], 1);
     assert_eq!(finished["nodes"]["ask"]["attempts"], 1);
 }
@@ -542,7 +551,7 @@ fn clearing_a_terminal_child_removes_its_blobs_but_not_the_parent() {
     let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
     assert_eq!(submitted.status, 202, "{}", submitted.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true, "len": 16384}));
+    assert_eq!(view_output(&finished), json!({"ok": true, "len": 16384}));
 }
 
 /// N16：子 run 已终态但父 run 还没结算 subflow 节点时 clear 删掉了子 journal。
@@ -659,7 +668,7 @@ fn clearing_a_deleted_child_journal_blocks_retry_and_allows_recovery() {
     );
     assert_eq!(decided.status, 202, "{}", decided.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true}));
+    assert_eq!(view_output(&finished), json!({"ok": true}));
     assert_eq!(finished["nodes"]["s"]["attempts"], 1);
     assert_eq!(run_ids(&address, "n16-child"), Vec::<String>::new());
 }
@@ -752,7 +761,7 @@ fn a_killed_daemon_reports_a_nested_in_flight_call_as_interrupted() {
     );
     assert_eq!(decided.status, 202, "{}", decided.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true}));
+    assert_eq!(view_output(&finished), json!({"ok": true}));
     assert_eq!(finished["nodes"]["slow"]["attempts"], 1);
     assert_eq!(finished["nodes"]["done"]["attempts"], 1);
 }
@@ -872,7 +881,7 @@ fn a_killed_daemon_reattaches_an_in_flight_subflow_run() {
     );
     assert_eq!(decided.status, 202, "{}", decided.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true}));
+    assert_eq!(view_output(&finished), json!({"ok": true}));
     assert_eq!(finished["nodes"]["s"]["attempts"], 1);
     // 恢复不重派子流：child run id、attempt 都不变，也没有新 child。
     let child_done = run_record(&address, &child_run);
@@ -963,11 +972,11 @@ fn a_restarted_subflow_uses_the_pinned_document_after_the_definition_is_deleted(
     let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
     assert_eq!(submitted.status, 202, "{}", submitted.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"r": true}));
+    assert_eq!(view_output(&finished), json!({"r": true}));
     assert_eq!(finished["nodes"]["s"]["attempts"], 1);
     let child_record = run_record(&address, &child_run);
     assert_eq!(child_record["status"], "succeeded", "{child_record}");
-    assert_eq!(child_record["output"], json!({"ok": true}));
+    assert_eq!(view_output(&child_record), json!({"ok": true}));
     assert_eq!(child_record["nodes"]["done"]["attempts"], 1);
     assert_eq!(run_ids(&address, "pinned-child"), vec![child_run]);
 }
