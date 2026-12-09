@@ -14,6 +14,30 @@
   var isObject = global.FlowV4Util.isObject;
   var clone = global.FlowV4Util.clone;
 
+  /// 表达式指针 `/nodes/<id>[/...]` 的 id 替换（#872）：改名要连引用一起搬。
+  function rewritePointers(value, from, to) {
+    if (typeof value === 'string') {
+      if (value === '/nodes/' + from) return '/nodes/' + to;
+      if (value.indexOf('/nodes/' + from + '/') === 0) {
+        return '/nodes/' + to + value.slice('/nodes/'.length + from.length);
+      }
+      return value;
+    }
+    if (Array.isArray(value)) {
+      return value.map(function (each) {
+        return rewritePointers(each, from, to);
+      });
+    }
+    if (isObject(value)) {
+      var out = {};
+      Object.keys(value).forEach(function (key) {
+        out[key] = rewritePointers(value[key], from, to);
+      });
+      return out;
+    }
+    return value;
+  }
+
   function assertObject(value, what) {
     if (!isObject(value)) throw new Error(what + ' 必须是对象');
   }
@@ -362,6 +386,12 @@
         if (isObject(each.body)) rewrite(each.body);
       });
     })(this.doc.graph);
+    // 表达式指针、interface.entry 也引用节点 id（#872）。
+    this.doc.graph = rewritePointers(this.doc.graph, id, next);
+    if (isObject(this.doc.interface)) {
+      this.doc.interface = rewritePointers(this.doc.interface, id, next);
+      if (this.doc.interface.entry === id) this.doc.interface.entry = next;
+    }
     var layout = this.doc.layout;
     if (isObject(layout) && isObject(layout.positions) && layout.positions[id]) {
       layout.positions[next] = layout.positions[id];

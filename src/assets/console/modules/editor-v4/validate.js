@@ -339,12 +339,58 @@
       if (!node || typeof node.id !== 'string') return;
       nodeIssues(node, graphPath(path, node.id), issues, options || {});
     });
+    // 表达式指针必须指向本图里存在的节点（#872）：改名后残留的
+    // `/nodes/old/...` 不能悄悄通过校验。
+    nodes.forEach(function (node) {
+      if (!node || typeof node.id !== 'string') return;
+      // 容器节点自己的 `until`/`next`/`in` 可以引用它 body 里的节点，所以
+      // 可见集要并上嵌套 body 的 id（#872）。
+      var visible = Object.assign({}, options.ids || {}, byId, nestedIds(node));
+      pointerIssues(node, graphPath(path, node.id), visible, issues);
+    });
     edges.forEach(function (edge) {
       edgeIssues(edge, path, byId, issues, options || {});
     });
     selfEdgeIssues(nodes, edges, path, byId, issues);
     if (hasCycle(nodes, edges)) {
       issues.push(issue(path + '/edges', 'flow.edge.cycle', '图内存在环；只有 recursion 的 self-edge 允许'));
+    }
+  }
+
+  /// 容器节点 body 里的全部节点 id（含多层 body），供指针可见性判断。
+  function nestedIds(node) {
+    var ids = {};
+    (function walk(item) {
+      if (!isObject(item) || !Array.isArray(item.nodes)) return;
+      item.nodes.forEach(function (each) {
+        if (!isObject(each) || typeof each.id !== 'string') return;
+        ids[each.id] = true;
+        if (isObject(each.body)) walk(each.body);
+      });
+    })(node.body);
+    return ids;
+  }
+
+  /// 递归找 `$from`/字符串里的 `/nodes/<id>` 指针，指向未知节点就报错。
+  function pointerIssues(value, at, byId, issues) {
+    if (typeof value === 'string') {
+      var match = /^\/nodes\/([^\/]+)/.exec(value);
+      if (match && !byId[match[1]]) {
+        issues.push(issue(at, 'flow.pointer', '表达式引用不存在的节点 ' + match[1]));
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach(function (each) {
+        pointerIssues(each, at, byId, issues);
+      });
+      return;
+    }
+    if (isObject(value)) {
+      Object.keys(value).forEach(function (key) {
+        if (key === 'body') return;
+        pointerIssues(value[key], at, byId, issues);
+      });
     }
   }
 

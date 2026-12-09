@@ -497,6 +497,19 @@ async function run() {
   assert.equal(doc.doc.graph.edges[0].from, "load");
   assert.deepEqual({ ...doc.position("load") }, { x: 10, y: 20 });
   assert.equal(doc.position("fetch"), null);
+
+  // #872：改名要把表达式指针一起搬；残留指针必须被校验器抓住。
+  const user = doc.addNode("value", { id: "user", out: {} });
+  doc.setNodeField(user.id, "out", { title: { $from: "/nodes/load/out" } });
+  doc.renameNode("load", "load2");
+  assert.equal(JSON.stringify(doc.node("user").out), JSON.stringify({ title: { $from: "/nodes/load2/out" } }));
+  assert.ok(doc.renameNode("load2", "load"));
+  doc.setNodeField(user.id, "out", { title: { $from: "/nodes/gate/out" } });
+  const pointed = Validate.local(doc, { catalog: CATALOG });
+  assert.ok(
+    codes(pointed).some(function (code) { return code === "flow.pointer @/graph/nodes/user"; }),
+    JSON.stringify(codes(pointed))
+  );
 }
 
 await run();
