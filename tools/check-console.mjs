@@ -3822,6 +3822,35 @@ const CHECKS = [
     },
   },
   {
+    id: "run-detail-syncs-the-list-status",
+    run(page) {
+      // 详情里看到的是权威投影；列表不能停在打开前的快照。
+      const detail = functionBody(page, "openRunDetail");
+      if (!detail.includes("refreshRuns()")) {
+        throw new Error("closing the run detail does not refresh the roster");
+      }
+      const frame = functionBody(page, "handleRunFrame");
+      if (!frame.includes("mergeRunIntoList(parsed)")) {
+        throw new Error("a run snapshot does not reach the roster row");
+      }
+      const dialog = functionBody(page, "refreshRunDialog");
+      if (!dialog.includes("mergeRunIntoList(run)")) {
+        throw new Error("the refreshed run projection does not reach the roster row");
+      }
+      const merge = functionBody(page, "mergeRunIntoList");
+      for (const needle of ["FLOW_RUNS", "run.run_id", "row.run_id"]) {
+        if (!merge.includes(needle)) throw new Error("mergeRunIntoList lost " + needle);
+      }
+      return "run 详情到终态/关闭时同步列表的「最新状态」";
+    },
+    mutate(page) {
+      return page.replace(
+        "      refreshRuns();\n    }\n  });\n  const close = button('关闭'",
+        "    }\n  });\n  const close = button('关闭'",
+      );
+    },
+  },
+  {
     id: "actions-refresh-through-the-console-channel",
     run(page) {
       if (!page.includes("function consoleChannelLive")) {
