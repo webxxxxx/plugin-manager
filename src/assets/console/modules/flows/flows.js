@@ -1857,11 +1857,25 @@ function openRunDetail(runId) {
     run: null,
     dialog: dialog,
     close: dialog.close,
-    loading: false
+    loading: false,
+    nodeOrder: null
   };
   dialog.body.appendChild(flowEl('p', 'flow-hint', '正在加载运行…'));
   refreshRunDialog();
   startRunStream(runId);
+}
+
+// 运行详情只算一次节点序：定义拿不到就退回投影顺序（#865）。
+function loadRunOrder(state, flowId) {
+  if (!state || state.nodeOrder || !flowId) return;
+  state.nodeOrder = [];
+  api('/api/v1/flows/' + encodeURIComponent(flowId) + '/definition').then(function (record) {
+    const definition = record && record.definition !== undefined ? record.definition : record;
+    state.nodeOrder = graphOrder(definition);
+    if (RUN_DIALOG === state && state.run) renderRunDetail(state.run);
+  }).catch(function () {
+    state.nodeOrder = [];
+  });
 }
 
 function refreshRunDialog() {
@@ -1872,6 +1886,7 @@ function refreshRunDialog() {
     if (!RUN_DIALOG || RUN_DIALOG !== state) return;
     state.run = run;
     mergeRunIntoList(run);
+    loadRunOrder(state, run.flow);
     renderRunDetail(run);
     if (isTerminalStatus(run.status)) {
       stopRunStream();
@@ -2507,6 +2522,49 @@ function retryNodeButton(run, nodeId) {
 // 平铺会让 100 轮递归变成 100 行；这里折叠成逻辑节点一行，执行次数按帧号
 // 排序，每次执行是一个带状态色的数字按钮，点开看该次输出。
 
+// 图上的节点顺序（#865）：从入度为 0 的节点按文档顺序出发，沿边 BFS 展开，
+// 同一节点的多条出边按边的先后；`body` 里的嵌套节点跟在它的容器后面。
+// 运行详情的节点表按这份序号从上到下排，跟画布的连线一致。
+function graphOrder(definition) {
+  const graph = (definition && definition.graph) || {};
+  const roots = Array.isArray(graph.nodes) ? graph.nodes : [];
+  const entries = [];
+  const visit = function (node) {
+    if (!node || !node.id) return;
+    entries.push(node.id);
+    const body = node.body;
+    if (body && Array.isArray(body.nodes)) body.nodes.forEach(visit);
+  };
+  roots.forEach(visit);
+  const next = new Map();
+  const indegree = new Map();
+  entries.forEach(function (id) { indegree.set(id, 0); });
+  (Array.isArray(graph.edges) ? graph.edges : []).forEach(function (edge) {
+    if (!edge || !edge.from || !edge.to) return;
+    const list = next.get(edge.from) || [];
+    list.push(edge.to);
+    next.set(edge.from, list);
+    if (indegree.has(edge.to)) indegree.set(edge.to, indegree.get(edge.to) + 1);
+  });
+  const queue = entries.filter(function (id) { return indegree.get(id) === 0; });
+  const order = [];
+  const seen = new Set();
+  while (queue.length) {
+    const id = queue.shift();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    order.push(id);
+    (next.get(id) || []).forEach(function (to) {
+      if (!indegree.has(to)) return;
+      indegree.set(to, indegree.get(to) - 1);
+      if (indegree.get(to) === 0) queue.push(to);
+    });
+  }
+  // 环里剩下的节点（理论上有 compile 拦着）按文档顺序补在后面。
+  entries.forEach(function (id) { if (!seen.has(id)) order.push(id); });
+  return order;
+}
+
 function logicalNodeId(id) {
   const last = String(id).split('/').pop();
   return last.replace(/#\d+$/, '');
@@ -2615,6 +2673,16 @@ function runNodes(run) {
     section.appendChild(flowEl('p', 'run-empty', '还没有节点事件。'));
     return section;
   }
+  const orderRank = new Map();
+  const nodeOrder = (RUN_DIALOG && RUN_DIALOG.nodeOrder) || [];
+  nodeOrder.forEach(function (id, index) { if (!orderRank.has(id)) orderRank.set(id, index); });
+  const rankOf = function (id) {
+    return orderRank.has(id) ? orderRank.get(id) : Number.MAX_SAFE_INTEGER;
+  };
+  const logicalIds = Array.from(groups.keys()).sort(function (left, right) {
+    const delta = rankOf(left) - rankOf(right);
+    return delta !== 0 ? delta : left.localeCompare(right);
+  });
   const wrap = flowEl('div', 'run-nodes-wrap');
   const table = flowEl('table', 'run-nodes');
   const head = flowEl('thead');
@@ -2625,7 +2693,8 @@ function runNodes(run) {
   head.appendChild(headRow);
   table.appendChild(head);
   const body = flowEl('tbody');
-  groups.forEach(function (entries, logical) {
+  logicalIds.forEach(function (logical) {
+    const entries = groups.get(logical);
     const row = flowEl('tr');
     row.appendChild(flowEl('td', 'run-node-id', logical));
     const stateCell = flowEl('td');
@@ -2874,6 +2943,7 @@ function handleRunFrame(state, frame) {
     if (RUN_DIALOG && RUN_DIALOG.active && RUN_DIALOG.id === state.id && parsed && parsed.run_id === state.id) {
       RUN_DIALOG.run = parsed;
       mergeRunIntoList(parsed);
+      loadRunOrder(RUN_DIALOG, parsed.flow);
       renderRunDetail(parsed);
       if (isTerminalStatus(parsed.status)) {
         stopRunStream();
