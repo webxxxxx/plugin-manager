@@ -1336,8 +1336,20 @@ function run() {
       editState.render().mapDialog.includes('data-key="url2"'),
       "the dialog shows the new name"
     );
-    // 属性表单里的字段名也能点开改名（#879）。
+    // #880：改名只在发起的那一面渲染输入框——两边同时渲染时，提交会读到
+    // 背后表单里的同名旧值（DOM 里 #fv4Inspector 在 #fv4MapDialog 之前）。
     editState.selectNode(editNode.id);
+    editState.editMapKey(editNode.id, "in", "url2");
+    const both = editState.render();
+    assert.ok(both.mapDialog.includes('data-role="map-key-edit"'), "the dialog shows the rename input");
+    assert.equal(
+      both.inspector.includes('data-role="map-key-edit"'),
+      false,
+      "the form does not mirror the dialog's rename row"
+    );
+    editState.cancelKeyEdit();
+    // 关掉弹框后，属性表单里的字段名也能点开改名（#879）。
+    editState.closeMapDialog();
     assert.ok(
       editState.render().inspector.includes('data-action="map-key-edit"'),
       "the form key is clickable"
@@ -1349,6 +1361,7 @@ function run() {
     );
     editState.cancelKeyEdit();
     // 文档里还没有的 schema 字段点一下按名字预填「新增字段」草稿。
+    editState.openMapDialog(editNode.id, "in");
     editState.editMapKey(editNode.id, "in", "timeout");
     assert.ok(
       editState.render().mapDialog.includes('value="timeout"'),

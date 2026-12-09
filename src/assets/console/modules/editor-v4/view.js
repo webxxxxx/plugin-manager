@@ -1264,7 +1264,7 @@
               '" data-key="' +
               attr(key) +
               '" title="引用参数" aria-label="引用参数">⤴</button>';
-        if (keyEditing(state, node, section, key)) {
+        if (keyEditing(state, node, section, key, 'form')) {
           return (
             '<div class="fv4-map-row fv4-map-key-edit">' +
             mapKeyEditControls(node, section, key, state.keyEdit.name) +
@@ -1389,10 +1389,14 @@
   // 排序只影响观感：同类来源挨在一起，图标自己会说明是什么。
   var MAP_SOURCE_ORDER = ['nodes', 'reply', 'frame', 'input', 'params', 'const'];
 
-  /// 这个字段是不是正在行内改名（#879）：属性表单与弹框共用一份状态。
-  function keyEditing(state, node, section, key) {
+  /// 这个字段是不是正在**这个表面**上改名（#879/#880）：表单与弹框共用一份
+  /// 状态，但只允许发起改名的那个表面渲染输入框。
+  function keyEditing(state, node, section, key, surface) {
     var edit = state.keyEdit;
-    return !!edit && edit.node === node.id && edit.section === section && edit.from === key;
+    if (!edit || edit.node !== node.id || edit.section !== section || edit.from !== key) {
+      return false;
+    }
+    return surface === undefined || edit.surface === surface;
   }
 
   function mapKeyEditControls(node, section, key, value) {
@@ -1460,7 +1464,7 @@
   }
 
   function mapTargetRow(state, node, section, key, wire, mapped) {
-    if (keyEditing(state, node, section, key)) {
+    if (keyEditing(state, node, section, key, 'dialog')) {
       return (
         '<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit">' +
         mapKeyEditControls(node, section, key, state.keyEdit.name) +
