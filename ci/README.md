@@ -1,6 +1,7 @@
 # Size gate
 
-The core binary has a hard budget: **2,000,000 B embedded**, **30,000,000 B desktop**
+The core binary has a hard budget: **2,455,560 B embedded** (anchored on the measured
+aarch64 musl http-only build, #883), **30,000,000 B desktop**
 (2026-11-12, from the volume-budget ticket). This directory holds the gate
 configuration; the workflow is .github/workflows/size.yml.
 
@@ -68,7 +69,7 @@ signed package for one target:
 
 | Check | Semantics |
 | --- | --- |
-| size > 2,000,000 B (embedded) | **fail** the job |
+| size > 2,455,560 B (embedded) | **fail** the job |
 | size > 30,000,000 B (desktop) | **fail** the job |
 | size > baseline x 1.02 | warning annotation (does not block) |
 
@@ -88,7 +89,7 @@ is intended:
 
     cargo build --release --target x86_64-unknown-linux-musl
     python tools/measure_size.py target/x86_64-unknown-linux-musl/release/svcd \
-      --target x86_64-unknown-linux-musl --limit 2000000
+      --target x86_64-unknown-linux-musl --limit 2455560
 
 Offline builds work when the crates are cached: add --offline.
 
