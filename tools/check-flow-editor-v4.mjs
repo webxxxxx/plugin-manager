@@ -18,6 +18,23 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// #866：表达式补全面板必须能收起（点面板外 / 输入框失焦 / 整页重绘 / Esc），
+// 否则面板会一直飘在页面上。这里做源码级断言：编辑器渲染层没有 DOM 测试脚手架。
+const editorSource = readFileSync(
+  join(ROOT, "src/assets/console/modules/editor-v4/editor.js"),
+  "utf8",
+).replace(/\r\n/g, "\n");
+for (const needle of [
+  "function hideExprSuggest()",
+  "!event.target.closest('.fv4-expr-suggest')",
+  "global.setTimeout(hideExprSuggest, 120)",
+  "if (openSuggest && !openSuggest.hidden) {",
+  "hideExprSuggest();\n    canvasRectCache = null;",
+]) {
+  assert.ok(editorSource.includes(needle), "#866 补全面板收不起来: " + needle);
+}
+
 const FILES = {
   util: process.env.FLOW_V4_UTIL_PATH || join(ROOT, "src/assets/console/modules/editor-v4/util.js"),
   schema: process.env.FLOW_V4_SCHEMA_PATH || join(ROOT, "src/assets/console/modules/editor-v4/schema.js"),
