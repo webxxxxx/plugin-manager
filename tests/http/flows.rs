@@ -228,6 +228,26 @@ fn run_record(address: &str, run: &str) -> Value {
     request(address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body
 }
 
+/// 等终态的 prune 投影出现：`run.succeeded` 先提交，`output.pruned` 与 blob
+/// GC 之后才落盘；并行/慢盘下直接断言 `pruned` 会撞这个短窗口。
+fn wait_for_pruned(sandbox: &Sandbox, address: &str, run: &str, node: &str) -> Value {
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("run {run} never reported pruned {node}"),
+        Duration::from_secs(10),
+        || {
+            *last.borrow_mut() = run_record(address, run);
+            let view = last.borrow();
+            view["pruned"] == json!(true)
+                && view["nodes"][node]["pruned"] == json!(true)
+                && view["nodes"][node]["blob"].is_null()
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    last.into_inner()
+}
+
 fn wait_for_run(sandbox: &Sandbox, address: &str, run: &str, want: &str) -> Value {
     let last = std::cell::RefCell::new(Value::Null);
     wait_until_within(
@@ -1376,7 +1396,8 @@ fn a_pruned_output_is_flagged_in_the_view_and_its_blob_is_a_404() {
     );
     assert_eq!(submitted.status, 202, "{}", submitted.body);
 
-    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    wait_for_run(&sandbox, &address, &run, "succeeded");
+    let finished = wait_for_pruned(&sandbox, &address, &run, "big");
     assert_eq!(finished["pruned"], json!(true), "{finished}");
     let big = &finished["nodes"]["big"];
     assert_eq!(big["pruned"], json!(true), "{big}");
@@ -1522,7 +1543,8 @@ fn iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404() {
         );
         assert_eq!(submitted.status, 202, "{}", submitted.body);
 
-        let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+        wait_for_run(&sandbox, &address, &run, "succeeded");
+        let finished = wait_for_pruned(&sandbox, &address, &run, &big_key);
         assert_eq!(finished["pruned"], json!(true), "{finished}");
         let big = &finished["nodes"][big_key.as_str()];
         assert_eq!(big["pruned"], json!(true), "{big}");
@@ -1534,8 +1556,19 @@ fn iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404() {
             "preview 保留（v1 口径）：{big}"
         );
         assert_eq!(view_output(&finished), want_output, "{finished}");
-        // 文件已按迭代边界的 prune 事件回收。
-        assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
+        // 文件已按迭代边界的 prune 事件回收；GC 在事件落盘之后，短窗口内有界等。
+        wait_until_within(
+            &sandbox,
+            "iteration-pruned blob was never removed",
+            Duration::from_secs(5),
+            || blob_endpoint(&address, &run, &digest).status == 404,
+            || {
+                format!(
+                    "last status: {}",
+                    blob_endpoint(&address, &run, &digest).status
+                )
+            },
+        );
     }
 }
 
