@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::face::range::{self, Policy, RangeRequest};
 use crate::platform::paths::Paths;
 use crate::platform::storage as blob;
 use crate::server::http::model as http;
@@ -608,10 +609,10 @@ fn decide_download(
             },
         };
         if allow {
-            match parse_range(value, total) {
-                RangeResult::None => {}
-                RangeResult::Range(start, end) => return DownloadDecision::Range(start, end),
-                RangeResult::Unsatisfiable => return DownloadDecision::Unsatisfiable,
+            match range::parse(value, total, Policy::Static) {
+                RangeRequest::Full => {}
+                RangeRequest::Partial { start, end } => return DownloadDecision::Range(start, end),
+                RangeRequest::Unsatisfiable => return DownloadDecision::Unsatisfiable,
             }
         }
     }
@@ -676,60 +677,6 @@ fn sanitize_filename(name: &str) -> String {
         .filter(|character| !character.is_control() && *character != '"')
         .take(200)
         .collect()
-}
-
-enum RangeResult {
-    None,
-    Range(u64, u64),
-    Unsatisfiable,
-}
-
-fn parse_range(value: &str, total: u64) -> RangeResult {
-    let value = value.trim();
-    let Some(rest) = value.strip_prefix("bytes=") else {
-        return RangeResult::None;
-    };
-    let specs: Vec<&str> = rest
-        .split(',')
-        .map(str::trim)
-        .filter(|spec| !spec.is_empty())
-        .collect();
-    // Multiple ranges are legal HTTP but not useful for opaque blobs; ignore
-    // the header and return the full representation.
-    if specs.len() != 1 {
-        return RangeResult::None;
-    }
-    let Some((first, last)) = specs[0].split_once('-') else {
-        return RangeResult::None;
-    };
-    if first.is_empty() {
-        let Ok(suffix) = last.parse::<u64>() else {
-            return RangeResult::None;
-        };
-        if suffix == 0 || total == 0 {
-            return RangeResult::Unsatisfiable;
-        }
-        let start = total.saturating_sub(suffix);
-        return RangeResult::Range(start, total - 1);
-    }
-    let Ok(start) = first.parse::<u64>() else {
-        return RangeResult::None;
-    };
-    if start >= total {
-        return RangeResult::Unsatisfiable;
-    }
-    let end = if last.is_empty() {
-        total - 1
-    } else {
-        match last.parse::<u64>() {
-            Ok(end) => end.min(total - 1),
-            Err(_) => return RangeResult::None,
-        }
-    };
-    if end < start {
-        return RangeResult::Unsatisfiable;
-    }
-    RangeResult::Range(start, end)
 }
 
 fn etag_matches(header: &str, etag: &str, strong: bool) -> bool {
@@ -846,37 +793,27 @@ mod tests {
         .id
     }
 
+    /// 静态下载选宽松策略：多段/语法错误退回 200 全量，显式 `end` 越界截到
+    /// `total - 1`，且只认小写 `bytes=`（历史口径）。解析规则与输出 blob 共用，
+    /// 两个策略的对照测试在 `face::range` 里。
     #[test]
-    fn range_parser_handles_common_forms() {
-        assert!(matches!(
-            parse_range("bytes=2-5", 10),
-            RangeResult::Range(2, 5)
-        ));
-        assert!(matches!(
-            parse_range("bytes=2-", 10),
-            RangeResult::Range(2, 9)
-        ));
-        assert!(matches!(
-            parse_range("bytes=-3", 10),
-            RangeResult::Range(7, 9)
-        ));
-        assert!(matches!(
-            parse_range("bytes=8-99", 10),
-            RangeResult::Range(8, 9)
-        ));
-        assert!(matches!(
-            parse_range("bytes=10-", 10),
-            RangeResult::Unsatisfiable
-        ));
-        assert!(matches!(
-            parse_range("bytes=5-2", 10),
-            RangeResult::Unsatisfiable
-        ));
-        assert!(matches!(parse_range("items=0-1", 10), RangeResult::None));
-        assert!(matches!(
-            parse_range("bytes=0-1,4-5", 10),
-            RangeResult::None
-        ));
+    fn the_static_download_picks_the_browser_compatible_range_policy() {
+        for text in ["bytes=0-1,4-5", "bytes=abc", "BYTES=1-2"] {
+            assert_eq!(
+                range::parse(text, 10, Policy::Static),
+                RangeRequest::Full,
+                "{text:?}"
+            );
+        }
+        // 尾逗号被忽略后仍是单段（旧行为）。
+        assert_eq!(
+            range::parse("bytes=0-1,", 10, Policy::Static),
+            RangeRequest::Partial { start: 0, end: 1 }
+        );
+        assert_eq!(
+            range::parse("bytes=8-99", 10, Policy::Static),
+            RangeRequest::Partial { start: 8, end: 9 }
+        );
     }
 
     #[test]
