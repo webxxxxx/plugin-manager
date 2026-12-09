@@ -427,12 +427,21 @@
     return this;
   };
 
-  /// 行内改字段名（#879）：属性表单与弹框共用。文档里还没有的推导字段没有
-  /// 可改的东西，改成预填名字的「新增字段」草稿。
-  FlowV4EditorState.prototype.editMapKey = function (nodeId, section, key) {
+  /// 行内改字段名（#879）：属性表单与弹框共用一份状态，但**只在一个表面**
+  /// 渲染编辑行（#880）——两边同时渲染会让提交读到背后那份旧名字的输入框。
+  /// `surface` 不传时按「弹框正开着这个节点/字段」推断。文档里还没有的推导
+  /// 字段没有可改的东西，改成预填名字的「新增字段」草稿。
+  FlowV4EditorState.prototype.editMapKey = function (nodeId, section, key, surface) {
     var node = this.doc.node(nodeId);
     if (!node) return this;
     var mapping = isObject(node[section]) ? node[section] : {};
+    var dialog = this.mapDialog;
+    var where =
+      surface === 'dialog' || surface === 'form'
+        ? surface
+        : dialog && dialog.node === nodeId && dialog.section === section
+          ? 'dialog'
+          : 'form';
     this.mapDraft = null;
     if (mapping[key] === undefined) {
       this.beginMapField('');
@@ -440,7 +449,7 @@
       this.setMessage('字段 ' + key + ' 还没设置：确认后按这个名字新增');
       return this;
     }
-    this.keyEdit = { node: nodeId, section: section, from: key, name: key };
+    this.keyEdit = { node: nodeId, section: section, from: key, name: key, surface: where };
     this.setMessage('改字段名：' + key);
     return this;
   };

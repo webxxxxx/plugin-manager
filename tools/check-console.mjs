@@ -3645,6 +3645,35 @@ const CHECKS = [
     },
   },
   {
+    id: "map-key-commit-reads-its-own-row",
+    run(page) {
+      // #880：提交改名必须从被点的那一行取输入框。全局 querySelector 会先命中
+      // 背后属性表单里的同名框（`#fv4Inspector` 在 `#fv4MapDialog` 之前），
+      // 提交的旧名字会让「点 ✓」看起来没反应。
+      const commit = functionBody(page, "commitKeyEdit");
+      if (!commit.includes("keyEditInputNear(")) {
+        throw new Error("提交改名没有按行取输入框");
+      }
+      if (commit.includes("document.querySelector('input[data-role=\"map-key-edit\"]')")) {
+        throw new Error("提交改名又在全局查输入框");
+      }
+      const near = functionBody(page, "keyEditInputNear");
+      for (const needle of ["closest('.fv4-map-key-edit')", 'data-role="map-key-edit"']) {
+        if (!near.includes(needle)) throw new Error("按行取输入框缺了 " + needle);
+      }
+      const bind = functionBody(page, "bind");
+      if (!bind.includes("commitKeyEdit(target)")) {
+        throw new Error("点 ✓ 没有把被点的按钮传进去");
+      }
+      if (!bind.includes("commitKeyEdit(event.target)")) {
+        throw new Error("回车提交没有把输入框传进去");
+      }
+    },
+    mutate(page) {
+      return page.replace("commitKeyEdit(target);", "commitKeyEdit();");
+    },
+  },
+  {
     id: "mapping-fields-rename-in-place-and-delete-on-purpose",
     run(page) {
       // #879：字段能点开改名（表单与弹框同一状态）、删除只走删除按钮，
@@ -3652,7 +3681,7 @@ const CHECKS = [
       const bind = functionBody(page, "bind");
       for (const needle of [
         'data-role="map-key-edit"',
-        "commitKeyEdit()",
+        "commitKeyEdit(target)",
         "state().editMapKey(",
         "state().cancelKeyEdit()",
       ]) {

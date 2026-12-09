@@ -324,15 +324,29 @@
     return true;
   }
 
+  /// 取被点的那个改名行里的输入框（#880）：全局 `querySelector` 会先命中
+  /// 背后属性表单里的同名输入框（`#fv4Inspector` 排在 `#fv4MapDialog` 前面），
+  /// 于是提交的是旧名字，改了个寂寞。
+  function keyEditInputNear(source) {
+    if (!source) return null;
+    if (source.matches && source.matches('input[data-role="map-key-edit"]')) return source;
+    var row = source.closest ? source.closest('.fv4-map-key-edit') : null;
+    return row ? row.querySelector('input[data-role="map-key-edit"]') : null;
+  }
+
   /// 提交行内改名字段（#879）：输入框在字段行里，失败时把输入留在框里。
-  function commitKeyEdit() {
-    var input = document.querySelector('input[data-role="map-key-edit"]');
+  function commitKeyEdit(source) {
+    var input = keyEditInputNear(source);
     if (!input) return false;
     var name = input.value;
     if (!state().commitKeyEdit(name)) {
       state().setKeyEditName(name);
+      var scope = input.closest('.fv4-map-key-edit');
+      var wasDialog = !!(scope && scope.closest('#fv4MapDialog'));
       render();
-      var again = document.querySelector('input[data-role="map-key-edit"]');
+      var again = document.querySelector(
+        (wasDialog ? '#fv4MapDialog ' : '#fv4Inspector ') + 'input[data-role="map-key-edit"]'
+      );
       if (again) {
         again.focus();
         again.setSelectionRange(again.value.length, again.value.length);
@@ -701,7 +715,7 @@
         );
         render();
       } else if (action === 'map-key-commit') {
-        commitKeyEdit();
+        commitKeyEdit(target);
       } else if (action === 'map-key-cancel') {
         state().cancelKeyEdit();
         render();
@@ -1293,7 +1307,7 @@
           : false;
       if (keyInput && event.key === 'Enter') {
         event.preventDefault();
-        commitKeyEdit();
+        commitKeyEdit(event.target);
         return;
       }
       if (keyInput && event.key === 'Escape') {
