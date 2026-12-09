@@ -65,6 +65,27 @@ pub const RUNS_PAGE: usize = 50;
 /// 并跳过停机期间错过的触发。
 const TRIGGER_SCAN_MS: u64 = 30_000;
 
+// 仅测试的失败注入：`create_run` 在冻结快照之后、写 journal 之前失败。
+//
+// 用 thread-local 而不是环境变量：同进程并行跑的其他测试不受影响，
+// `recovery_tests` 的顺序用例在调用线程上开关它。
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_AFTER_PIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 仅测试：打开/关闭 [`FAIL_AFTER_PIN`]。
+#[cfg(test)]
+pub(crate) fn fail_after_pin(fail: bool) {
+    FAIL_AFTER_PIN.with(|cell| cell.set(fail));
+}
+
+/// 仅测试：这次 `create_run` 是否要停在快照与 journal 之间。
+#[cfg(test)]
+fn fail_after_pin_enabled() -> bool {
+    FAIL_AFTER_PIN.with(|cell| cell.get())
+}
+
 /// 起一条 run 的原始请求：HTTP 层与触发器都只填这里，校验与解析全部在
 /// [`FlowRuntime::start_doc`] 里做，两个入口不会各自漏掉一步。
 pub struct StartRequest {
@@ -944,6 +965,16 @@ impl FlowRuntime {
             self.journal
                 .put_doc(&run_id, doc, None)
                 .map_err(|error| StartError::Io(error.to_string()))?;
+            // 仅测试的失败注入：停在「快照已冻结、journal 尚未创建」之间，供
+            // `recovery_tests` 断言先后顺序。故意不清快照——生产构建没有这段。
+            #[cfg(test)]
+            {
+                if fail_after_pin_enabled() {
+                    return Err(StartError::Io(
+                        "测试注入：冻结快照后、写 journal 前失败".to_string(),
+                    ));
+                }
+            }
             match RunLog::create(&self.journal, &run_id, queued.clone(), SystemClock.now_ms()) {
                 Ok(mut log) => {
                     // `run.queued` 没落盘就不能对外承认这条 run；快照已冻结。
@@ -951,9 +982,6 @@ impl FlowRuntime {
                         self.discard(&run_id);
                         return Err(StartError::Io(error.to_string()));
                     }
-                    // 测试注入点：快照 + `run.queued` 都已落盘，线程还没起。
-                    #[cfg(debug_assertions)]
-                    crate::platform::test_fault::crash_if("run_queued", None);
                     return Ok((run_id, log));
                 }
                 Err(error) => {

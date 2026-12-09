@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::{FlowRuntime, Hub, JournalStore, Wake};
+use super::{fail_after_pin, FlowRuntime, Hub, JournalStore, StartRequest, Wake};
 use crate::flow::event::{EventKind, NodeStarted, RunQueued, RunSucceeded};
 use crate::flow::journal::JournalConfig;
 use crate::flow::run::{NodeState, RunStatus};
@@ -86,6 +86,52 @@ fn wait_terminal(runtime: &FlowRuntime, run: &str) {
         assert!(Instant::now() < deadline, "run {run} 没有走到终态");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// #820：根 run 与子 run 一样**先冻结 `<run>.flow.json`，再写 journal**。
+///
+/// 用仅测试的失败注入停在「快照已冻结、journal 尚未创建」之间：快照必须在、
+/// journal 必须还没建（顺序反过来时注入点之前就已经有 journal，这条会红）。
+/// 进程级 `run_queued` 崩溃注入依赖 kill 时序，已由这条确定性单测取代。
+#[test]
+fn a_root_run_freezes_its_document_before_writing_the_journal() {
+    let dir = TempDir::with_prefix("flow-pin-order");
+    let (config, mut runtime) = runtime(&dir);
+    let doc = root_doc();
+    let request = StartRequest {
+        flow: doc.id.clone(),
+        version: None,
+        input: None,
+        params: None,
+        bindings: json!({}),
+        trigger: None,
+    };
+    fail_after_pin(true);
+    let result = runtime.create_run(&doc, &json!({}), &request);
+    fail_after_pin(false);
+    assert!(result.is_err(), "注入后 create_run 必须失败");
+    let journal = store(&config);
+    let runs_dir = config.paths.flow_runs_dir();
+    let docs: Vec<String> = std::fs::read_dir(&runs_dir)
+        .expect("journal 根")
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            Some(name)
+        })
+        .filter(|name| name.ends_with(".flow.json"))
+        .collect();
+    assert_eq!(docs.len(), 1, "只允许一条刚冻结的快照：{docs:?}");
+    let run = docs[0].trim_end_matches(".flow.json");
+    assert_eq!(
+        journal.get_doc(run).expect("读快照").expect("快照").id,
+        "demo"
+    );
+    assert!(
+        journal.list_runs().is_empty(),
+        "journal 不能先于快照存在：{:?}",
+        journal.list_runs()
+    );
+    assert!(!runs_dir.join(format!("{run}.journal.meta")).exists());
 }
 
 /// 父 run 还活着：子 run 不单独起 worker、不追加事件，交给父 run 驱动。
