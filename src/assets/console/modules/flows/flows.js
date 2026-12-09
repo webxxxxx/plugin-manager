@@ -1736,6 +1736,7 @@ function renderRunDetail(run) {
   body.appendChild(runControls(run));
   body.appendChild(runNodes(run));
   body.appendChild(runResult(run));
+  mountOutputClamps(body);
 }
 
 function runHead(run) {
@@ -2150,6 +2151,37 @@ function fullOutputButton(run, blob) {
   return button('查看完整输出', 'ghost', function () { openFullOutput(run, blob); });
 }
 
+// 详情页输出只露 5 行（#825）：限高由 CSS 做，挂载后测量真实溢出，
+// 溢出才补「查看完整输出」按钮；单行超长折行同样算没显示全。
+function clampedPreview(text) {
+  const pre = flowEl('pre', 'preview clamped', text);
+  pre.dataset.clamped = '1';
+  return pre;
+}
+
+function mountOutputClamps(root) {
+  const pres = root.querySelectorAll('pre[data-clamped]');
+  for (let index = 0; index < pres.length; index += 1) {
+    const pre = pres[index];
+    if (pre.scrollHeight <= pre.clientHeight + 1) continue;
+    const full = flowEl('button', 'ghost', '查看完整输出');
+    full.type = 'button';
+    full.onclick = function () { openOutputDialog('完整输出', pre.textContent); };
+    pre.parentNode.insertBefore(full, pre.nextSibling);
+  }
+}
+
+function openOutputDialog(title, text) {
+  const dialog = openDialog({
+    title: title,
+    hint: '按文本原样展示；关闭后回到运行详情。',
+    className: 'run-dialog',
+    width: '900px'
+  });
+  dialog.body.appendChild(flowEl('pre', 'preview', text));
+  dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
+}
+
 function runNodes(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '节点'));
@@ -2183,12 +2215,12 @@ function runNodes(run) {
       // 输出保留策略（#801）：完整 blob 已删，只剩审计用的 preview；不再给
       // 「查看完整输出」，否则只会打到 404。
       outputCell.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
-      if (node.preview) outputCell.appendChild(flowEl('pre', 'preview', node.preview));
+      if (node.preview) outputCell.appendChild(clampedPreview(node.preview));
     } else if (node.blob) {
-      outputCell.appendChild(flowEl('pre', 'preview', node.preview || ''));
+      outputCell.appendChild(clampedPreview(node.preview || ''));
       outputCell.appendChild(fullOutputButton(run, node.blob));
     } else if (node.output !== undefined && node.output !== null) {
-      outputCell.appendChild(flowEl('pre', 'preview', JSON.stringify(node.output, null, 2)));
+      outputCell.appendChild(clampedPreview(JSON.stringify(node.output, null, 2)));
     } else {
       outputCell.textContent = '--';
     }
@@ -2215,10 +2247,10 @@ function runResult(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '输出'));
   if (run.blob) {
-    section.appendChild(flowEl('pre', 'preview', run.preview || ''));
+    section.appendChild(clampedPreview(run.preview || ''));
     section.appendChild(fullOutputButton(run, run.blob));
   } else if (run.output !== undefined && run.output !== null) {
-    section.appendChild(flowEl('pre', 'preview', JSON.stringify(run.output, null, 2)));
+    section.appendChild(clampedPreview(JSON.stringify(run.output, null, 2)));
   }
   if (run.error) {
     section.appendChild(flowEl('div', 'preview bad', (run.error.class ? run.error.class + '：' : '') + (run.error.detail || '')));
