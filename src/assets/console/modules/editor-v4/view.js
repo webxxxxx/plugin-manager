@@ -707,11 +707,13 @@
     }
   }
 
-  function options(values, current) {
+  /// `<option>` 列表；`labels` 给显示文案与存盘值不同的枚举（例如映射类型）。
+  function options(values, current, labels) {
     return values
       .map(function (value) {
         var selectedAttr = String(value) === String(current) ? ' selected' : '';
-        return '<option value="' + attr(value) + '"' + selectedAttr + '>' + esc(value) + '</option>';
+        var text = labels && labels[value] !== undefined ? labels[value] : value;
+        return '<option value="' + attr(value) + '"' + selectedAttr + '>' + esc(text) + '</option>';
       })
       .join('');
   }
@@ -1167,22 +1169,6 @@
     default: '默认'
   };
 
-  function mappingModeOptions(current) {
-    return Object.keys(MAPPING_MODE_LABELS)
-      .map(function (value) {
-        return (
-          '<option value="' +
-          attr(value) +
-          '"' +
-          (value === current ? ' selected' : '') +
-          '>' +
-          esc(MAPPING_MODE_LABELS[value]) +
-          '</option>'
-        );
-      })
-      .join('');
-  }
-
   function mappingRows(state, node, field, section, mapping) {
     // null/undefined 是「还没配映射」，不是非法结构；按空对象展示，避免
     // 文本框里出现字面量 null 和一句吓人的类型错误。
@@ -1316,7 +1302,7 @@
           '" data-key="' +
           attr(key) +
           '" data-type="string">' +
-          mappingModeOptions(mode) +
+          options(Object.keys(MAPPING_MODE_LABELS), mode, MAPPING_MODE_LABELS) +
           '</select>' +
           '<div class="fv4-map-slot">' +
           control +
