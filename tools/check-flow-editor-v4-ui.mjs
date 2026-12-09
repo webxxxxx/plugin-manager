@@ -1226,6 +1226,10 @@ function run() {
     assert.ok(dialog.includes('data-side="right"'), "right column");
     assert.ok(dialog.includes('data-role="wires"'), "wire overlay");
     assert.ok(dialog.includes('data-role="cuts"'), "cut overlay");
+    // #878：弹框行自成一类，别和属性表单的字段行串样式。
+    assert.ok(dialog.includes("fv4-map-item fv4-map-item-source"), "dialog rows use their own class");
+    assert.ok(dialog.includes("fv4-map-item fv4-map-item-target"), "target rows use their own class");
+    assert.ok(!dialog.includes('class="fv4-map-row'), "dialog rows never reuse the form row class");
     assert.ok(dialog.includes('data-action="map-source"'), "source items");
     assert.ok(dialog.includes('data-action="map-target"'), "target fields");
     assert.ok(dialog.includes('data-wire="/input/url"'), "existing mapping wire");
