@@ -6,6 +6,8 @@
 
 use super::*;
 
+use super::support::view_output;
+
 fn task_flow(id: &str) -> Value {
     json!({
         "ir": "flow/2.0",
@@ -110,15 +112,6 @@ fn start_big(address: &str) -> String {
     let started = start_run(address, "big", json!({}));
     assert_eq!(started.status, 202, "{}", started.body);
     started.body["run_id"].as_str().expect("run_id").to_string()
-}
-
-fn view_output(view: &Value) -> Value {
-    if let Some(preview) = view["preview"].as_str() {
-        if let Ok(value) = serde_json::from_str(preview) {
-            return value;
-        }
-    }
-    view["output"].clone()
 }
 
 fn body(value: &Value) -> Vec<u8> {

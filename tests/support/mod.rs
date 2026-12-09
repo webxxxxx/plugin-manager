@@ -384,3 +384,14 @@ pub fn pid_alive(pid: u32) -> bool {
             .unwrap_or(false)
     }
 }
+
+/// 控制台视图的 run/节点输出（#840 起 `output` 被换成 500 字符 `preview`）：
+/// 先把 preview 当 JSON 解析，解析不了再退回旧字段 `output`（#863）。
+pub fn view_output(view: &Value) -> Value {
+    if let Some(preview) = view["preview"].as_str() {
+        if let Ok(value) = serde_json::from_str(preview) {
+            return value;
+        }
+    }
+    view["output"].clone()
+}

@@ -7,6 +7,8 @@
 
 use super::*;
 
+use super::support::view_output;
+
 const AGGREGATE: &str = include_str!("../../samples/flows/aggregate.flow.json");
 const AGGREGATE_PART: &str = include_str!("../../samples/flows/aggregate-part.flow.json");
 const FIB: &str = include_str!("../../samples/flows/fib.flow.json");
@@ -40,15 +42,6 @@ fn numbers_sum() -> i64 {
 }
 
 /// `total` 的期望：sum + serial + 5050 + 10 + 1000 + signal。
-fn view_output(view: &Value) -> Value {
-    if let Some(preview) = view["preview"].as_str() {
-        if let Ok(value) = serde_json::from_str(preview) {
-            return value;
-        }
-    }
-    view["output"].clone()
-}
-
 fn aggregate_output(sum: i64, signal: i64) -> Value {
     json!({
         "sum": sum,

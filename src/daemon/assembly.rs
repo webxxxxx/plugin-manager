@@ -38,11 +38,12 @@ pub(super) fn resolve_bind(env: Option<&str>, configured: Option<SocketAddr>) ->
         .unwrap_or_else(default_bind)
 }
 
-/// 绑定时重试的轮数与间隔（#862）：强杀进程后系统还留着该端口的 TIME_WAIT
-/// 连接，Windows 上 Rust std 的 bind 带着 SO_EXCLUSIVEADDRUSE，连 TIME_WAIT
-/// 也会报 `WSAEADDRINUSE`。这段窗口通常几秒到两分钟，先重试 15 秒。
+/// 绑定时重试的轮数与间隔（#862 / #863）：强杀进程后系统还留着该端口的
+/// TIME_WAIT 连接，Windows 上 Rust std 的 bind 带着 SO_EXCLUSIVEADDRUSE，连
+/// TIME_WAIT 也会报 `WSAEADDRINUSE`。实机证据是重启后约一分钟端口才空出来，
+/// 所以重试窗口按 60 秒给（120 次 × 500ms）。
 #[cfg(feature = "http")]
-const BIND_ATTEMPTS: u32 = 30;
+const BIND_ATTEMPTS: u32 = 120;
 #[cfg(feature = "http")]
 const BIND_PAUSE: Duration = Duration::from_millis(500);
 
@@ -74,8 +75,7 @@ fn bind_until(bind: SocketAddr, attempts: u32, pause: Duration) -> std::io::Resu
             }
         }
     }
-    Err(last
-        .unwrap_or_else(|| std::io::Error::other("bind 重试没有被执行")))
+    Err(last.unwrap_or_else(|| std::io::Error::other("bind 重试没有被执行")))
 }
 
 /// Compose the HTTP surface and start this host's connection driver.

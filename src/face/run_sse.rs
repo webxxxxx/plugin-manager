@@ -47,6 +47,10 @@ const JOURNAL_POLL: Duration = Duration::from_secs(1);
 const CHUNK_OVERHEAD: usize = 10 + 4;
 
 /// `/api/v1/runs/{id}/events` 的 sans-IO handler。
+/// chunked 传输的终止块（#836）：状态完成后必须补它，否则浏览器报
+/// `ERR_INCOMPLETE_CHUNKED_ENCODING`。
+const CHUNKED_END: &[u8] = b"0\r\n\r\n";
+
 pub struct RunSse {
     run: String,
     store: JournalStore,
@@ -252,11 +256,11 @@ impl RunSse {
         }
         if self.done {
             // 终止块是 chunked 协议层字节，不能再套一层 chunk 包装（#836）。
-            if self.tail_at < 5 {
-                let take = (5 - self.tail_at).min(out.remaining());
-                out.write(&b"0\r\n\r\n"[self.tail_at..self.tail_at + take]);
+            if self.tail_at < CHUNKED_END.len() {
+                let take = (CHUNKED_END.len() - self.tail_at).min(out.remaining());
+                out.write(&CHUNKED_END[self.tail_at..self.tail_at + take]);
                 self.tail_at += take;
-                if self.tail_at < 5 {
+                if self.tail_at < CHUNKED_END.len() {
                     return self.wait(StreamAction::NeedWrite, now);
                 }
             }

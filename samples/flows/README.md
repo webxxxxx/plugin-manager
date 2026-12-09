@@ -91,8 +91,9 @@ flow_eval_max_collection_items = 200000
 7. `pause` wait：等信号 `go`，信号值就是节点输出（样例里 payload 为 `{"amount": 7}`）；
 8. `total` value 汇总。
 
-整条 aggregate 到 `gate` 约 6 秒（每块读后 sleep 1s）；run 会在每轮 sleep 时
-`paused/wait`，控制台能看到 6 次，这是样例故意留的崩溃窗口。每轮 sleep 会让
+整条 aggregate 到 `gate` 约 6 秒（每块读后 sleep 1s）。定时等待在 journal 里
+仍是 `paused(wait)`，但控制台/接口把它投影成 `running` + `deadline_ms`（#861），
+所以列表不会一秒一跳；这 6 个 1s 窗口是样例故意留的崩溃窗口。每轮 sleep 会让
 recursion 包装节点 `numbers` 重新进入一次，所以它的 `attempts` 可能大于 1；
 判断有没有重读要看 `numbers#N/read` 的 `attempts`。
 

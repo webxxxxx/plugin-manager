@@ -151,9 +151,10 @@ bind = 127.0.0.1:8787
 
 # 部署档（#727）：v4 运行期的档位上限。edge / pc / server；未设 = auto，
 # 按内存预算推导（<256 MiB 判 edge、<2 GiB 判 pc、否则 server）。档位给上限；
-# `flow_journal_max_events` / `flow_journal_max_bytes` /
-# `flow_journal_max_event_bytes` 与三个 `flow_eval_*` 只能收窄，写超的值被
-# 夹取并在启动报告里记 `profile-cap`。文档的实际节点数超过档位 `max_nodes`
+# `flow_journal_max_events` / `flow_journal_max_bytes` 只校验下限（≥0，0 = 不限）；
+# `flow_journal_max_event_bytes` 与三个 `flow_eval_*` 只校验下限（≥1），没有写死的
+# 上限（#845）；超过档位上限的值仍由运行时夹取，并在启动日志里记 `profile-cap`。
+# 文档的实际节点数超过档位 `max_nodes`
 # 时加载期拒绝；递归深度取文档声明值与档位值的较小者（#815）。它不改内存
 # 预算本身（ADR-0026 的账），也不改编译期内存天花板（MEM_LEVEL）。
 # profile = auto

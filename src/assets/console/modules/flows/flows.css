@@ -151,4 +151,7 @@
   .tablewrap.flows td + td::before { content:none; }
   .run-meta { grid-template-columns:1fr; }
   .run-meta .run-meta-wide { grid-column:auto; }
+  /* 暂停表单在窄屏堆成单列：标签在上、控件在下（#835）。 */
+  .run-form .flow-field { grid-template-columns:minmax(0, 1fr); row-gap:4px; }
+  .run-form .flow-field > label { margin-bottom:0; }
 }
