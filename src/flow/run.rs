@@ -307,6 +307,28 @@ impl RunView {
         self.form = None;
         self.output = None;
         self.preview = None;
+        self.settle_timer_wait();
+    }
+
+    /// 自唤醒的定时等待（`wait` 的 `for.duration_ms`）在接口上就是「运行中」。
+    ///
+    /// journal 里它仍是 `run.paused(wait)` —— 重启后要靠这个暂停状态重新武装
+    /// 唤醒；但它没有人要等：到点 worker 自己接着跑，既没有表单可填，也没有
+    /// 谁能「继续」它。把它原样投影成 `paused` 会让一秒一轮的循环在列表里
+    /// 反复跳成「运行中 ↔ 暂停」（#861）。`signal` 为空的 `wait` 才是等信号，
+    /// 那种仍按暂停上报；`deadline_ms` 保留给界面显示「计时到」。
+    fn settle_timer_wait(&mut self) {
+        if self.status != RunStatus::Paused
+            || self.pause_reason != Some(PauseReason::Wait)
+            || self.signal.is_some()
+            || self.deadline_ms.is_none()
+        {
+            return;
+        }
+        self.status = RunStatus::Running;
+        self.pause_reason = None;
+        self.pause_node = None;
+        self.wait_id = None;
     }
 
     /// 视图里内联输出的序列化字节数；[`VIEW_INLINE_BUDGET_BYTES`] 是它的上限。
@@ -341,6 +363,7 @@ impl RunView {
         if view.blob.is_some() {
             view.truncated = true;
         }
+        view.settle_timer_wait();
         view
     }
 }

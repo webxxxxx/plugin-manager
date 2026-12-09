@@ -62,6 +62,12 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 幂等返回视图，过期/未知令牌报冲突。操作员暂停只停新派发，已派发调用照常收尾；继续不重跑
 已完成节点。所有暂停在 daemon 重启后保持 `paused`，仍可继续。
 
+**定时等待的投影**（#861）：只有 `for.duration_ms` 的 `wait` 到点由 worker 自己接着跑，
+既没有表单要填，也没有人能「继续」它——journal 里它仍是 `paused(wait)`（重启后靠这个暂停
+状态重新武装唤醒），但控制台与接口（`flow.runs.get` / `flow.runs.list` / SSE 快照）把它报成
+`running` + `deadline_ms`（到点时间）。否则一秒一轮的循环会让列表在「运行中 ↔ 暂停」之间
+反复跳。带 `signal` 的 `wait` 仍按 `paused` 上报，等 `flow.runs.signal`。
+
 `failed` 是终态，唯一的恢复入口是 `flow.runs.retry`：只接受**顶层**失败节点，沿顶层图
 出边可达的下游节点重置为 `pending` 后重新派发，已成功节点保持 seed 不重跑；嵌套 loop/region
 内的节点暂不支持（事件 id 带前缀，明确拒绝）。投影把 `run.retried` 写成 `failed → running`，
