@@ -6,6 +6,8 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 #[cfg(feature = "http")]
 use std::sync::Mutex;
+#[cfg(feature = "http")]
+use std::time::Duration;
 
 #[cfg(feature = "http")]
 use crate::face::console_events::ConsoleHub;
@@ -34,6 +36,46 @@ pub(super) fn resolve_bind(env: Option<&str>, configured: Option<SocketAddr>) ->
     env.and_then(|value| value.parse::<SocketAddr>().ok())
         .or(configured)
         .unwrap_or_else(default_bind)
+}
+
+/// 绑定时重试的轮数与间隔（#862）：强杀进程后系统还留着该端口的 TIME_WAIT
+/// 连接，Windows 上 Rust std 的 bind 带着 SO_EXCLUSIVEADDRUSE，连 TIME_WAIT
+/// 也会报 `WSAEADDRINUSE`。这段窗口通常几秒到两分钟，先重试 15 秒。
+#[cfg(feature = "http")]
+const BIND_ATTEMPTS: u32 = 30;
+#[cfg(feature = "http")]
+const BIND_PAUSE: Duration = Duration::from_millis(500);
+
+#[cfg(feature = "http")]
+fn bind_with_retry(bind: SocketAddr) -> std::io::Result<TcpListener> {
+    bind_until(bind, BIND_ATTEMPTS, BIND_PAUSE)
+}
+
+/// 重试到成功或轮数用完；只看最后一次的错误，第一次失败记一条 warn。
+#[cfg(feature = "http")]
+fn bind_until(bind: SocketAddr, attempts: u32, pause: Duration) -> std::io::Result<TcpListener> {
+    let mut last = None;
+    for attempt in 1..=attempts {
+        match TcpListener::bind(bind) {
+            Ok(listener) => {
+                if attempt > 1 {
+                    info!("HTTP 端口 {bind} 第 {attempt} 次尝试绑上");
+                }
+                return Ok(listener);
+            }
+            Err(error) => {
+                if attempt == 1 {
+                    warn!("HTTP 端口 {bind} 暂不可用（{error}），重试中…");
+                }
+                last = Some(error);
+                if attempt < attempts {
+                    std::thread::sleep(pause);
+                }
+            }
+        }
+    }
+    Err(last
+        .unwrap_or_else(|| std::io::Error::other("bind 重试没有被执行")))
 }
 
 /// Compose the HTTP surface and start this host's connection driver.
@@ -70,29 +112,18 @@ pub(super) fn spawn_http(
     }
     let require_auth = !bind.ip().is_loopback();
     let mut state = Lan::new(bind, requested, require_auth, password_hash);
-    // A failed bind disables HTTP only: the control channel still serves the
-    // CLI, so the daemon stays manageable.
-    let listener = match TcpListener::bind(bind) {
-        Ok(listener) => match listener.local_addr() {
-            Ok(local) => {
-                state.bind = local;
-                let port_file = config.paths.run_dir.join("http.port");
-                if let Err(error) = fs::write(&port_file, format!("127.0.0.1:{}", local.port())) {
-                    error!("cannot write {}: {}", port_file.display(), error);
-                }
-                info!("HTTP API on {} (auth required: {})", local, require_auth);
-                Some(listener)
-            }
-            Err(error) => {
-                warn!("HTTP API disabled: {}", error);
-                None
-            }
-        },
-        Err(error) => {
-            warn!("HTTP API disabled: {}", error);
-            None
-        }
-    };
+    // 绑不上就不再启动 daemon：以前这里只警告然后继续跑，结果是「进程在、
+    // IPC 活、HTTP 死」，`svcd status` 还报 running，控制台却打不开（#862）。
+    let listener = bind_with_retry(bind)?;
+    state.bind = listener.local_addr()?;
+    let port_file = config.paths.run_dir.join("http.port");
+    if let Err(error) = fs::write(&port_file, format!("127.0.0.1:{}", state.bind.port())) {
+        error!("cannot write {}: {}", port_file.display(), error);
+    }
+    info!(
+        "HTTP API on {} (auth required: {})",
+        state.bind, require_auth
+    );
 
     if let Some(root) = config.settings.static_root.as_deref() {
         if root.is_dir() {
@@ -153,7 +184,7 @@ pub(super) fn spawn_http(
         config,
         lan: lan.clone(),
         raw_hub,
-        listener,
+        listener: Some(listener),
         face,
         routes,
         fallback,
@@ -170,7 +201,9 @@ pub(super) fn spawn_http(
 
 #[cfg(all(test, feature = "http"))]
 mod http_assembly_tests {
-    use super::{default_bind, resolve_bind};
+    use super::{bind_until, default_bind, resolve_bind};
+    use std::net::TcpListener;
+    use std::time::Duration;
 
     #[test]
     fn bind_precedence_is_env_then_config_then_default() {
@@ -180,5 +213,29 @@ mod http_assembly_tests {
         assert_eq!(resolve_bind(Some("not-an-addr"), Some(b)), b);
         assert_eq!(resolve_bind(None, Some(b)), b);
         assert_eq!(resolve_bind(None, None), default_bind());
+    }
+
+    /// 强杀后的 TIME_WAIT 窗口里第一次 bind 会失败，端口一空出来就要绑上（#862）。
+    #[test]
+    fn a_port_freed_during_the_retry_is_taken() {
+        let holder = TcpListener::bind("127.0.0.1:0").expect("holder");
+        let addr = holder.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(holder);
+        });
+        let listener = bind_until(addr, 40, Duration::from_millis(25)).expect("retry wins");
+        assert_eq!(listener.local_addr().expect("addr"), addr);
+    }
+
+    /// 端口一直被别的进程占着：重试完把最后一次的 bind 错误交上去，让上层
+    /// 拒绝启动半残 daemon。
+    #[test]
+    fn a_port_held_forever_fails_with_the_bind_error() {
+        let holder = TcpListener::bind("127.0.0.1:0").expect("holder");
+        let addr = holder.local_addr().expect("addr");
+        let error = bind_until(addr, 3, Duration::from_millis(10)).expect_err("busy");
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse, "{error}");
+        drop(holder);
     }
 }
