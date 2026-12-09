@@ -1845,6 +1845,7 @@ function renderRunDetail(run) {
   body.appendChild(runControls(run));
   body.appendChild(runNodes(run));
   body.appendChild(runResult(run));
+  mountNodeTables(body);
   mountOutputClamps(body);
 }
 
@@ -2480,13 +2481,18 @@ function runNodes(run) {
   table.appendChild(body);
   wrap.appendChild(table);
   section.appendChild(wrap);
-  // 最多露 5 行（含表头）：行数超过 5 才限高，超出在表内滚动。
-  if (groups.size > 5) {
-    const head = table.querySelector('thead');
-    const first = body.querySelector('tr');
-    if (head && first) wrap.style.maxHeight = (head.offsetHeight + first.offsetHeight * 5) + 'px';
-  }
   return section;
+}
+
+// 节点表最多露 5 行（含表头）：必须等表格挂进文档后再测行高，否则
+// offsetHeight 全是 0，max-height 会被设成 0 把表压没（#836）。
+function mountNodeTables(root) {
+  root.querySelectorAll('.run-nodes-wrap').forEach(function (wrap) {
+    const head = wrap.querySelector('thead');
+    const rows = wrap.querySelectorAll('tbody tr');
+    if (!head || !rows.length || rows.length <= 5) return;
+    wrap.style.maxHeight = (head.offsetHeight + rows[0].offsetHeight * 5) + 'px';
+  });
 }
 
 // 单次执行的输出弹框：错误/保留策略/blob/preview 与原来节点表里的展示一致，

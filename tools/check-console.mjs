@@ -3965,6 +3965,17 @@ const CHECKS = [
       if (!logical.includes("split('/').pop()") || !logical.includes("replace(/#\\d+$/")) {
         throw new Error("logicalNodeId 没有去掉帧前缀");
       }
+      if (nodes.includes("head.offsetHeight")) {
+        throw new Error("runNodes 还在挂载前测行高（会把表压成 0 高）");
+      }
+      const mount = functionBody(page, "mountNodeTables");
+      for (const needle of ["thead", "tbody tr", "rows.length <= 5", "offsetHeight"]) {
+        if (!mount.includes(needle)) throw new Error("mountNodeTables lost " + needle);
+      }
+      const detail = functionBody(page, "renderRunDetail");
+      if (!detail.includes("mountNodeTables(body)")) {
+        throw new Error("renderRunDetail 没有在挂载后量节点表");
+      }
       const group = functionBody(page, "groupNodeRuns");
       if (!group.includes("nodeRunOrder")) {
         throw new Error("groupNodeRuns 没有按帧号排序");
@@ -3972,9 +3983,6 @@ const CHECKS = [
       const state = functionBody(page, "nodeGroupState");
       for (const needle of ["'failed'", "'started'", "'pending'", "'cancelled'"]) {
         if (!state.includes(needle)) throw new Error("nodeGroupState 没覆盖 " + needle);
-      }
-      for (const needle of ["groups.size > 5", "head.offsetHeight"]) {
-        if (!nodes.includes(needle)) throw new Error("节点表没有按 5 行（含表头）限高: " + needle);
       }
       const wrap = cssRule(page, ".run-nodes-wrap");
       if (!wrap || !/overflow-y:\s*auto/.test(wrap)) {
