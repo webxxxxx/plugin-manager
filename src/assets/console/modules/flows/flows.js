@@ -1839,6 +1839,7 @@ function renderRunDetail(run) {
   const state = RUN_DIALOG;
   if (!state || !state.active) return;
   const body = state.dialog.body;
+  const scrollTop = body.scrollTop;
   body.textContent = '';
   body.appendChild(runHead(run));
   body.appendChild(runMeta(run));
@@ -1847,6 +1848,7 @@ function renderRunDetail(run) {
   body.appendChild(runResult(run));
   mountNodeTables(body);
   mountOutputClamps(body);
+  body.scrollTop = scrollTop;
 }
 
 function runHead(run) {
@@ -2318,10 +2320,20 @@ function fullOutputButton(run, blob) {
 
 // 详情页输出只露 5 行（#825）：限高由 CSS 做，挂载后测量真实溢出，
 // 溢出才补「查看完整输出」按钮；单行超长折行同样算没显示全。
+// 大输出只把前 4000 字符放进 DOM：完整文本留在元素的 JS 属性里，点
+// 「查看完整输出」再展示（#838）。CSS 的 5 行裁剪仍是第二道保险。
+const CLAMP_PREVIEW_CHARS = 4000;
+
 function clampedPreview(text, options) {
   const settings = options || {};
-  const pre = flowEl('pre', 'preview clamped', text);
+  const full = text === undefined || text === null ? '' : String(text);
+  const cut = full.slice(0, CLAMP_PREVIEW_CHARS);
+  const pre = flowEl('pre', 'preview clamped', cut);
   pre.dataset.clamped = '1';
+  if (cut.length < full.length) {
+    pre.clampedFull = full;
+    pre.dataset.clampedCut = '1';
+  }
   // blob 投影自己就有「查看完整输出」（读完整值），不再挂第二个同名按钮。
   if (settings.noButton) pre.dataset.noClampButton = '1';
   if (settings.button) pre.dataset.clampButton = settings.button;
@@ -2334,12 +2346,15 @@ function mountOutputClamps(root) {
   for (let index = 0; index < pres.length; index += 1) {
     const pre = pres[index];
     if (pre.dataset.noClampButton) continue;
-    if (pre.scrollHeight <= pre.clientHeight + 1) continue;
+    // 截断过的 pre 一定需要按钮，不用测 scrollHeight（省一次强制布局）。
+    if (pre.dataset.clampedCut !== '1' && pre.scrollHeight <= pre.clientHeight + 1) continue;
     const label = pre.dataset.clampButton || '查看完整输出';
     const title = pre.dataset.clampTitle || '完整输出';
     const full = flowEl('button', 'ghost', label);
     full.type = 'button';
-    full.onclick = function () { openOutputDialog(title, pre.textContent); };
+    full.onclick = function () {
+      openOutputDialog(title, pre.clampedFull !== undefined ? pre.clampedFull : pre.textContent);
+    };
     pre.parentNode.insertBefore(full, pre.nextSibling);
   }
 }
@@ -2773,7 +2788,7 @@ function handleRunFrame(state, frame) {
   state.refresh = setTimeout(function () {
     state.refresh = null;
     refreshRunDialog();
-  }, 150);
+  }, 350);
 }
 
 // boot.js 在页签隐藏时调用它：SSE 是一条长连接，隐藏页签就断开。
