@@ -1142,10 +1142,11 @@ function run() {
     const renaming = editState.render().mapDialog;
     assert.ok(renaming.includes('data-role="map-key-edit"'), "clicking a field starts a rename");
     const editRow = renaming
-      .split('<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit">')[1]
+      .split('<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit"')[1]
       .split("</div>")[0];
     assert.ok(editRow.includes('data-role="map-key-edit"'), "the editing row holds the name input");
     assert.equal(editRow.includes('data-action="map-target"'), false, "an editing row is not a drop target");
+    assert.equal(editRow.includes('data-wire="/input/url"'), true, "the editing row keeps its wire");
     // #890：改名行原地一行，字段图标还在，两个小按钮跟字段行的 × 同尺寸。
     assert.ok(editRow.includes('class="fv4-map-icon"'), "the rename row keeps the field icon");
     assert.ok(editRow.includes("fv4-map-btn ok"), "the commit icon is a small button");

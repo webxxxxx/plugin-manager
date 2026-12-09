@@ -380,7 +380,7 @@
     svg.innerHTML = '';
     cuts.innerHTML = '';
     var sources = dialog.querySelectorAll('[data-action="map-source"]');
-    var targets = dialog.querySelectorAll('[data-action="map-target"]');
+    var targets = dialog.querySelectorAll('[data-wire]');
     for (var ti = 0; ti < targets.length; ti += 1) {
       var target = targets[ti];
       var from = target.getAttribute('data-wire');
