@@ -85,7 +85,6 @@ fn bind_until(bind: SocketAddr, attempts: u32, pause: Duration) -> std::io::Resu
 /// started its accept thread). Which driver runs is decided in
 /// `server::http::entry`, not here.
 #[cfg(feature = "http")]
-#[cfg_attr(not(feature = "flow"), allow(unused_variables))]
 pub(super) fn spawn_http(
     config: Arc<Config>,
     raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
