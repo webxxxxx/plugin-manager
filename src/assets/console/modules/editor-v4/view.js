@@ -1414,8 +1414,11 @@
     return !!edit && edit.node === node.id && edit.section === section && edit.from === key;
   }
 
+  /// 弹框改名行（#890）：原地把名字换成输入框，字段图标留在原位，✓/✕ 用与
+  /// 字段行 × 同尺寸的 20px 小按钮——不换行、不把行撑高。
   function mapKeyEditControls(node, section, key, value) {
     return (
+      mapIcon('field') +
       '<input class="fv4-inline fv4-map-key-input" data-role="map-key-edit" data-type="string" data-node="' +
       attr(node.id) +
       '" data-section="' +
@@ -1425,8 +1428,8 @@
       '" value="' +
       attr(value === undefined ? key : value) +
       '" aria-label="字段名">' +
-      '<button type="button" class="fv4-icon-btn" data-action="map-key-commit" title="确认改名" aria-label="确认改名">✓</button>' +
-      '<button type="button" class="fv4-icon-btn ghost" data-action="map-key-cancel" title="取消" aria-label="取消">✕</button>'
+      '<button type="button" class="fv4-map-btn ok" data-action="map-key-commit" title="确认改名" aria-label="确认改名">✓</button>' +
+      '<button type="button" class="fv4-map-btn danger" data-action="map-key-cancel" title="取消" aria-label="取消">✕</button>'
     );
   }
 
@@ -1510,7 +1513,7 @@
         : '<span class="fv4-map-tag fv4-map-tag-empty">未接</span>') +
       // 只有文档里真有这个字段才给删除（#879）：schema 推导出来的删不掉。
       (mapped
-        ? '<button type="button" class="fv4-map-remove" data-action="map-remove" data-node="' +
+        ? '<button type="button" class="fv4-map-btn danger" data-action="map-remove" data-node="' +
           attr(node.id) +
           '" data-section="' +
           attr(section) +

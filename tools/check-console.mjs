@@ -3706,6 +3706,48 @@ const CHECKS = [
     },
   },
   {
+    id: "map-rename-row-is-one-line-with-small-buttons",
+    run(page) {
+      // #890：弹框改名行原地一行：字段图标 + 名字输入框 + ✓/✕；两个图标跟
+      // 字段行的 × 一样是 20px 小按钮，旧的「输入框整行 + 第二行按钮」撑高。
+      const controls = functionBody(page, "mapKeyEditControls");
+      for (const needle of [
+        "mapIcon('field')",
+        'data-role="map-key-edit"',
+        'data-action="map-key-commit"',
+        'data-action="map-key-cancel"',
+        "fv4-map-btn ok",
+        "fv4-map-btn danger",
+      ]) {
+        if (!controls.includes(needle)) throw new Error("改名行缺了 " + needle);
+      }
+      const row = cssRule(page, ".fv4-map-item.fv4-map-key-edit");
+      if (!row || !/grid-template-columns:20px minmax\(0,1fr\) 20px 20px/.test(row)) {
+        throw new Error("改名行不是一行四列");
+      }
+      const inputRule = cssRule(page, ".fv4-map-item.fv4-map-key-edit .fv4-map-key-input");
+      if (inputRule && /grid-column:1 \/ -1/.test(inputRule)) {
+        throw new Error("改名行的输入框还占整行");
+      }
+      if (!inputRule || !/border:1px solid/.test(inputRule)) {
+        throw new Error("改名行的输入框没换成弹框的浅边框");
+      }
+      const btn = cssRule(page, ".fv4-map-btn");
+      if (!btn || !/width:20px/.test(btn) || !/height:20px/.test(btn)) {
+        throw new Error("小图标不是 20px");
+      }
+      if (cssRule(page, ".fv4-map-remove")) throw new Error("旧的 .fv4-map-remove 还留着");
+      const target = functionBody(page, "mapTargetRow");
+      if (!target.includes("fv4-map-btn danger")) throw new Error("字段行的 × 没换到同一套按钮");
+    },
+    mutate(page) {
+      return page.replace(
+        "grid-template-columns:20px minmax(0,1fr) 20px 20px;",
+        "grid-template-columns:minmax(0,1fr) 26px 26px;",
+      );
+    },
+  },
+  {
     id: "form-mapping-row-is-a-text-box",
     run(page) {
       // #889：属性表单的字段名是常驻文本框（回车/失焦走 renameMapKey），旧的
