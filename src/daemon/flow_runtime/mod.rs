@@ -34,7 +34,7 @@ use crate::flow::compile::{self, Plan};
 use crate::flow::config;
 use crate::flow::doc::FlowDoc;
 use crate::flow::engine::{Cancel, Pause};
-use crate::flow::event::{EventKind, RunQueued, RunRetried};
+use crate::flow::event::RunQueued;
 use crate::flow::expr::Limits;
 use crate::flow::feed::Hub;
 use crate::flow::journal::{Error as JournalError, JournalConfig, JournalStore};
@@ -725,88 +725,6 @@ impl FlowRuntime {
             Level::Info,
             &format!("run {run}: 节点 {node} 的恢复动作 {action_label} 已接受"),
         );
-        Ok(())
-    }
-
-    pub fn retry_node(&mut self, run: &str, node: &str) -> Result<(), ControlError> {
-        // 失败后 worker 可能已退出但还没被 tick 回收：先 reap，再决定走投递还是重开。
-        self.reap();
-        if self.runs.contains_key(run) {
-            match self.deliver(
-                run,
-                |view| {
-                    if view.status != RunStatus::Failed {
-                        return Err(ControlError::NotFailed(run.to_string()));
-                    }
-                    let failed = view
-                        .nodes
-                        .get(node)
-                        .is_some_and(|entry| entry.state == crate::flow::run::NodeState::Failed);
-                    if !failed {
-                        return Err(ControlError::NodeNotRetryable(format!("{run}: {node}")));
-                    }
-                    Ok(())
-                },
-                Command::Retry {
-                    node: node.to_string(),
-                },
-            ) {
-                Ok(()) => {}
-                // 投递失败说明 worker 刚退出：按已退出的路径重开。
-                Err(ControlError::NotActive(_)) => self.reopen_for_retry(run, node)?,
-                Err(error) => return Err(error),
-            }
-        } else {
-            self.reopen_for_retry(run, node)?;
-        }
-        self.log
-            .line(Level::Info, &format!("run {run}: 节点 {node} 的重试已接受"));
-        Ok(())
-    }
-
-    /// 为一条已退出 worker 的 failed run 重开推进线程：校验 → 写 `run.retried`
-    /// → `spawn`；worker 启动时看到 running + Pending 节点，直接继续。
-    fn reopen_for_retry(&mut self, run: &str, node: &str) -> Result<(), ControlError> {
-        let read = self
-            .journal
-            .read(run)
-            .map_err(|error| ControlError::Io(error.to_string()))?;
-        let view = crate::flow::runlog::project_read(&read)
-            .map_err(|error| ControlError::Io(error.to_string()))?;
-        if view.status != RunStatus::Failed {
-            return Err(ControlError::NotFailed(run.to_string()));
-        }
-        let failed = view
-            .nodes
-            .get(node)
-            .is_some_and(|entry| entry.state == crate::flow::run::NodeState::Failed);
-        if !failed {
-            return Err(ControlError::NodeNotRetryable(format!("{run}: {node}")));
-        }
-        let doc = self
-            .journal
-            .get_doc(run)
-            .map_err(|error| ControlError::Io(error.to_string()))?
-            .ok_or_else(|| ControlError::Io(format!("run {run} 的文档快照不见了")))?;
-        let plan = compile::compile(&doc)
-            .map_err(|issues| ControlError::Io(format!("run {run} 的文档校验失败：{issues:?}")))?;
-        let nodes = crate::flow::engine::downstream_nodes(&doc, node);
-        let mut log = RunLog::open(&self.journal, run)
-            .map_err(|error| ControlError::Io(error.to_string()))?;
-        log.append(
-            EventKind::RunRetried(RunRetried {
-                node: node.to_string(),
-                nodes,
-            }),
-            SystemClock.now_ms(),
-        )
-        .map_err(|error| ControlError::Io(error.to_string()))?;
-        log.commit()
-            .map_err(|error| ControlError::Io(error.to_string()))?;
-        let catalog = self.flows.catalog();
-        if !self.spawn(run.to_string(), doc, plan, catalog, log, Pause::new()) {
-            return Err(ControlError::Io("run 线程起不来".to_string()));
-        }
         Ok(())
     }
 

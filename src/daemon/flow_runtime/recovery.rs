@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::flow::event::{EventKind, NodeFailed, RunFailed};
+use crate::flow::event::{EventKind, NodeFailed, RunFailed, RunRetried};
 use crate::flow::journal::{JournalRead, JournalStore};
 use crate::flow::policy::{Clock, SystemClock};
 use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
@@ -187,6 +187,93 @@ impl FlowRuntime {
             record(Level::Warn, &message);
             self.log.line(Level::Warn, &message);
         }
+    }
+
+    /// `flow.runs.retry`：从 failed run 的顶层失败节点继续同一条 run（#829）。
+    ///
+    /// failed 的 worker 看到终态就退出，所以这里不投递命令：重新打开 journal、
+    /// 校验顶层失败节点、写 `run.retried`，再 spawn 推进线程。spawn 失败时补
+    /// 一条 `run.failed`，不留下 running 却没人推进的 run。
+    pub fn retry_node(
+        &mut self,
+        run: &str,
+        node: &str,
+    ) -> Result<(), super::control::ControlError> {
+        self.reap();
+        let read = self
+            .journal
+            .read(run)
+            .map_err(|error| super::control::ControlError::Io(error.to_string()))?;
+        let view = crate::flow::runlog::project_read(&read)
+            .map_err(|error| super::control::ControlError::Io(error.to_string()))?;
+        if view.status != RunStatus::Failed {
+            return Err(super::control::ControlError::NotFailed(run.to_string()));
+        }
+        let doc = self
+            .journal
+            .get_doc(run)
+            .map_err(|error| super::control::ControlError::Io(error.to_string()))?
+            .ok_or_else(|| {
+                super::control::ControlError::Io(format!("run {run} 的文档快照不见了"))
+            })?;
+        // 只接受顶层图里的节点：嵌套 loop/region 的 node 挂在 body 里（#829）。
+        if !doc
+            .graph
+            .nodes
+            .iter()
+            .any(|candidate| candidate.id() == node)
+        {
+            return Err(super::control::ControlError::NodeNotRetryable(format!(
+                "{run}: {node}"
+            )));
+        }
+        let failed = view
+            .nodes
+            .get(node)
+            .is_some_and(|entry| entry.state == NodeState::Failed);
+        if !failed {
+            return Err(super::control::ControlError::NodeNotRetryable(format!(
+                "{run}: {node}"
+            )));
+        }
+        let nodes = crate::flow::engine::downstream_nodes(&doc, node);
+        let plan = compile::compile(&doc).map_err(|issues| {
+            super::control::ControlError::Io(format!("run {run} 的文档校验失败：{issues:?}"))
+        })?;
+        let mut log = RunLog::open(&self.journal, run)
+            .map_err(|error| super::control::ControlError::Io(error.to_string()))?;
+        log.append(
+            EventKind::RunRetried(RunRetried {
+                node: node.to_string(),
+                nodes,
+            }),
+            SystemClock.now_ms(),
+        )
+        .map_err(|error| super::control::ControlError::Io(error.to_string()))?;
+        log.commit()
+            .map_err(|error| super::control::ControlError::Io(error.to_string()))?;
+        let catalog = self.flows.catalog();
+        if !self.spawn(run.to_string(), doc, plan, catalog, log, Pause::new()) {
+            // 已写成 running 但线程起不来：补一次失败收口，不留下无主 run。
+            if let Ok(mut log) = RunLog::open(&self.journal, run) {
+                let _ = log.append(
+                    EventKind::RunFailed(RunFailed {
+                        error: crate::flow::run::RunError {
+                            class: "implementation_error".into(),
+                            detail: "重试时 worker 线程起不来".into(),
+                        },
+                    }),
+                    SystemClock.now_ms(),
+                );
+                let _ = log.commit();
+            }
+            return Err(super::control::ControlError::Io(
+                "run 线程起不来".to_string(),
+            ));
+        }
+        self.log
+            .line(Level::Info, &format!("run {run}: 节点 {node} 的重试已接受"));
+        Ok(())
     }
 }
 

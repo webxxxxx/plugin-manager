@@ -45,10 +45,6 @@ pub(in crate::daemon) enum Command {
         output: Option<Value>,
         note: Option<String>,
     },
-    /// 从失败节点继续同一条 run（#829）。
-    Retry {
-        node: String,
-    },
     Cancel {
         reason: Option<String>,
     },
@@ -201,14 +197,6 @@ fn run(mut spec: RunSpec) {
                 action,
                 output,
                 note,
-            )),
-            Wait::Command(Command::Retry { node }) => Some(engine::retry(
-                &mut log,
-                &spec.doc,
-                &spec.plan,
-                &mut bridge,
-                &mut env,
-                &node,
             )),
         };
         view = match next {

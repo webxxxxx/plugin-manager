@@ -1,7 +1,8 @@
 use super::*;
 use crate::flow::event::{
     BlobRef, NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, OutputPruned,
-    PruneScope, RunBound, RunCancelled, RunFailed, RunPaused, RunQueued, RunRetried, RunSucceeded,
+    PruneScope, RecoveryAction, RunBound, RunCancelled, RunFailed, RunPaused, RunQueued,
+    RunRetried, RunSucceeded,
 };
 use serde_json::json;
 

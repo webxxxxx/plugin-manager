@@ -5,7 +5,7 @@
 //! child，child 终态后按 reply 结算）；child 读不回才落 `paused(interrupted)`
 //! 等操作员。判定放在这里，执行（复用 child）在 `exec_subflow`。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::flow::binding::ResolvedBinding;
 use crate::flow::doc::{FlowDoc, Node};
@@ -201,4 +201,33 @@ fn first_unsafe_in_flight(
             }
         })
         .cloned()
+}
+
+/// 顶层图里从 `node` 沿出边可达的节点（含自身，自环忽略）。
+pub(crate) fn downstream_nodes(doc: &FlowDoc, node: &str) -> Vec<String> {
+    let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for edge in &doc.graph.edges {
+        if edge.from == edge.to {
+            continue;
+        }
+        adjacency
+            .entry(edge.from.as_str())
+            .or_default()
+            .push(edge.to.as_str());
+    }
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![node.to_string()];
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        if let Some(next) = adjacency.get(current.as_str()) {
+            for id in next {
+                if !seen.contains(*id) {
+                    pending.push((*id).to_string());
+                }
+            }
+        }
+    }
+    seen.into_iter().collect()
 }
