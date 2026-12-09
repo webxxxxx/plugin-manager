@@ -67,6 +67,11 @@
 .run-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .run-pause { padding:10px 12px; border:1px solid var(--line-soft); border-radius:10px; background:#fbfcfe; }
 .run-pause-title { margin:0 0 8px; font-size:12.5px; font-weight:650; color:#3b4757; }
+/* 暂停表单（#835）：字段一行，左名右控件；标题只写「等待什么」，原因放副标题。 */
+.run-pause-title { margin:0 0 2px; font-size:13px; color:var(--text); }
+.run-pause-hint { margin:0 0 10px; color:var(--muted); font-size:12px; }
+.run-form .flow-field { display:grid; grid-template-columns:minmax(96px, 30%) minmax(0, 1fr); align-items:center; column-gap:12px; }
+.run-pause-actions { display:flex; gap:8px; align-items:center; margin-top:10px; }
 .run-pause .flow-field:last-child { margin-bottom:0; }
 .run-section { margin:14px 0 4px; }
 .run-section-title { margin:0 0 8px; font-size:13px; color:#48566a; }

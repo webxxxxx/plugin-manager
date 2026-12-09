@@ -175,8 +175,10 @@ function parseOptionalJson(text) {
 function openContinueDialog(run, kind) {
   const isForm = kind === 'form';
   const dialog = openDialog({
-    title: (isForm ? '填写表单并继续 ' : '发送信号并继续 ') + run.run_id,
-    hint: isForm ? '提交后这个暂停节点继续执行。' : '字段由下游引用推导；没有字段时按 JSON 填 payload。',
+    title: '等待数据',
+    hint: isForm
+      ? '填写后提交，节点继续执行。'
+      : '信号' + (run.signal ? ' ' + run.signal : '') + '：字段由下游引用推导；没有字段时按 JSON 填 payload。',
     className: 'run-dialog',
     width: '720px'
   });
@@ -195,7 +197,7 @@ function openContinueDialog(run, kind) {
     body.appendChild(field);
   }
   dialog.body.appendChild(body);
-  const submit = button('提交并继续', '', function () {
+  const submit = button('提交', '', function () {
     try {
       if (isForm) {
         flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/submit', {
@@ -1910,25 +1912,37 @@ function runControls(run) {
   return box;
 }
 
+// 暂停面板的标题与副标题（#835）：标题只表达「在等什么」，信号名/原因放副标题。
+function pauseHeading(title, hint) {
+  const head = flowEl('div', 'run-pause-head');
+  head.appendChild(flowEl('h4', 'run-pause-title', title));
+  if (hint) head.appendChild(flowEl('p', 'run-pause-hint', hint));
+  return head;
+}
+
+// 内嵌面板的取消：清空输入，不向控制面发任何请求（#835）。
+function cancelPausePanel(panel) {
+  panel.querySelectorAll('input, textarea, select').forEach(function (el) { el.value = ''; });
+  toast('已取消，未做任何处理', 'info');
+}
+
 function pausePanel(run) {
   const panel = flowEl('div', 'run-pause');
+  const actions = flowEl('div', 'run-pause-actions');
   if (run.pause_reason === 'gate') {
-    panel.appendChild(flowEl('p', 'run-pause-title', '人工审批：批准后这个 gate 继续执行。'));
-    const approve = button('批准', '', function () { approveRun(run); });
-    panel.appendChild(approve);
+    panel.appendChild(pauseHeading('等待审批', '批准后这个 gate 继续执行。'));
+    actions.appendChild(button('提交', '', function () { approveRun(run); }));
   } else if (run.pause_reason === 'wait_input') {
-    panel.appendChild(flowEl('p', 'run-pause-title', '人工表单：按 form schema 填写并提交。'));
+    panel.appendChild(pauseHeading('等待数据', '按 form schema 填写并提交。'));
     panel.appendChild(runFormFields(run.form));
-    const submit = button('提交表单', '', function () { submitRunForm(run); });
-    panel.appendChild(submit);
+    actions.appendChild(button('提交', '', function () { submitRunForm(run); }));
   } else if (run.pause_reason === 'wait') {
-    panel.appendChild(flowEl('p', 'run-pause-title', '等待信号' + (run.signal ? '：' + run.signal : '') + '。'));
+    panel.appendChild(pauseHeading('等待数据', '信号' + (run.signal ? ' ' + run.signal : '') + '：字段由下游引用推导，数字/布尔/对象按 JSON 输入。'));
     const schema = run.signal_schema;
     if (schema && schema.properties && Object.keys(schema.properties).length) {
       // 字段由引擎从下游引用推导（#828）；值按 JSON 解析，解析不了按字符串。
-      panel.appendChild(flowEl('p', 'flow-hint', 'payload 字段由下游引用推导；数字、布尔与对象按 JSON 输入。'));
       panel.appendChild(runFormFields(schema));
-      panel.appendChild(button('发送信号', '', function () { signalRunForm(run, panel); }));
+      actions.appendChild(button('提交', '', function () { signalRunForm(run, panel); }));
     } else {
       const payloadField = flowEl('label', 'flow-field');
       payloadField.appendChild(flowEl('span', 'flow-field-name', 'payload（JSON，可留空）'));
@@ -1936,22 +1950,26 @@ function pausePanel(run) {
       payload.dataset.signalPayload = '1';
       payloadField.appendChild(payload);
       panel.appendChild(payloadField);
-      panel.appendChild(button('发送信号', '', function () { signalRun(run, payload); }));
+      actions.appendChild(button('提交', '', function () { signalRun(run, payload); }));
     }
   } else if (run.pause_reason === 'interrupted') {
-    panel.appendChild(flowEl('p', 'run-pause-title', '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
+    panel.appendChild(pauseHeading('等待裁决', '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
     panel.appendChild(recoverFields(run));
-    panel.appendChild(button('执行恢复', '', function () { recoverRun(run); }));
+    actions.appendChild(button('提交', '', function () { recoverRun(run); }));
   } else if (run.pause_reason === 'manual') {
-    panel.appendChild(flowEl('p', 'run-pause-title', '手动暂停：点上方「恢复运行」继续执行。'));
+    panel.appendChild(pauseHeading('已暂停', '手动暂停：点上方「恢复运行」继续执行。'));
   } else if (run.pause_reason === 'journal_limit') {
     // 上限现场由 daemon 的 journal store 给（events/bytes/先到的阈值），
     // 压缩后由同一个控制方法直接继续，不需要再点一次恢复。
-    panel.appendChild(flowEl('p', 'run-pause-title',
+    panel.appendChild(pauseHeading('journal 超限',
       'journal 达到保留上限（' + journalLimitText(run.journal_limit) + '）：压缩 journal 后继续执行。'));
-    panel.appendChild(button('压缩 journal 并继续', '', function () { compactRun(run); }));
+    actions.appendChild(button('提交', '', function () { compactRun(run); }));
   } else {
-    panel.appendChild(flowEl('p', 'run-pause-title', '暂停原因未知；先刷新查看控制面状态。'));
+    panel.appendChild(pauseHeading('暂停原因未知', '先刷新查看控制面状态。'));
+  }
+  if (actions.childElementCount) {
+    actions.appendChild(button('取消', 'ghost', function () { cancelPausePanel(panel); }));
+    panel.appendChild(actions);
   }
   return panel;
 }
