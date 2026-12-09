@@ -1376,7 +1376,10 @@ function run() {
     editState.closeMapDialog();
     const formRow = editState.render().inspector;
     assert.ok(formRow.includes('data-action="map-key-name"'), "the form key commits from its text box");
-    assert.ok(formRow.includes(">表达式<"), "the mode box shows short Chinese labels");
+    assert.ok(
+      formRow.includes('<option value="expression">表达式</option>'),
+      "the mode box shows short Chinese labels"
+    );
     assert.equal(editState.renameMapKey(editNode.id, "in", "url2", ""), false, "empty name is rejected");
     assert.ok(editState.error, "a rejected form rename reports an error");
     assert.ok(

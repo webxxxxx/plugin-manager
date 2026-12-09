@@ -3757,7 +3757,7 @@ const CHECKS = [
         'data-action="map-key-name"',
         'data-role="map-key-name"',
         "fv4-map-key-input",
-        "mappingModeOptions(mode)",
+        "MAPPING_MODE_LABELS",
       ]) {
         if (!formRow.includes(needle)) throw new Error("表单字段名不是常驻文本框: " + needle);
       }

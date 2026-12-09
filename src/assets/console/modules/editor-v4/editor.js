@@ -324,9 +324,8 @@
     return true;
   }
 
-  /// 取被点的那个改名行里的输入框（#880）：全局 `querySelector` 会先命中
-  /// 背后属性表单里的同名输入框（`#fv4Inspector` 排在 `#fv4MapDialog` 前面），
-  /// 于是提交的是旧名字，改了个寂寞。
+  /// 取被点的那个改名行里的输入框（#880）：改名只在弹框里发生（#889 之后属性
+  /// 表单的字段名是常驻文本框），按行取，别用全局 `querySelector`。
   function keyEditInputNear(source) {
     if (!source) return null;
     if (source.matches && source.matches('input[data-role="map-key-edit"]')) return source;
@@ -341,12 +340,8 @@
     var name = input.value;
     if (!state().commitKeyEdit(name)) {
       state().setKeyEditName(name);
-      var scope = input.closest('.fv4-map-key-edit');
-      var wasDialog = !!(scope && scope.closest('#fv4MapDialog'));
       render();
-      var again = document.querySelector(
-        (wasDialog ? '#fv4MapDialog ' : '#fv4Inspector ') + 'input[data-role="map-key-edit"]'
-      );
+      var again = document.querySelector('#fv4MapDialog input[data-role="map-key-edit"]');
       if (again) {
         again.focus();
         again.setSelectionRange(again.value.length, again.value.length);
