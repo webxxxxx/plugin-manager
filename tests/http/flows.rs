@@ -1392,8 +1392,20 @@ fn a_pruned_output_is_flagged_in_the_view_and_its_blob_is_a_404() {
         json!({"done": true}),
         "run 输出保留"
     );
-    // 文件已按 prune 事件回收：同一 digest 的端点返回 404。
-    assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
+    // prune 事件先落盘、blob 文件随后回收；控制面投影可能先看到 pruned，
+    // 因此有界等待端点转 404，避免把 GC 的短窗口当成失败。
+    wait_until_within(
+        &sandbox,
+        "pruned blob was never removed",
+        Duration::from_secs(5),
+        || blob_endpoint(&address, &run, &digest).status == 404,
+        || {
+            format!(
+                "last status: {}",
+                blob_endpoint(&address, &run, &digest).status
+            )
+        },
+    );
 }
 
 /// `flow_retention_loop_items = none`：迭代边界（map 每项 / recursion 每帧）
