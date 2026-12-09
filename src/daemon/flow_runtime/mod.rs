@@ -700,8 +700,9 @@ impl FlowRuntime {
 
     /// roster：active + 已结束，按 run id 倒序（id 以毫秒时间戳开头）。
     ///
-    /// 列表是摘要：只带状态与 blob 引用，不带输出与 preview（[`RunView::trim_for_list`]）。
-    /// 一页几十条完整视图会把 1 MiB 本机管理帧撑破；完整输出用 `flow.runs.get`。
+    /// 列表是 roster：只带状态、暂停元数据、触发器与 blob 引用，不带节点表、
+    /// 输入与输出（[`RunView::trim_for_list`]）。一页 `limit` 可到 1000，完整
+    /// 视图会把 1 MiB 本机管理帧撑破；完整投影用 `flow.runs.get`。
     pub fn runs(&self, flow: Option<&str>, limit: usize) -> Vec<RunView> {
         let mut rows: Vec<RunView> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();

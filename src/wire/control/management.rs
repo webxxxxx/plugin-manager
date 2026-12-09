@@ -373,7 +373,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_runs_list",
-        description: "列出最近的 run（摘要：状态与节点状态，不含输出；完整输出用 svcd.flow_run 或 blob 引用读回）。",
+        description: "列出最近的 run（roster：状态、暂停元数据与触发器，不含节点表、输入与输出；完整投影用 svcd.flow_run）。",
         input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}}}"#,
         method: "flow.runs.list",
         tier: Endpoint::User,
