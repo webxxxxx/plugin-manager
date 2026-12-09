@@ -127,7 +127,7 @@ function writeFlow(daemon, doc) {
 }
 
 function journalFiles(daemon) {
-  const jdir = path.join(daemon.dir, 'data', 'flow-runs-v4');
+  const jdir = path.join(daemon.dir, 'data', 'run', 'flow');
   if (!fs.existsSync(jdir)) return [];
   return fs.readdirSync(jdir).filter((name) => name.endsWith('.journal.1.jsonl')).map((name) => path.join(jdir, name));
 }

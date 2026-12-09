@@ -70,12 +70,12 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 
 ## 6. journal、恢复与清理
 
-- 每条 run 一个或多个 append-only 事件段（`<data>/flow-runs-v4/<run>.journal.<seq>.jsonl`），
+- 每条 run 一个或多个 append-only 事件段（`<data>/run/flow/<run>.journal.<seq>.jsonl`），
   加 `<run>.journal.meta` 与 `<run>.snapshot.<seq>.json`；单条事件上限由
   `flow_journal_max_event_bytes` 配置（默认 64 KiB，run 创建时写进 meta）。
 - 输出 blob 投影（#798）：`node.succeeded` / `run.succeeded` 的输出序列化后超过
   `flow_output_inline_bytes`（默认 8 KiB，0 = 一律 blob）时，完整值先写成内容寻址
-  blob `<data>/flow-runs-v4/<run>/blobs/<sha256 hex>`（临时文件 + fsync + rename，
+  blob `<data>/run/flow/<run>/blobs/<sha256 hex>`（临时文件 + fsync + rename，
   Unix 同时 fsync 目录，与 journal 自身同一落盘强度）；事件与 run 视图只留
   `blob: {id, bytes}` + preview（默认前 8 KiB），未超限仍内联成 `output`。
 - 内联还要装得进单事件上限：`flow_output_inline_bytes` 与

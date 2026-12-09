@@ -587,7 +587,7 @@ fn clearing_a_deleted_child_journal_blocks_retry_and_allows_recovery() {
     if let Some(mut child) = sandbox.daemon.take() {
         let _ = child.wait();
     }
-    let runs_dir = sandbox.data.join("flow-runs-v4");
+    let runs_dir = sandbox.data.join("run").join("flow");
     assert!(
         runs_dir.join(format!("{child_run}.journal.meta")).is_file(),
         "{}",

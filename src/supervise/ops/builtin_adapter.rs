@@ -29,6 +29,11 @@ pub struct BuiltinLauncher {
 
 impl BuiltinLauncher {
     pub fn new(paths: Option<Arc<Paths>>) -> BuiltinLauncher {
+        // 上一次进程被外部终止时执行不到 script 的 cleanup；装配时扫一遍旧
+        // `.svcd-script-*`（跳过当前 pid），让 flow/插件 data 目录不留垃圾。
+        if let Some(paths) = &paths {
+            builtin_script::sweep_stale_outputs(paths);
+        }
         BuiltinLauncher { paths }
     }
 }
@@ -217,9 +222,12 @@ impl BuiltinWire {
         if self.contract.id.as_str() == "script" {
             ensure_caller_root(&caller_root)?;
             let script_cwd = caller_root.as_deref().or(self.script_cwd.as_deref());
+            // 输出文件落 <data>/temp；caller 的 data 目录只作脚本工作区。
+            let output_dir = self.paths.as_deref().map(|paths| paths.temp_dir.as_path());
             return builtin_script::dispatch(
                 &roots,
                 script_cwd,
+                output_dir,
                 capability,
                 arguments,
                 timeout,
@@ -791,7 +799,7 @@ mod tests {
         if let Some(spec) = service.impl_ref.as_mut() {
             spec.binding = json!({
                 "roots": [],
-                "data": data,
+                "data": data.clone(),
                 "cwd": dir.0.join("data").join("temp"),
             });
         }
@@ -815,6 +823,22 @@ mod tests {
             .expect("run")
         {
             Reply::Value(value) => assert_eq!(value["code"], 0, "{value}"),
+        }
+        // 捕获文件不留到调用之后，也不再写进 caller 的 data 目录。
+        for leftover in ["temp", "flows/demo/data"] {
+            let directory = data.join(leftover);
+            let names: Vec<String> = std::fs::read_dir(&directory)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            name.starts_with(".svcd-script-").then_some(name)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert!(names.is_empty(), "{leftover}: {names:?}");
         }
     }
 
