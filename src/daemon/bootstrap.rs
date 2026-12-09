@@ -235,8 +235,12 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
             }
             #[cfg(not(unix))]
             {
-                warn!("HTTP API disabled: {}", error);
-                None
+                // 绑不上端口就不再启动：以前只警告后继续，daemon 会以
+                // 「进程在、IPC 活、HTTP 死」的状态跑着，`svcd status` 还报
+                // running，控制台却永远打不开（#862）。现在让启动直接失败，
+                // 由 `svcd start` 把错误报给操作员。
+                error!("cannot bind HTTP listener: {}", error);
+                return 1;
             }
         }
     };
