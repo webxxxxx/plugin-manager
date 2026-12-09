@@ -26,14 +26,14 @@ use crate::flow::runlog::RunLog;
 use crate::flow::validate;
 use crate::platform::test_support::TempDir;
 
-const AT: u64 = 1_700_000_000_000;
+pub(super) const AT: u64 = 1_700_000_000_000;
 
-struct FakeClock {
+pub(super) struct FakeClock {
     now: Rc<Cell<u64>>,
 }
 
 impl FakeClock {
-    fn new(now: u64) -> FakeClock {
+    pub(super) fn new(now: u64) -> FakeClock {
         FakeClock {
             now: Rc::new(Cell::new(now)),
         }
@@ -54,7 +54,7 @@ impl Clock for FakeClock {
     }
 }
 
-fn config() -> JournalConfig {
+pub(super) fn config() -> JournalConfig {
     let mut config = JournalConfig::default();
     config.limit.max_events = 0;
     config.limit.max_bytes = 0;
@@ -75,7 +75,7 @@ fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
     (doc, plan)
 }
 
-fn bindings(entries: &[(&str, &str)]) -> Value {
+pub(super) fn bindings(entries: &[(&str, &str)]) -> Value {
     let mut map = serde_json::Map::new();
     for (uses, provider) in entries {
         map.insert(uses.to_string(), json!({"provider": provider}));
@@ -83,7 +83,7 @@ fn bindings(entries: &[(&str, &str)]) -> Value {
     Value::Object(map)
 }
 
-fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
+pub(super) fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
     RunLog::create(
         store,
         "r-1",
@@ -101,7 +101,7 @@ fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
     .expect("run log")
 }
 
-fn echo() -> ProviderDecl {
+pub(super) fn echo() -> ProviderDecl {
     decl("test:echo", "echo@1", Effect::Read, true, false)
 }
 
@@ -990,10 +990,10 @@ fn a_sequence_region_crashed_mid_body_is_redispatched() {
 
 /// 第一次 provider 调用返回前请求暂停；记录派发次数，用来断言「已派发的
 /// 调用收尾后不再发起下一次调用」。
-struct PauseOnFirstCall {
-    set: ProviderSet,
-    pause: Pause,
-    calls: usize,
+pub(super) struct PauseOnFirstCall {
+    pub(super) set: ProviderSet,
+    pub(super) pause: Pause,
+    pub(super) calls: usize,
 }
 
 impl CapabilityRouter for PauseOnFirstCall {
@@ -1019,7 +1019,7 @@ impl CapabilityRouter for PauseOnFirstCall {
     }
 }
 
-fn two_task_doc() -> (FlowDoc, Plan) {
+pub(super) fn two_task_doc() -> (FlowDoc, Plan) {
     doc(
         json!([
             {"id": "first", "kind": "task", "uses": "echo@1"},
@@ -1068,8 +1068,8 @@ fn an_operator_pause_stops_before_the_next_dispatch_and_resumes() {
     let paused = drive(&mut log, &doc, &plan, &mut router, &mut env).expect("pause");
     assert_eq!(paused.status, RunStatus::Paused);
     assert_eq!(paused.pause_reason, Some(PauseReason::Manual));
-    // 暂停发生在派发边界：没有具体节点，也没有等待令牌。
-    assert_eq!(paused.pause_node, None);
+    // 暂停发生在派发边界：记下那个没被派发的节点（#882），没有等待令牌。
+    assert_eq!(paused.pause_node.as_deref(), Some("second"));
     assert_eq!(paused.wait_id, None);
     // 已派发的节点成功；下一个节点连 `node.started` 都没写。
     assert_eq!(paused.nodes["first"].state, NodeState::Succeeded);

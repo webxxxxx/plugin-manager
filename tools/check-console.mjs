@@ -4265,6 +4265,27 @@ const CHECKS = [
     },
   },
   {
+    id: "run-detail-drops-the-journal-sequence",
+    run(page) {
+      // #882：`last_seq` 是 SSE 续传用的内部字段，运行详情不给运维看；删除
+      // 运行记录的功能要留着（终态可见）。
+      const meta = functionBody(page, "runMeta");
+      if (meta.includes("最后事件") || meta.includes("run.last_seq")) {
+        throw new Error("运行详情又把 journal 事件序号显示出来了");
+      }
+      const controls = functionBody(page, "runControls");
+      if (!controls.includes("删除运行记录")) {
+        throw new Error("运行详情丢了删除运行记录");
+      }
+    },
+    mutate(page) {
+      return page.replace(
+        "metaField(list, '状态'",
+        "metaField(list, '最后事件', String(run.last_seq));\n  metaField(list, '状态'",
+      );
+    },
+  },
+  {
     id: "run-detail-shows-nodes-and-errors",
     run(page) {
       const detail = functionBody(page, "renderRunDetail");

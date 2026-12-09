@@ -16,7 +16,7 @@ use crate::flow::runlog::RunLog;
 
 use super::subflow::reattached_child;
 use super::{
-    append_manual_pause, find_node, human_timeout, logical_node_id, wait_wake, Drive, EngineError,
+    find_node, human_timeout, logical_node_id, manual_pause, wait_wake, Drive, EngineError,
     NodePlan, Pause, Prepared,
 };
 
@@ -117,7 +117,12 @@ pub(super) fn enter_running(
                     // paused(manual)，之后只有 continue 能放行。
                     if env.pause.as_ref().is_some_and(Pause::is_paused) {
                         log.append(EventKind::RunResumed, env.clock.now_ms())?;
-                        append_manual_pause(log, env.clock.now_ms())?;
+                        // 定时等待期间被手动暂停：暂停节点就是等着的那个节点（#882）。
+                        manual_pause::append(
+                            log,
+                            env.clock.now_ms(),
+                            log.view().pause_node.clone(),
+                        )?;
                         log.commit()?;
                         return Ok(false);
                     }

@@ -51,6 +51,7 @@ use super::stream::StreamSink;
 mod error;
 mod execute;
 mod limit;
+mod manual_pause;
 mod recovery;
 mod retention;
 mod scope;
@@ -298,33 +299,6 @@ impl<'a> Drive<'a> {
     }
 }
 
-/// 操作员暂停的 `run.paused`：暂停发生在派发边界，没有具体节点。
-///
-/// 事件只写一次：`run.paused` 只能从 `running` 转移过来，所以不在运行态时
-/// 直接返回；重复进入 `drive` 不会重复记暂停（写两次是状态机错误）。
-fn append_manual_pause(log: &mut RunLog, epoch_ms: u64) -> Result<(), LogError> {
-    if log.view().status != RunStatus::Running {
-        return Ok(());
-    }
-    log.append(
-        EventKind::RunPaused(RunPaused {
-            reason: PauseReason::Manual,
-            node: None,
-            wait_id: None,
-            form: None,
-            deadline_ms: None,
-            signal: None,
-            signal_schema: None,
-            child_run: None,
-            child_wait_id: None,
-            journal_limit: None,
-        }),
-        epoch_ms,
-    )?;
-    log.commit()?;
-    Ok(())
-}
-
 /// 把 run 推进到下一次暂停或终态。
 ///
 /// `queued` 解析绑定并开跑；`paused` 处理到点/超时/已结算的暂停；
@@ -342,7 +316,10 @@ pub fn drive<R: CapabilityRouter>(
     // 操作员暂停：run 还在 `running` 就先把整条 run 停进 `paused(manual)`，
     // 不做任何新的解析或派发。已经派发的调用已经在上一次 `drive` 里收尾。
     if log.view().status == RunStatus::Running && env.pause.as_ref().is_some_and(Pause::is_paused) {
-        append_manual_pause(log, env.clock.now_ms()).map_err(EngineError::Log)?;
+        // 一次节点都还没派发就暂停（「第一步就点了暂停」）：记入口节点，
+        // 不然界面只能显示 `--`（#882）。
+        let node = manual_pause::entry_node(doc, plan, log.view());
+        manual_pause::append(log, env.clock.now_ms(), node).map_err(EngineError::Log)?;
         return Ok(log.view().clone());
     }
 
@@ -1665,7 +1642,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         // 在飞节点；`run.paused(manual)` 只写这一次，`NodeError::Paused` 沿
         // run_graph → execute 把控制权交回调用方。
         if self.pause_requested() {
-            append_manual_pause(self.log, self.clock.now_ms())?;
+            // 边界上的这个节点就是「暂停在哪」：它还没写 `node.started`。
+            manual_pause::append(self.log, self.clock.now_ms(), Some(node.id().to_string()))?;
             return Err(NodeError::Paused);
         }
         match node {
@@ -2437,9 +2415,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             if self.cancelled() {
                 return Err(NodeError::Fatal(EngineError::Cancelled));
             }
-            // 操作员暂停：上一个 child 已经收尾（终态或暂停），不再开下一条。
+            // 操作员暂停：上一个 child 已经收尾（终态或暂停），不再开下一条；
+            // 暂停节点记 subflow 节点本身（#882）。
             if self.pause_requested() {
-                append_manual_pause(self.log, self.clock.now_ms())?;
+                manual_pause::append(self.log, self.clock.now_ms(), Some(id.clone()))?;
                 return Err(NodeError::Paused);
             }
             remaining -= 1;
@@ -2884,9 +2863,10 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 return Err(NodeError::Fatal(EngineError::Cancelled));
             }
             // 操作员暂停：上一次 attempt 已经收尾（成功就返回了，失败则写在
-            // `node.attempt_failed` 里），下一次派发前停整条 run。
+            // `node.attempt_failed` 里），下一次派发前停整条 run；暂停节点记
+            // 这个任务节点（#882）。
             if self.pause.is_some_and(Pause::is_paused) {
-                append_manual_pause(self.log, self.clock.now_ms())?;
+                manual_pause::append(self.log, self.clock.now_ms(), Some(id.clone()))?;
                 return Err(NodeError::Paused);
             }
             self.start(&event, attempt, admission.clone())?;
@@ -3332,6 +3312,8 @@ mod tests;
 #[cfg(test)]
 mod journal_limit_tests;
 
+#[cfg(test)]
+mod manual_pause_tests;
 #[cfg(test)]
 mod pause_tests;
 

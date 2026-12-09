@@ -1952,7 +1952,7 @@ function jsonPreview(value) {
 function runMeta(run) {
   const list = flowEl('dl', 'run-meta');
   metaField(list, '状态', RUN_STATE_TEXT[run.status] || run.status);
-  metaField(list, '最后事件', String(run.last_seq));
+  // 事件序号（`last_seq`）只是 SSE 续传的内部字段，运维看不出用途（#882）。
   metaField(list, '暂停原因', run.pause_reason ? (PAUSE_TEXT[run.pause_reason] || run.pause_reason) : '--');
   metaField(list, '暂停节点', run.pause_node || '--');
   // journal 上限现场（#800）：events/bytes/cause 原样来自 RunView.journal_limit。

@@ -369,7 +369,8 @@ fn an_operator_pause_stops_before_the_second_node_and_continue_finishes() {
 
     let paused = harness.serve(&run, |view| view.status == RunStatus::Paused);
     assert_eq!(paused.pause_reason, Some(PauseReason::Manual));
-    assert_eq!(paused.pause_node, None);
+    // 暂停在派发边界：节点记「下一个没派发的节点」（#882）。
+    assert_eq!(paused.pause_node.as_deref(), Some("second"));
     assert_eq!(paused.nodes["first"].state, NodeState::Succeeded);
     assert!(
         !paused.nodes.contains_key("second"),
