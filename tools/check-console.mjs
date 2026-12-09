@@ -4299,11 +4299,11 @@ const CHECKS = [
         throw new Error("暂停表单不是一行两列布局");
       }
       const dialog = functionBody(page, "openContinueDialog");
-      for (const needle of ["'等待数据'", "button('关闭'"]) {
+      for (const needle of ["'等待数据'", "button('关闭'", "run.signal"]) {
         if (!dialog.includes(needle)) throw new Error("continue dialog lost " + needle);
       }
-      if (dialog.includes("hint:")) {
-        throw new Error("等待数据弹框还带着说明文字");
+      if (dialog.includes("字段由下游引用推导")) {
+        throw new Error("等待数据弹框还带着通用说明文字");
       }
       return "暂停表单一行一字段、标题用等待审批/等待数据，提交与取消（弹框关闭）";
     },

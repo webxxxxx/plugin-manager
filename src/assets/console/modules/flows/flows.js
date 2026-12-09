@@ -176,6 +176,7 @@ function openContinueDialog(run, kind) {
   const isForm = kind === 'form';
   const dialog = openDialog({
     title: '等待数据',
+    hint: run.signal ? '信号 ' + run.signal : undefined,
     className: 'run-dialog',
     width: '720px'
   });
@@ -1931,7 +1932,7 @@ function pausePanel(run) {
     panel.appendChild(runFormFields(run.form));
     actions.appendChild(button('提交', '', function () { submitRunForm(run); }));
   } else if (run.pause_reason === 'wait') {
-    panel.appendChild(pauseHeading('等待数据'));
+    panel.appendChild(pauseHeading('等待数据', run.signal ? '信号 ' + run.signal : undefined));
     const schema = run.signal_schema;
     if (schema && schema.properties && Object.keys(schema.properties).length) {
       // 字段由引擎从下游引用推导（#828）；值按 JSON 解析，解析不了按字符串。
