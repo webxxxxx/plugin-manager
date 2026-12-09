@@ -197,6 +197,20 @@ HTTP 两个入口共用这个方法：`DELETE /api/v1/runs`（全部 flow）与
 `DELETE /api/v1/flows/{id}/runs`（按流）。按流清空只处理那条流，别的流既不
 删也不报。
 
+### 10.1 删除定义时的运行数据
+
+`DELETE /api/v1/flows/{id}` 把该定义的运行数据一起收口：先 `FlowStore::exists`
+（只 stat 文件）确认定义存在（不存在 404，不碰同 id 的孤儿 run；损坏的定义
+也能删），再 `FlowRuntime::runs_of_flow`
+分拣（读不出的 journal 无法归因，跳过并记一条 warn）；有任一未终态 run 时
+409，detail 列 run id，定义与运行数据都不动。否则逐条 `FlowRuntime::delete`
+删除终态 run（journal、`<run>.flow.json` 快照、
+`<run>.parent` 旁注、blobs），再删定义，返回 `{deleted, runs_deleted}`。
+删 journal 失败会中止删定义，避免「定义没了、journal 还在」的半状态。
+
+直接删除定义文件（daemon 离线或外部操作）不经过这条 API，仍按 pinned doc
+恢复；API 的 409 只保护「通过控制面删定义且还有活动 run」这一种输入。
+
 ### 11. 触发器开关（armed）
 
 「启用/停用」在 v4 是每条 flow 的旁路配置：`<data>/flows/<id>.config.json`，

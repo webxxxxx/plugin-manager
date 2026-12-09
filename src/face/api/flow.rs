@@ -218,7 +218,8 @@ impl ApiFace {
         )
     }
 
-    /// `DELETE /api/v1/flows/{id}`：删除定义本身；run 记录不在这里删。
+    /// `DELETE /api/v1/flows/{id}`：删除定义与该 flow 的终态 run（journal、
+    /// snapshot、parent 旁注、blob）；有未结束 run 时 409，定义与运行数据都不动。
     pub(super) fn flow_delete(&self, call: &ApiCall<'_>) -> Response {
         flow_rpc(
             self,

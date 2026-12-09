@@ -228,6 +228,26 @@ fn run_record(address: &str, run: &str) -> Value {
     request(address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body
 }
 
+/// 等终态的 prune 投影出现：`run.succeeded` 先提交，`output.pruned` 与 blob
+/// GC 之后才落盘；并行/慢盘下直接断言 `pruned` 会撞这个短窗口。
+fn wait_for_pruned(sandbox: &Sandbox, address: &str, run: &str, node: &str) -> Value {
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("run {run} never reported pruned {node}"),
+        Duration::from_secs(10),
+        || {
+            *last.borrow_mut() = run_record(address, run);
+            let view = last.borrow();
+            view["pruned"] == json!(true)
+                && view["nodes"][node]["pruned"] == json!(true)
+                && view["nodes"][node]["blob"].is_null()
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    last.into_inner()
+}
+
 fn wait_for_run(sandbox: &Sandbox, address: &str, run: &str, want: &str) -> Value {
     let last = std::cell::RefCell::new(Value::Null);
     wait_until_within(
@@ -1376,7 +1396,8 @@ fn a_pruned_output_is_flagged_in_the_view_and_its_blob_is_a_404() {
     );
     assert_eq!(submitted.status, 202, "{}", submitted.body);
 
-    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    wait_for_run(&sandbox, &address, &run, "succeeded");
+    let finished = wait_for_pruned(&sandbox, &address, &run, "big");
     assert_eq!(finished["pruned"], json!(true), "{finished}");
     let big = &finished["nodes"]["big"];
     assert_eq!(big["pruned"], json!(true), "{big}");
@@ -1392,8 +1413,20 @@ fn a_pruned_output_is_flagged_in_the_view_and_its_blob_is_a_404() {
         json!({"done": true}),
         "run 输出保留"
     );
-    // 文件已按 prune 事件回收：同一 digest 的端点返回 404。
-    assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
+    // prune 事件先落盘、blob 文件随后回收；控制面投影可能先看到 pruned，
+    // 因此有界等待端点转 404，避免把 GC 的短窗口当成失败。
+    wait_until_within(
+        &sandbox,
+        "pruned blob was never removed",
+        Duration::from_secs(5),
+        || blob_endpoint(&address, &run, &digest).status == 404,
+        || {
+            format!(
+                "last status: {}",
+                blob_endpoint(&address, &run, &digest).status
+            )
+        },
+    );
 }
 
 /// `flow_retention_loop_items = none`：迭代边界（map 每项 / recursion 每帧）
@@ -1510,7 +1543,8 @@ fn iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404() {
         );
         assert_eq!(submitted.status, 202, "{}", submitted.body);
 
-        let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+        wait_for_run(&sandbox, &address, &run, "succeeded");
+        let finished = wait_for_pruned(&sandbox, &address, &run, &big_key);
         assert_eq!(finished["pruned"], json!(true), "{finished}");
         let big = &finished["nodes"][big_key.as_str()];
         assert_eq!(big["pruned"], json!(true), "{big}");
@@ -1522,7 +1556,188 @@ fn iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404() {
             "preview 保留（v1 口径）：{big}"
         );
         assert_eq!(view_output(&finished), want_output, "{finished}");
-        // 文件已按迭代边界的 prune 事件回收。
-        assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
+        // 文件已按迭代边界的 prune 事件回收；GC 在事件落盘之后，短窗口内有界等。
+        wait_until_within(
+            &sandbox,
+            "iteration-pruned blob was never removed",
+            Duration::from_secs(5),
+            || blob_endpoint(&address, &run, &digest).status == 404,
+            || {
+                format!(
+                    "last status: {}",
+                    blob_endpoint(&address, &run, &digest).status
+                )
+            },
+        );
     }
+}
+
+/// 删除定义会连同该流的终态 run 一起删：run 视图 404、journal/快照/blob
+/// 消失；再删一次是 404，不会误删别的流。
+#[test]
+fn deleting_a_definition_removes_its_finished_runs_and_journals() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "hello", &big_value_flow("hello"), None).status,
+        200
+    );
+
+    let mut runs = Vec::new();
+    let mut digests = Vec::new();
+    for _ in 0..2 {
+        let started = start_run(&address, "hello", json!({}));
+        assert_eq!(started.status, 202, "{}", started.body);
+        let run = started.body["run_id"].as_str().expect("run_id").to_string();
+        let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+        digests.push(blob_digest(&finished["nodes"]["big"]));
+        runs.push(run);
+    }
+    let runs_dir = sandbox.data.join("run").join("flow");
+    for run in &runs {
+        assert!(
+            runs_dir.join(format!("{run}.journal.meta")).is_file(),
+            "{run} journal meta"
+        );
+        assert!(
+            runs_dir.join(format!("{run}.flow.json")).is_file(),
+            "{run} 快照"
+        );
+        assert!(runs_dir.join(run).join("blobs").is_dir(), "{run} blob 目录");
+    }
+
+    let deleted = request(&address, "DELETE", "/api/v1/flows/hello", "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["deleted"], json!(true), "{}", deleted.body);
+    assert_eq!(deleted.body["runs_deleted"], json!(2), "{}", deleted.body);
+    for (run, digest) in runs.iter().zip(&digests) {
+        assert_eq!(
+            request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+            404
+        );
+        assert!(
+            !runs_dir.join(format!("{run}.journal.meta")).exists(),
+            "{run} journal 应删除"
+        );
+        assert!(
+            !runs_dir.join(format!("{run}.flow.json")).exists(),
+            "{run} 快照应删除"
+        );
+        assert!(!runs_dir.join(run).exists(), "{run} blob 目录应删除");
+        assert_eq!(
+            blob_endpoint(&address, run, digest).status,
+            404,
+            "{run} blob 端点"
+        );
+    }
+    assert!(run_ids(&address, "hello").is_empty());
+    assert_eq!(definition(&address, "hello").status, 404);
+    assert_eq!(
+        request(&address, "DELETE", "/api/v1/flows/hello", "", b"").status,
+        404
+    );
+}
+
+/// 损坏/无法解析的定义也应该能删掉：存在性按文件 stat 判断，不解析内容。
+#[test]
+fn a_corrupt_definition_can_still_be_deleted() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let flows = sandbox.data.join("flows");
+    fs::create_dir_all(&flows).expect("flows dir");
+    fs::write(flows.join("broken.json"), b"{ not json").expect("corrupt definition");
+
+    let deleted = request(&address, "DELETE", "/api/v1/flows/broken", "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["runs_deleted"], json!(0), "{}", deleted.body);
+    assert!(!flows.join("broken.json").exists());
+    assert_eq!(definition(&address, "broken").status, 404);
+}
+
+/// 定义文件已经不存在时 DELETE 是 404，且不能顺手清掉同 id 的孤儿 run。
+#[test]
+fn a_missing_definition_does_not_delete_its_orphan_runs() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "hello", &task_flow("hello"), None).status,
+        200
+    );
+    let started = start_run(&address, "hello", svcd("services@0"));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &run, "succeeded");
+
+    fs::remove_file(sandbox.data.join("flows").join("hello.json"))
+        .expect("remove definition outside the API");
+    let missing = request(&address, "DELETE", "/api/v1/flows/hello", "", b"");
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        200
+    );
+    assert!(
+        sandbox
+            .data
+            .join("run")
+            .join("flow")
+            .join(format!("{run}.journal.meta"))
+            .is_file(),
+        "孤儿 run 的 journal 不该被 404 顺手删掉"
+    );
+}
+
+/// 有未结束的 run 时删除定义被拒绝：定义与 run 都不动；取消后再删成功。
+#[test]
+fn deleting_a_definition_with_an_unfinished_run_is_refused() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "gate", &human_flow("gate"), None).status,
+        200
+    );
+    let started = start_run(&address, "gate", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &run, "paused");
+
+    let refused = request(&address, "DELETE", "/api/v1/flows/gate", "", b"");
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body["error"]["code"], "conflict",
+        "{}",
+        refused.body
+    );
+    let detail = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{}", refused.body));
+    assert!(detail.contains(&run), "{detail}");
+    assert_eq!(definition(&address, "gate").status, 200);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        200
+    );
+
+    let cancelled = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/cancel?reason=test"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(cancelled.status, 202, "{}", cancelled.body);
+    wait_for_run(&sandbox, &address, &run, "cancelled");
+
+    let deleted = request(&address, "DELETE", "/api/v1/flows/gate", "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["runs_deleted"], json!(1), "{}", deleted.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        404
+    );
+    assert_eq!(definition(&address, "gate").status, 404);
 }

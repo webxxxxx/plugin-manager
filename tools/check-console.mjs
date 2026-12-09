@@ -3532,16 +3532,50 @@ const CHECKS = [
         throw new Error("the page still carries the wrapper-bug fallback");
       }
       const upload = functionBody(page, "uploadFlowFile");
-      for (const needle of ["JSON.parse(", "openV4Editor(definition, {})"]) {
+      for (const needle of ["JSON.parse(", "importFlowDefinition(definition)"]) {
         if (!upload.includes(needle)) throw new Error("importing a JSON definition lost " + needle);
+      }
+      if (upload.includes("openV4Editor(definition, {})")) {
+        throw new Error("importing still opens the editor before validation");
+      }
+      const imported = functionBody(page, "importFlowDefinition");
+      for (const needle of ["'/api/v1/flows/validate'", "saveImportedFlow(definition)", "openImportedEditor(definition)"]) {
+        if (!imported.includes(needle)) throw new Error("the import path lost " + needle);
+      }
+      const saveImported = functionBody(page, "saveImportedFlow");
+      for (const needle of ["confirmAction(", "putImportedFlow(definition, null)", "putImportedFlow(definition, row.revision || null)"]) {
+        if (!saveImported.includes(needle)) throw new Error("the import save lost " + needle);
+      }
+      const putImported = functionBody(page, "putImportedFlow");
+      for (const needle of ["saveFlowDefinition(definition, revision)", "refreshFlows()"]) {
+        if (!putImported.includes(needle)) throw new Error("the import write lost " + needle);
+      }
+      if (putImported.includes("openV4Editor(")) {
+        throw new Error("the valid import path still opens the editor");
       }
       if (page.includes("openFlowEditor(flow.id)")) {
         throw new Error("the page still opens the v1 node editor");
       }
-      return "new, open and import all hand a flow/2.0 document to the v4 editor";
+      return "new/open go through the v4 editor; a valid JSON import validates and saves directly";
     },
     mutate(page) {
-      return page.replace("openV4Editor(definition, options);", "openFlowEditor(flowId);");
+      return page.replace("importFlowDefinition(definition);", "openV4Editor(definition, {});");
+    },
+  },
+  {
+    id: "flow-import-valid-path-never-opens-the-editor",
+    run(page) {
+      const put = functionBody(page, "putImportedFlow");
+      for (const needle of ["saveFlowDefinition(definition, revision)", "refreshFlows()"]) {
+        if (!put.includes(needle)) throw new Error("the valid import path lost " + needle);
+      }
+      if (put.includes("openImportedEditor(") || put.includes("openV4Editor(")) {
+        throw new Error("the valid import path can fall back to the editor");
+      }
+      return "a validated import writes through saveFlowDefinition and refreshes the list";
+    },
+    mutate(page) {
+      return page.replace("saveFlowDefinition(definition, revision)", "openImportedEditor(definition)");
     },
   },
   {

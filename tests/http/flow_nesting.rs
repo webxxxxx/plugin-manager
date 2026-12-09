@@ -143,11 +143,6 @@ fn kill_and_restart(sandbox: &mut Sandbox) {
     sandbox.start_daemon();
 }
 
-/// 删除一条 flow 的定义（run 记录不动）。
-fn delete_definition(address: &str, id: &str) -> Response {
-    request(address, "DELETE", &format!("/api/v1/flows/{id}"), "", b"")
-}
-
 /// 编排日志全文；子 run 有没有被误判 `flow_missing` 看这里。
 fn flows_log(address: &str) -> String {
     let tail = raw_request(address, "GET", "/api/v1/flows/logs?lines=500", "", b"");
@@ -946,9 +941,21 @@ fn a_restarted_subflow_uses_the_pinned_document_after_the_definition_is_deleted(
     let child_run = paused["child_run"].as_str().expect("child").to_string();
     assert_eq!(child_run, format!("{run}.s.1.pinned-child"));
 
-    // 子流定义在起跑后被删：恢复只能靠子 run 的文档快照。
-    let deleted = delete_definition(&address, "pinned-child");
-    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    // API 删定义会因活动 child run 被拒绝；这里模拟定义文件在 daemon 离线时被
+    // 外部删除，恢复只能靠 child run 起跑时冻结的文档快照。
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+    fs::remove_file(sandbox.data.join("flows").join("pinned-child.json"))
+        .expect("remove pinned-child definition");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
     assert_eq!(
         request(
             &address,
@@ -960,9 +967,6 @@ fn a_restarted_subflow_uses_the_pinned_document_after_the_definition_is_deleted(
         .status,
         404
     );
-
-    kill_and_restart(&mut sandbox);
-    let address = sandbox.wait_for_http();
     let recovered = request_when_ready(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
     assert_eq!(recovered.status, 200, "{}", recovered.body);
     assert_eq!(recovered.body["status"], "paused");
