@@ -180,7 +180,7 @@
           "gate": {
             "$if": [{"$from": "/nodes/gate/out/approved"}, 1000, 0]
           },
-          "signal": {"$if": [{"$exists": "/nodes/pause/out/amount"}, {"$from": "/nodes/pause/out/amount"}, 0]},
+          "signal": {"$if": [{"$and": [{"$exists": "/nodes/pause/out/amount"}, {"$ne": [{"$from": "/nodes/pause/out/amount"}, null]}]}, {"$from": "/nodes/pause/out/amount"}, 0]},
           "total": {
             "$add": [
               {
@@ -206,7 +206,7 @@
                   }
                 ]
               },
-              {"$if": [{"$exists": "/nodes/pause/out/amount"}, {"$from": "/nodes/pause/out/amount"}, 0]}
+              {"$if": [{"$and": [{"$exists": "/nodes/pause/out/amount"}, {"$ne": [{"$from": "/nodes/pause/out/amount"}, null]}]}, {"$from": "/nodes/pause/out/amount"}, 0]}
             ]
           }
         }

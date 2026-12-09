@@ -107,6 +107,8 @@ struct ChildPause {
     form: Option<Value>,
     deadline_ms: Option<u64>,
     signal: Option<String>,
+    /// 子 run 的 wait 暂停从下游引用推导出的 payload 字段（#828），转发给父视图。
+    signal_schema: Option<Value>,
     /// 子 run 因 journal 上限暂停时的现场，原样转发给父视图。
     journal_limit: Option<LimitHit>,
 }
@@ -814,6 +816,7 @@ fn child_pause_of(run_id: &str, view: &RunView) -> Result<ChildPause, EngineErro
         form: view.form.clone(),
         deadline_ms: view.deadline_ms,
         signal: view.signal.clone(),
+        signal_schema: view.signal_schema.clone(),
         journal_limit: view.journal_limit,
     })
 }
@@ -934,7 +937,7 @@ fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
             form: info.form.clone(),
             deadline_ms: info.deadline_ms,
             signal: info.signal.clone(),
-            signal_schema: None,
+            signal_schema: info.signal_schema.clone(),
             child_run: Some(info.child_run.clone()),
             child_wait_id: info.child_wait_id.clone(),
             journal_limit: info.journal_limit,

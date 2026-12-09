@@ -2061,13 +2061,20 @@ function submitRunForm(run) {
   }).catch(function (error) { controlFailed('提交失败', error); });
 }
 
-// wait 的 payload 字段由引擎从下游引用推导（#828）：表单值按 JSON 解析，
-// 数字/布尔/对象保持原类型，解析不了的按字符串。
+// wait 的 payload 字段由引擎从下游引用推导（#828）：gatherFormValues 已经把
+// number/bool/json 控件转成对应类型；只有无类型的文本值再按 JSON 解析一次
+// （"7" → 7），解析不了按字符串。
 function signalPayloadFromForm(panel) {
   const values = gatherFormValues(panel);
   const payload = {};
   Object.keys(values).forEach(function (name) {
-    const raw = String(values[name] === undefined || values[name] === null ? '' : values[name]).trim();
+    const value = values[name];
+    if (value === undefined || value === null) return;
+    if (typeof value !== 'string') {
+      payload[name] = value;
+      return;
+    }
+    const raw = value.trim();
     if (!raw) return;
     try {
       payload[name] = JSON.parse(raw);
@@ -2078,31 +2085,29 @@ function signalPayloadFromForm(panel) {
   return payload;
 }
 
-function signalRunForm(run, panel) {
-  flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/signal', {
-    wait_id: waitIdOf(run),
-    payload: signalPayloadFromForm(panel)
-  }).then(function () {
+// 两个入口共用一次 POST：payload 为 undefined 时请求体不带 payload 字段。
+function postSignal(run, payload) {
+  const body = { wait_id: waitIdOf(run) };
+  if (payload !== undefined) body.payload = payload;
+  flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/signal', body).then(function () {
     controlDone('已发送信号 ' + run.run_id);
   }).catch(function (error) { controlFailed('发送信号失败', error); });
 }
 
+function signalRunForm(run, panel) {
+  postSignal(run, signalPayloadFromForm(panel));
+}
+
 function signalRun(run, payloadArea) {
-  let waitId;
+  const raw = payloadArea ? payloadArea.value.trim() : '';
   let payload;
   try {
-    waitId = waitIdOf(run);
-    const raw = payloadArea ? payloadArea.value.trim() : '';
     payload = raw ? JSON.parse(raw) : undefined;
   } catch (error) {
     runError(error instanceof SyntaxError ? 'payload 不是合法 JSON' : error.message);
     return;
   }
-  const body = { wait_id: waitId };
-  if (payload !== undefined) body.payload = payload;
-  flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/signal', body).then(function () {
-    controlDone('已发送信号 ' + run.run_id);
-  }).catch(function (error) { controlFailed('发送信号失败', error); });
+  postSignal(run, payload);
 }
 
 function recoverRun(run) {

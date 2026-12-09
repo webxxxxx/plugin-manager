@@ -3900,12 +3900,16 @@ const CHECKS = [
         if (!panel.includes(needle)) throw new Error("wait 面板没有用推导字段渲染表单: " + needle);
       }
       const payload = functionBody(page, "signalPayloadFromForm");
-      for (const needle of ["gatherFormValues(panel)", "JSON.parse(raw)"]) {
+      for (const needle of ["gatherFormValues(panel)", "typeof value !== 'string'", "JSON.parse(raw)"]) {
         if (!payload.includes(needle)) throw new Error("signalPayloadFromForm lost " + needle);
       }
       const run = functionBody(page, "signalRunForm");
-      for (const needle of ["wait_id", "payload: signalPayloadFromForm(panel)", "/signal"]) {
-        if (!run.includes(needle)) throw new Error("signalRunForm lost " + needle);
+      if (!run.includes("postSignal(run, signalPayloadFromForm(panel))")) {
+        throw new Error("signalRunForm does not post the derived payload");
+      }
+      const post = functionBody(page, "postSignal");
+      for (const needle of ["wait_id", "payload", "/signal"]) {
+        if (!post.includes(needle)) throw new Error("postSignal lost " + needle);
       }
       return "wait 暂停按下游引用推导的字段渲染表单，值按 JSON 解析后提交";
     },
@@ -4123,8 +4127,12 @@ const CHECKS = [
         if (!submit.includes(needle)) throw new Error("form submit lost " + needle);
       }
       const signal = functionBody(page, "signalRun");
+      if (!signal.includes("postSignal(run, payload)")) {
+        throw new Error("signalRun does not post through postSignal");
+      }
+      const post = functionBody(page, "postSignal");
       for (const needle of ["'/signal'", "body.payload"]) {
-        if (!signal.includes(needle)) throw new Error("signal lost " + needle);
+        if (!post.includes(needle)) throw new Error("postSignal lost " + needle);
       }
       const recover = functionBody(page, "recoverRun");
       for (const needle of ["'/recover'", "node: node ? node.value", "body.output"]) {

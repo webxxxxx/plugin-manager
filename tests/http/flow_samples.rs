@@ -187,13 +187,17 @@ fn submit(address: &str, run: &str, wait_id: &str, values: Value) -> Response {
     )
 }
 
-fn signal(address: &str, run: &str, wait_id: &str, payload: Value) -> Response {
+fn signal(address: &str, run: &str, wait_id: &str, payload: Option<Value>) -> Response {
+    let mut request_body = json!({"wait_id": wait_id});
+    if let Some(payload) = payload {
+        request_body["payload"] = payload;
+    }
     request(
         address,
         "POST",
         &format!("/api/v1/runs/{run}/signal"),
         "application/json",
-        &body(&json!({"wait_id": wait_id, "payload": payload})),
+        &body(&request_body),
     )
 }
 
@@ -263,7 +267,7 @@ fn drive_aggregate_to_success(sandbox: &Sandbox, address: &str, run: &str) -> Va
 
     let wait = wait_for_pause(sandbox, address, run, "wait", Some("go"));
     let wait_id = wait_id_of(&wait);
-    let signalled = signal(address, run, &wait_id, json!({"amount": 7}));
+    let signalled = signal(address, run, &wait_id, Some(json!({"amount": 7})));
     assert_eq!(signalled.status, 202, "{}", signalled.body);
 
     wait_for_status(sandbox, address, run, "succeeded")
@@ -327,8 +331,8 @@ fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
     );
 }
 
-/// 信号不带 payload（控制台里直接点发送）时示例不能让 run 失败：`signal` 记 0，
-/// 因为 wait 节点的输出就是 payload（缺省为 null），total 用 `$exists` 回退。
+/// 信号请求省略 payload（控制台里直接点发送）时示例不能让 run 失败：`signal`
+/// 记 0，因为 wait 节点的输出就是 payload（缺省为 null），total 用 `$if` 回退。
 #[test]
 fn the_aggregate_sample_tolerates_a_signal_without_payload() {
     let mut sandbox = Sandbox::new();
@@ -347,7 +351,7 @@ fn the_aggregate_sample_tolerates_a_signal_without_payload() {
     let wait = wait_for_pause(&sandbox, &address, &run, "wait", Some("go"));
     // 下游 total 引用 `/nodes/pause/out/amount`（#828）：暂停视图带推导出的字段树。
     assert_eq!(wait["signal_schema"]["properties"]["amount"], json!({}));
-    let signalled = signal(&address, &run, &wait_id_of(&wait), Value::Null);
+    let signalled = signal(&address, &run, &wait_id_of(&wait), None);
     assert_eq!(signalled.status, 202, "{}", signalled.body);
 
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
@@ -358,6 +362,41 @@ fn the_aggregate_sample_tolerates_a_signal_without_payload() {
         finished
     );
     assert_eq!(finished["nodes"]["pause"]["output"], Value::Null);
+}
+
+/// 显式 `{"amount": null}`：`$exists` 为真但值是 null，`$and` 里的 `$ne` 把它
+/// 当缺失，回退 0，`$add` 不会在 null 上失败。
+#[test]
+fn the_aggregate_sample_tolerates_an_explicit_null_signal_field() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_limits_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    put_aggregate_samples(&address);
+    write_numbers_file(&sandbox);
+
+    let run = start_aggregate(&address);
+    let gate = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let gate_wait = wait_id_of(&gate);
+    let submitted = submit(&address, &run, &gate_wait, json!({"approved": true}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+
+    let wait = wait_for_pause(&sandbox, &address, &run, "wait", Some("go"));
+    let signalled = signal(
+        &address,
+        &run,
+        &wait_id_of(&wait),
+        Some(json!({"amount": null})),
+    );
+    assert_eq!(signalled.status, 202, "{}", signalled.body);
+
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(
+        finished["output"],
+        aggregate_output(numbers_sum(), 0),
+        "{}",
+        finished
+    );
 }
 
 /// 默认求值上限（集合 1000 项）下，同一份样例必须明确失败：证明 daemon 真的把
