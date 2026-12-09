@@ -3682,6 +3682,11 @@ const CHECKS = [
       if (!row || !/grid-template-columns:20px minmax\(0,1fr\) 20px 20px/.test(row)) {
         throw new Error("改名行不是一行四列");
       }
+      // #895：取消图标用未编辑行那个 ×，不用大号 ✕。
+      if (controls.includes("✕")) throw new Error("取消按钮用了大号 ✕");
+      if (!controls.includes('data-action="map-key-cancel" title="取消" aria-label="取消">×</button>')) {
+        throw new Error("取消按钮没有与字段行的 × 统一");
+      }
       const inputRule = cssRule(page, ".fv4-map-item.fv4-map-key-edit .fv4-map-key-input");
       if (inputRule && /grid-column:1 \/ -1/.test(inputRule)) {
         throw new Error("改名行的输入框还占整行");
@@ -3725,6 +3730,11 @@ const CHECKS = [
       const row = cssRule(page, ".fv4-map-item.fv4-map-key-edit");
       if (!row || !/grid-template-columns:20px minmax\(0,1fr\) 20px 20px/.test(row)) {
         throw new Error("草稿行没有复用改名行的一行网格");
+      }
+      // #895：草稿行的取消也用未编辑行那个 ×。
+      if (draft.includes("✕")) throw new Error("草稿行的取消按钮用了大号 ✕");
+      if (!draft.includes('data-action="map-field-cancel" title="取消" aria-label="取消">×</button>')) {
+        throw new Error("草稿行的取消按钮没有与字段行的 × 统一");
       }
       if (cssRule(page, ".fv4-map-draft-src")) throw new Error("来源提示还占第二行");
     },
