@@ -1413,7 +1413,7 @@
       attr(value === undefined ? key : value) +
       '" aria-label="字段名">' +
       '<button type="button" class="fv4-map-btn ok" data-action="map-key-commit" title="确认改名" aria-label="确认改名">✓</button>' +
-      '<button type="button" class="fv4-map-btn danger" data-action="map-key-cancel" title="取消" aria-label="取消">✕</button>'
+      '<button type="button" class="fv4-map-btn danger" data-action="map-key-cancel" title="取消" aria-label="取消">×</button>'
     );
   }
 
@@ -1528,7 +1528,7 @@
       attr(draft.name || '') +
       '">' +
       '<button type="button" class="fv4-map-btn ok" data-action="map-field-commit" title="确认新增" aria-label="确认新增">✓</button>' +
-      '<button type="button" class="fv4-map-btn danger" data-action="map-field-cancel" title="取消" aria-label="取消">✕</button>' +
+      '<button type="button" class="fv4-map-btn danger" data-action="map-field-cancel" title="取消" aria-label="取消">×</button>' +
       '</div>'
     );
   }

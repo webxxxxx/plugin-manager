@@ -1108,6 +1108,7 @@ function run() {
     assert.ok(draftHtml.includes("fv4-map-key-edit"), "the draft reuses the rename row");
     assert.ok(draftHtml.includes("fv4-map-btn ok"), "the draft has small commit/cancel buttons");
     assert.equal(draftHtml.includes("fv4-map-draft-src"), false, "the draft has no second source line");
+    assert.equal(draftHtml.includes("✕"), false, "the draft cancel uses the same × as the rows");
     assert.ok(
       draftHtml.includes('title="引用 /input/url"'),
       "the draft source stays readable in the title"
@@ -1149,6 +1150,7 @@ function run() {
     assert.ok(editRow.includes('class="fv4-map-icon"'), "the rename row keeps the field icon");
     assert.ok(editRow.includes("fv4-map-btn ok"), "the commit icon is a small button");
     assert.ok(editRow.includes("fv4-map-btn danger"), "the cancel icon is a small button");
+    assert.equal(editRow.includes("✕"), false, "the rename cancel uses the same × as the rows");
     assert.equal(editState.commitKeyEdit(""), false, "empty name is rejected");
     assert.equal(editState.commitKeyEdit("$bad"), false, "$ names are rejected");
     assert.equal(editState.commitKeyEdit("other"), false, "a duplicate document field is rejected");
