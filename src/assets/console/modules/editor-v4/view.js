@@ -270,7 +270,8 @@
       classes.push('fv4-selected');
     }
     var label = edge.on && edge.on !== 'success' ? edge.on : '';
-    if (edge.when !== undefined) label = (label ? label + ' · ' : '') + 'when';
+    // `when: null` 等于未设置（#876），别在画布上标一个空的 when。
+    if (edge.when !== undefined && edge.when !== null) label = (label ? label + ' · ' : '') + 'when';
     var mid = edgeMidpoint(from, to);
     var selected =
       state.selection && state.selection.kind === 'edge' && state.selection.index === index;
@@ -1458,7 +1459,7 @@
       '<textarea class="fv4-json" rows="3" data-action="edge-when" data-edge="' +
       index +
       '" data-type="json" placeholder=\'{&quot;$from&quot;: &quot;/nodes/a/out&quot;} 或 {&quot;$eq&quot;: [...]}\'>' +
-      esc(edge.when === undefined ? '' : jsonText(edge.when)) +
+      esc(edge.when === undefined || edge.when === null ? '' : jsonText(edge.when)) +
       '</textarea>' +
       expressionInsert() +
       '</div>' +

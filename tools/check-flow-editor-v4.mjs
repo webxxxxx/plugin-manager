@@ -556,6 +556,45 @@ async function run() {
   nestedDup.setDocPath(["interface", "capability", "entry"], "dup");
   assert.throws(function () { nestedDup.renameNode("dup", "hidden"); }, /已有节点叫 hidden/);
   assert.match(nestedDup.nodeIdProblem("a/b"), /不能包含/);
+
+  // #876：导入定义里边上 `when`/`port` 是 JSON `null`——后端 IR 的 Option 把它
+  // 当未设置，编辑器加载时要一并归一，文档里不留 null。
+  const nulled = new Model.FlowV4Doc({
+    ir: "flow/2.0",
+    id: "nulled",
+    version: "1.0.0",
+    contract: { input: { type: "object" } },
+    graph: {
+      nodes: [
+        { id: "a", kind: "value", out: {} },
+        { id: "b", kind: "value", out: {} },
+        {
+          id: "wrap",
+          kind: "region",
+          mode: "sequence",
+          body: {
+            nodes: [{ id: "inner", kind: "value", out: {} }],
+            edges: [{ from: "inner", to: "inner", when: null, port: null }]
+          }
+        }
+      ],
+      edges: [{ from: "a", to: "b", when: null, port: null }]
+    },
+    interface: { capability: { name: "nulled", entry: "a" } }
+  });
+  assert.equal("when" in nulled.edges()[0], false, "null when is unset");
+  assert.equal("port" in nulled.edges()[0], false, "null port is unset");
+  const nestedEdge = nulled.graphAt(["wrap"]).edges[0];
+  assert.equal("when" in nestedEdge, false, "nested null when is unset");
+
+  const { doc: nullDoc } = linearDoc();
+  nullDoc.edges()[0].when = null;
+  nullDoc.edges()[0].port = null;
+  assert.deepEqual(
+    codes(Validate.local(nullDoc, { catalog: CATALOG })),
+    [],
+    "null when/port validate as unset"
+  );
 }
 
 await run();

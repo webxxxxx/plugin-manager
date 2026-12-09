@@ -1135,6 +1135,22 @@ function run() {
       state.render().inspector.includes('data-action="insert-expr"'),
       "edge when has insert-operator select"
     );
+    // #876：导入的定义里 on/when/port 可能是 JSON null；渲染按未设置，不许出现
+    // 字面量 null，清空（含输入 null）也只是删字段。
+    state.doc.edges()[0].when = null;
+    assert.ok(
+      !/>null</.test(state.render().inspector),
+      "a null when must not render the literal null"
+    );
+    assert.equal(state.setEdgeMapping(0, "when", null), true, "null clears the when field");
+    assert.equal("when" in state.doc.edges()[0], false, "clearing removes when");
+    assert.equal(
+      state.applyCode(JSON.stringify({ from: left.id, to: right.id, when: null, port: null })),
+      true,
+      "edge code accepts JSON null"
+    );
+    assert.equal("when" in state.doc.edges()[0], false, "code-mode null is normalized");
+    assert.equal("port" in state.doc.edges()[0], false, "code-mode null port is normalized");
     // #871：节点检查器顶部能改 id。
     const idState = newState();
     const idNode = idState.addNode("task");

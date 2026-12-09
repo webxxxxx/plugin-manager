@@ -882,7 +882,9 @@
     var edge = this.edges()[index];
     if (!edge) return false;
     if (key === 'when') {
-      if (value === undefined) delete edge.when;
+      // 清空或输入 `null` 都等于「不设置」（#876）：后端 `Option<Value>` 也是
+      // 这个语义，编辑器不该留一个 null 让检查器把它显示成字面量。
+      if (value === undefined || value === null) delete edge.when;
       else edge.when = clone(value);
       this.doc.dirty = true;
       return true;
@@ -1038,6 +1040,9 @@
       }
       this.doc.dirty = true;
     }
+    // 代码模式直接贴进来的节点/边可能带 `when: null`（#876）；整份文档那条
+    // 分支在构造时已归一，这里再跑一次，三条入口一个口径。
+    this.doc.normalizeEdges();
     this.setMessage('已应用代码修改');
     return true;
   };
