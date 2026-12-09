@@ -12,10 +12,13 @@ const AGGREGATE_PART: &str = include_str!("../../samples/flows/aggregate-part.fl
 const FIB: &str = include_str!("../../samples/flows/fib.flow.json");
 
 /// 数字文件：131072 行、每行 7 位数字 + 换行，恰好 1,048,576 字节（1 MiB）。
-/// 内置 `file.read` 只拒绝 `>` 1 MiB，所以这个大小正好能读回。
+/// 样例的 `numbers` 节点按 200000 字节一块循环读，正好 6 块（5×200000 + 48576）。
 const LINES: u64 = 131_072;
 const LINE_STRIDE: u64 = 7_919;
 const LINE_MODULUS: u64 = 1_000_000;
+const TEXT_BYTES: u64 = LINES * 8;
+const CHUNK_BYTES: u64 = 200_000;
+const CHUNK_ROUNDS: u64 = TEXT_BYTES.div_ceil(CHUNK_BYTES);
 
 fn numbers_text() -> String {
     use std::fmt::Write as _;
@@ -24,7 +27,7 @@ fn numbers_text() -> String {
         let value = (line * LINE_STRIDE) % LINE_MODULUS;
         writeln!(&mut text, "{value:07}").expect("write numbers");
     }
-    assert_eq!(text.len(), 1024 * 1024, "样例文件必须恰好 1 MiB");
+    assert_eq!(text.len(), TEXT_BYTES as usize, "样例文件必须恰好 1 MiB");
     text
 }
 
@@ -138,6 +141,32 @@ fn read_output(address: &str, run: &str, row: &Value) -> Value {
     reply.body
 }
 
+/// 循环读的 6 块 read/append 各只派发一次；`what` 说明是哪份视图。
+fn assert_chunk_attempts(view: &Value, what: &str) {
+    for round in 1..=CHUNK_ROUNDS {
+        for stage in ["read", "append"] {
+            let event = format!("numbers#{round}/{stage}");
+            assert_eq!(
+                view["nodes"][&event]["attempts"], 1,
+                "{what}: {event} attempts"
+            );
+        }
+    }
+}
+
+/// `kill()` 之后必须有界 reap；daemon 卡住时把日志带出来，而不是无上限挂住。
+fn kill_daemon(sandbox: &mut Sandbox) {
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    let mut child = sandbox.daemon.take().expect("daemon");
+    super::support::wait_for_exit(&mut child, "killed daemon", Duration::from_secs(10))
+        .unwrap_or_else(|error| panic!("{error}\n{}", sandbox.daemon_log()));
+}
+
 /// 等一条 run 到达某状态；返回最后一次读到的记录。
 fn wait_for_status(sandbox: &Sandbox, address: &str, run: &str, want: &str) -> Value {
     let last = std::cell::RefCell::new(Value::Null);
@@ -241,6 +270,20 @@ fn write_limits_conf(sandbox: &Sandbox) -> std::path::PathBuf {
     )
 }
 
+/// 同上，另把 loop item 输出全留：逐块读回 blob 验证 200000 字节窗口，不解析
+/// 500 字符的 preview。默认 retention（failed）的 prune 口径由 gate 崩溃用例断言。
+fn write_chunk_conf(sandbox: &Sandbox) -> std::path::PathBuf {
+    write_conf(
+        sandbox,
+        "flow-chunk.conf",
+        &format!(
+            "{SAMPLE_PROFILE}flow_eval_max_ops = 5000000\n\
+             flow_eval_max_collection_items = 200000\n\
+             flow_retention_loop_items = all\n"
+        ),
+    )
+}
+
 fn put_aggregate_samples(address: &str) {
     // 先写子流：PUT 会在写入时按当前 catalog 校验 subflow 引用。
     assert_eq!(
@@ -285,7 +328,8 @@ fn drive_aggregate_to_success(sandbox: &Sandbox, address: &str, run: &str) -> Va
 #[test]
 fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
     let mut sandbox = Sandbox::new();
-    let conf = write_limits_conf(&sandbox);
+    // 这条用例要逐块读回 blob；保留 loop item 输出，避免解析 preview。
+    let conf = write_chunk_conf(&sandbox);
     sandbox.start_daemon_with_conf(&conf);
     let address = sandbox.wait_for_http();
     put_aggregate_samples(&address);
@@ -309,17 +353,40 @@ fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
         );
         assert_eq!(finished["nodes"][&event]["attempts"], 1, "{event}");
     }
+    // 循环读：1 MiB 按 200000 字节切成 6 块；每轮读后 sleep 1s（nap 是崩溃
+    // 恢复要观察的暂停点）。retention=all 让每块输出仍可读，直接验证窗口。
+    for round in 1..=CHUNK_ROUNDS {
+        let read = format!("numbers#{round}/read");
+        let row = &finished["nodes"][&read];
+        assert_eq!(row["state"], "succeeded", "{read}");
+        let nap = format!("numbers#{round}/nap");
+        assert_eq!(finished["nodes"][&nap]["state"], "succeeded", "{nap}");
+        let start = CHUNK_BYTES * (round - 1);
+        let end = (start + CHUNK_BYTES).min(TEXT_BYTES);
+        let value = read_output(&address, &run, row);
+        assert_eq!(value["offset"], start, "{read}");
+        assert_eq!(value["bytes"], end - start, "{read}");
+        assert_eq!(value["next_offset"], end, "{read}");
+        assert_eq!(value["eof"], json!(round == CHUNK_ROUNDS), "{read}");
+        assert_eq!(
+            value["text"].as_str().map(str::len),
+            Some((end - start) as usize),
+            "{read}"
+        );
+    }
+    assert_chunk_attempts(&finished, "happy path");
+    assert_eq!(finished["nodes"]["numbers"]["state"], "succeeded");
+
     // 串行 region 与 subflow 各结算一次。
     assert_eq!(finished["nodes"]["serial"]["state"], "succeeded");
     assert_eq!(finished["nodes"]["part"]["state"], "succeeded");
-    assert_eq!(finished["nodes"]["numbers"]["attempts"], 1);
     assert_eq!(finished["nodes"]["list"]["attempts"], 1);
     assert_eq!(finished["nodes"]["sum"]["attempts"], 1);
     assert_eq!(finished["nodes"]["part"]["attempts"], 1);
     assert_eq!(finished["nodes"]["gate"]["attempts"], 1);
 
     // #798：1 MiB 文本（numbers 节点与包含它的 io region）只以 blob + preview
-    // 出现在 run 视图里；view 整体必须装得下 1 MiB 的本机管理帧。
+    // 出现在 run 视图里；view 整体必须装得下 1 MiB 本机管理帧。
     assert_projected(&finished["nodes"]["numbers"], "numbers 节点");
     assert_projected(&finished["nodes"]["io"], "io region");
     let numbers = read_output(&address, &run, &finished["nodes"]["numbers"]);
@@ -446,6 +513,9 @@ fn the_aggregate_sample_hits_the_default_collection_limit() {
     let run = start_aggregate(&address);
     let failed = wait_for_status(&sandbox, &address, &run, "failed");
     assert_eq!(failed["error"]["class"], "limit", "{failed}");
+    // 失败点在顶层 sum：循环读的 6 块已拼完，sum 的 $split 才超集合上限。
+    assert_eq!(failed["nodes"]["numbers"]["state"], "succeeded", "{failed}");
+    assert_eq!(failed["nodes"]["sum"]["state"], "failed", "{failed}");
     let detail = failed["error"]["detail"]
         .as_str()
         .unwrap_or_else(|| panic!("failed run has no detail: {failed}"));
@@ -498,15 +568,7 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
     let gate_wait = wait_id_of(&gate);
 
     // 硬杀：不给优雅退出的机会，全靠 journal + 文档快照恢复。
-    sandbox
-        .daemon
-        .as_mut()
-        .expect("daemon")
-        .kill()
-        .expect("kill daemon");
-    if let Some(mut child) = sandbox.daemon.take() {
-        let _ = child.wait();
-    }
+    kill_daemon(&mut sandbox);
     sandbox.start_daemon_with_conf(&conf);
     let address = sandbox.wait_for_http();
 
@@ -516,13 +578,16 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
     assert_eq!(recovered.body["status"], "paused");
     assert_eq!(recovered.body["pause_reason"], "wait_input");
     assert_eq!(recovered.body["wait_id"], json!(gate_wait));
-    for node in ["numbers", "list", "sum", "serial", "loop", "part", "gate"] {
+    for node in ["list", "sum", "serial", "loop", "part", "gate"] {
         assert_eq!(
             recovered.body["nodes"][node]["attempts"], 1,
             "{node} attempts reset after recovery: {}",
             recovered.body
         );
     }
+    // 循环读的 6 块都在进 gate 前结算；恢复后 read/append 不重派发。包装节点的
+    // attempts 不锁具体次数：每轮 sleep 会让 recursion 重入，次数是实现细节。
+    assert_chunk_attempts(&recovered.body, "gate recovered");
     // 重启后的投影仍只有 preview + 引用；blob 目录随 journal 一起恢复。
     assert_projected(&recovered.body["nodes"]["numbers"], "恢复后的 numbers 节点");
 
@@ -532,11 +597,72 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
         aggregate_output(numbers_sum(), 7),
         "{finished}"
     );
-    // 恢复后继续走完，先前结算过的节点仍是一次 attempt。
-    for node in ["numbers", "list", "sum", "serial", "loop", "part", "gate"] {
+    // 恢复后继续走完，先前结算过的节点仍是一次 attempt；循环读的 6 块不重读。
+    for node in ["list", "sum", "serial", "loop", "part", "gate"] {
         assert_eq!(finished["nodes"][node]["attempts"], 1, "{node}");
     }
+    assert_chunk_attempts(&finished, "gate finished");
+    // 默认 flow_retention_loop_items=failed：成功的 loop item 输出被释放。
+    assert_eq!(
+        finished["nodes"]["numbers#1/read"]["pruned"], true,
+        "默认 retention 应 prune 成功 item"
+    );
     // 恢复后下游拿到的是完整值：1 MiB 文本仍可按需读回。
+    let numbers = read_output(&address, &run, &finished["nodes"]["numbers"]);
+    assert_eq!(numbers["text"], json!(numbers_text()));
+}
+
+/// 循环读内部的崩溃窗口：第 2 块读完、进入 1s 的 `duration wait` 时硬杀。
+/// 重启后已结算的 read/append 不重派发，循环从 journal 重放到第 3 块继续；
+/// 最终聚合结果与不崩溃时一致。
+#[test]
+fn a_killed_daemon_resumes_the_chunked_read_loop() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_limits_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    put_aggregate_samples(&address);
+    write_numbers_file(&sandbox);
+
+    let run = start_aggregate(&address);
+
+    // 第 2 块 read 结算后进入 duration wait；1s 窗口足够宽，不用 sleep 撞时序。
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        "the second chunk never reached its 1s wait",
+        Duration::from_secs(30),
+        || {
+            *last.borrow_mut() = run_record(&address, &run);
+            let record = last.borrow();
+            record["status"] == "paused"
+                && record["pause_reason"] == "wait"
+                && record["pause_node"] == "numbers#2/nap"
+                && record["nodes"]["numbers#2/read"]["attempts"] == 1
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+
+    // 循环还没结算，第 2 块的输出仍在：直接读 blob 验证 200000 字节窗口。
+    let paused = last.into_inner();
+    let second = read_output(&address, &run, &paused["nodes"]["numbers#2/read"]);
+    assert_eq!(second["offset"], CHUNK_BYTES);
+    assert_eq!(second["bytes"], CHUNK_BYTES);
+    assert_eq!(second["next_offset"], CHUNK_BYTES * 2);
+    assert_eq!(second["eof"], false);
+
+    kill_daemon(&mut sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+
+    let finished = drive_aggregate_to_success(&sandbox, &address, &run);
+    assert_eq!(
+        view_output(&finished),
+        aggregate_output(numbers_sum(), 7),
+        "{finished}"
+    );
+    // 崩溃点在 wait：两块已结算，重启后不重读；其余块也只读一次。
+    assert_chunk_attempts(&finished, "loop recovered");
     let numbers = read_output(&address, &run, &finished["nodes"]["numbers"]);
     assert_eq!(numbers["text"], json!(numbers_text()));
 }
@@ -588,15 +714,7 @@ fn a_killed_daemon_reports_an_in_flight_call_as_interrupted() {
         },
         || format!("last run: {}", last.borrow()),
     );
-    sandbox
-        .daemon
-        .as_mut()
-        .expect("daemon")
-        .kill()
-        .expect("kill daemon");
-    if let Some(mut child) = sandbox.daemon.take() {
-        let _ = child.wait();
-    }
+    kill_daemon(&mut sandbox);
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
     // 重启后插件要重新就绪，recover 之后的 `drive` 会再次解析绑定。
@@ -610,15 +728,7 @@ fn a_killed_daemon_reports_an_in_flight_call_as_interrupted() {
 
     // in-flight 暂停没有 wait_id（等操作员裁决的节点令牌在裁决时才生成）；
     // 但暂停状态与 attempts 落在 journal 里，再硬杀一次也必须原样恢复。
-    sandbox
-        .daemon
-        .as_mut()
-        .expect("daemon")
-        .kill()
-        .expect("kill daemon");
-    if let Some(mut child) = sandbox.daemon.take() {
-        let _ = child.wait();
-    }
+    kill_daemon(&mut sandbox);
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
     let service = request(&address, "POST", "/api/v1/services/demo/start", "", b"");
