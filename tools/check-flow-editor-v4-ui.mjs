@@ -1242,8 +1242,17 @@ function run() {
     state.connectMap("token", "/input/url");
     assert.equal(state.doc.node(node.id).in.token.$from, "/input/url");
     assert.ok(state.render().mapDialog.includes('data-wire'), "new wire");
+    // #879：断开连线只清引用，字段保留为空常量，由删除按钮负责删字段。
     state.disconnectMap("token");
-    assert.equal(state.doc.node(node.id).in.token, undefined, "wire removed");
+    assert.equal(
+      JSON.stringify(state.doc.node(node.id).in.token),
+      JSON.stringify(""),
+      "disconnect keeps the field as an empty constant"
+    );
+    assert.ok(
+      state.render().mapDialog.includes('data-key="token"'),
+      "the field row survives a disconnect"
+    );
 
     // #877：弹框里直接新增字段——空白新增走草稿行，成功后属性表单同时出现。
     state.beginMapField("");
@@ -1287,6 +1296,69 @@ function run() {
     state.openMapDialog(node.id, "in", "url");
     state.pickMapSource("/input/url");
     assert.equal(state.mapDialog, null, "target entry closes after pick");
+
+    // #879：字段行可删（仅文档里有的）、点字段名可改名、推导字段点击预填草稿。
+    const editState = newState();
+    const editNode = editState.addNode("task");
+    editState.doc.setNodeField(editNode.id, "uses", "http.get@1");
+    editState.doc.setNodePath(editNode.id, ["in", "url"], { $from: "/input/url" });
+    editState.openMapDialog(editNode.id, "in");
+    const deletable = editState.render().mapDialog;
+    assert.equal(
+      (deletable.match(/data-action="map-remove"/g) || []).length,
+      1,
+      "only the field that exists in the document gets a delete icon"
+    );
+    // 没选源字段时点击字段 = 改名；编辑行里出现输入框且不再是拖放目标。
+    editState.doc.setNodePath(editNode.id, ["in", "other"], { $from: "/input" });
+    editState.editMapKey(editNode.id, "in", "url");
+    const renaming = editState.render().mapDialog;
+    assert.ok(renaming.includes('data-role="map-key-edit"'), "clicking a field starts a rename");
+    const editRow = renaming
+      .split('<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit">')[1]
+      .split("</div>")[0];
+    assert.ok(editRow.includes('data-role="map-key-edit"'), "the editing row holds the name input");
+    assert.equal(editRow.includes('data-action="map-target"'), false, "an editing row is not a drop target");
+    assert.equal(editState.commitKeyEdit(""), false, "empty name is rejected");
+    assert.equal(editState.commitKeyEdit("$bad"), false, "$ names are rejected");
+    assert.equal(editState.commitKeyEdit("other"), false, "a duplicate document field is rejected");
+    assert.equal(JSON.stringify(editState.keyEdit.from), JSON.stringify("url"), "a rejected rename keeps editing");
+    editState.setKeyEditName("url2");
+    assert.ok(
+      editState.render().mapDialog.includes('value="url2"'),
+      "the typed name survives a rejection"
+    );
+    assert.equal(editState.commitKeyEdit(), true, "the draft name commits the rename");
+    assert.equal(JSON.stringify(editState.doc.node(editNode.id).in.url2), JSON.stringify({ $from: "/input/url" }));
+    assert.equal(editState.doc.node(editNode.id).in.url, undefined, "the old key is gone");
+    assert.equal(editState.keyEdit, null, "editing closes");
+    assert.ok(
+      editState.render().mapDialog.includes('data-key="url2"'),
+      "the dialog shows the new name"
+    );
+    // 属性表单里的字段名也能点开改名（#879）。
+    editState.selectNode(editNode.id);
+    assert.ok(
+      editState.render().inspector.includes('data-action="map-key-edit"'),
+      "the form key is clickable"
+    );
+    editState.editMapKey(editNode.id, "in", "url2");
+    assert.ok(
+      editState.render().inspector.includes('data-role="map-key-edit"'),
+      "the form row renames in place"
+    );
+    editState.cancelKeyEdit();
+    // 文档里还没有的 schema 字段点一下按名字预填「新增字段」草稿。
+    editState.editMapKey(editNode.id, "in", "timeout");
+    assert.ok(
+      editState.render().mapDialog.includes('value="timeout"'),
+      "a derived field prefills the draft"
+    );
+    assert.equal(editState.commitMapField(), true, "the prefilled draft creates the field");
+    assert.equal(JSON.stringify(editState.doc.node(editNode.id).in.timeout), JSON.stringify({ $from: "/input" }));
+    // 删除只删那个字段。
+    editState.removeMappingKey(editNode.id, "in", "timeout");
+    assert.equal(editState.doc.node(editNode.id).in.timeout, undefined, "delete removes the field");
   }
 }
 

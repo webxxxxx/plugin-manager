@@ -587,6 +587,27 @@ async function run() {
   const nestedEdge = nulled.graphAt(["wrap"]).edges[0];
   assert.equal("when" in nestedEdge, false, "nested null when is unset");
 
+  // #879：字段改名搬引用——`out` 段改名要把 `/nodes/<id>/out/<旧名>` 指针一起改。
+  const mapDoc = newDoc();
+  mapDoc.addNode("value", { id: "producer", out: { bonus: "x", other: "y" } });
+  mapDoc.addNode("value", { id: "consumer", out: { copy: { $from: "/nodes/producer/out/bonus" } } });
+  mapDoc.setDocPath(["interface", "capability", "entry"], "producer");
+  mapDoc.renameMappingKey("producer", "out", "bonus", "bounty");
+  assert.deepEqual(
+    plain(mapDoc.node("producer").out),
+    { other: "y", bounty: "x" },
+    "rename moves the field"
+  );
+  assert.equal(
+    JSON.stringify(mapDoc.node("consumer").out.copy),
+    JSON.stringify({ $from: "/nodes/producer/out/bounty" }),
+    "rename rewrites pointers"
+  );
+  assert.throws(function () { mapDoc.renameMappingKey("producer", "out", "bounty", "other"); }, /已存在/);
+  assert.throws(function () { mapDoc.renameMappingKey("producer", "out", "bounty", "  "); }, /不能为空/);
+  assert.throws(function () { mapDoc.renameMappingKey("producer", "out", "bounty", "$x"); }, /不能以/);
+  assert.throws(function () { mapDoc.renameMappingKey("producer", "out", "nope", "z"); }, /不存在/);
+
   const { doc: nullDoc } = linearDoc();
   nullDoc.edges()[0].when = null;
   nullDoc.edges()[0].port = null;

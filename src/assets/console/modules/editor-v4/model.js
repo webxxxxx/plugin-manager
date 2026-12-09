@@ -367,6 +367,40 @@
     return this;
   };
 
+  /// 字段改名（#879）：在节点的 `in`/`out` 映射里搬字段。`out` 段还要把
+  /// `/nodes/<id>/out/<旧名>` 的指针一起改成新名——别处引用旧字段名会悬空。
+  FlowV4Doc.prototype.renameMappingKey = function (id, section, from, to) {
+    var node = this.node(id);
+    if (!node) throw new Error('节点 ' + id + ' 不存在');
+    var mapping = isObject(node[section]) ? node[section] : null;
+    if (!mapping || mapping[from] === undefined) throw new Error('字段 ' + from + ' 不存在');
+    var next = String(to === undefined || to === null ? '' : to).trim();
+    if (!next) throw new Error('字段名不能为空');
+    if (next.charAt(0) === '$') throw new Error('字段名不能以 $ 开头');
+    if (next === from) return node;
+    if (mapping[next] !== undefined) throw new Error('字段 ' + next + ' 已存在');
+    mapping[next] = mapping[from];
+    delete mapping[from];
+    this.dirty = true;
+    if (section === 'out') {
+      var oldPrefix = '/nodes/' + id + '/out/' + from;
+      var newPrefix = '/nodes/' + id + '/out/' + next;
+      global.FlowV4Util.eachString(this.doc.graph, function (text) {
+        if (text === oldPrefix) return newPrefix;
+        if (text.indexOf(oldPrefix + '/') === 0) return newPrefix + text.slice(oldPrefix.length);
+        return text;
+      });
+      if (isObject(this.doc.interface)) {
+        global.FlowV4Util.eachString(this.doc.interface, function (text) {
+          if (text === oldPrefix) return newPrefix;
+          if (text.indexOf(oldPrefix + '/') === 0) return newPrefix + text.slice(oldPrefix.length);
+          return text;
+        });
+      }
+    }
+    return node;
+  };
+
   /// 节点 id 的合法性（#871）：非空、不含 `/` 与 `#`（帧 id 语法）、本定义内唯一。
   /// `exceptId` 是正在改名的节点（改成自己视为合法）。
   FlowV4Doc.prototype.nodeIdProblem = function (nextId, exceptId) {

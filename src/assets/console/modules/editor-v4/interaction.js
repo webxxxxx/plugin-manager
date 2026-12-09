@@ -149,6 +149,8 @@
     this.mapPending = '';
     // 弹框里正在填的「新增字段」草稿：`pointer` 为空表示空白新增（#877）。
     this.mapDraft = null;
+    // 正在行内改名的字段（#879）：{node, section, from}。
+    this.keyEdit = null;
     this.exprDialog = null;
     this.subflowStack = [];
     this.mcpServers = [];
@@ -197,6 +199,9 @@
     if (!this.doc.node(id)) return this;
     this.selection = { kind: 'node', id: id };
     this.highlightField = '';
+    // 换节点时丢掉还在行内改名的字段（#879），免得回车改到别的节点上。
+    this.keyEdit = null;
+    this.mapDraft = null;
     return this;
   };
 
@@ -209,6 +214,8 @@
   FlowV4EditorState.prototype.clearSelection = function () {
     this.selection = null;
     this.highlightField = '';
+    this.keyEdit = null;
+    this.mapDraft = null;
     return this;
   };
 
@@ -310,6 +317,7 @@
     this.mapDialog = { node: nodeId, section: section || 'in', key: key || '' };
     this.mapPending = '';
     this.mapDraft = null;
+    this.keyEdit = null;
     return this;
   };
 
@@ -317,6 +325,7 @@
     this.mapDialog = null;
     this.mapPending = '';
     this.mapDraft = null;
+    this.keyEdit = null;
     return this;
   };
 
@@ -381,11 +390,13 @@
     return true;
   };
 
+  /// 断开一条连线（#879）：只清掉引用，字段保留——写成空常量，等用户重新接线
+  /// 或直接改成别的值。删除字段走单独的删除按钮。
   FlowV4EditorState.prototype.disconnectMap = function (key) {
     var dialog = this.mapDialog;
     if (!dialog || !key) return false;
-    this.doc.setNodePath(dialog.node, [dialog.section, key], undefined);
-    this.setMessage('已断开 ' + key);
+    this.doc.setNodePath(dialog.node, [dialog.section, key], '');
+    this.setMessage('已断开 ' + key + '（字段保留）');
     return true;
   };
 
@@ -414,6 +425,52 @@
   FlowV4EditorState.prototype.cancelMapField = function () {
     this.mapDraft = null;
     return this;
+  };
+
+  /// 行内改字段名（#879）：属性表单与弹框共用。文档里还没有的推导字段没有
+  /// 可改的东西，改成预填名字的「新增字段」草稿。
+  FlowV4EditorState.prototype.editMapKey = function (nodeId, section, key) {
+    var node = this.doc.node(nodeId);
+    if (!node) return this;
+    var mapping = isObject(node[section]) ? node[section] : {};
+    this.mapDraft = null;
+    if (mapping[key] === undefined) {
+      this.beginMapField('');
+      this.setMapDraftName(key);
+      this.setMessage('字段 ' + key + ' 还没设置：确认后按这个名字新增');
+      return this;
+    }
+    this.keyEdit = { node: nodeId, section: section, from: key, name: key };
+    this.setMessage('改字段名：' + key);
+    return this;
+  };
+
+  FlowV4EditorState.prototype.setKeyEditName = function (name) {
+    if (!this.keyEdit) return this;
+    this.keyEdit.name = String(name === undefined || name === null ? '' : name);
+    return this;
+  };
+
+  FlowV4EditorState.prototype.cancelKeyEdit = function () {
+    this.keyEdit = null;
+    return this;
+  };
+
+  /// 提交字段改名：重名/空名/`$` 开头都拒绝，输入留在编辑框里。
+  FlowV4EditorState.prototype.commitKeyEdit = function (name) {
+    var edit = this.keyEdit;
+    if (!edit) return false;
+    var typed = name === undefined ? edit.name : name;
+    try {
+      this.doc.renameMappingKey(edit.node, edit.section, edit.from, typed);
+    } catch (error) {
+      this.setMessage(String(error && error.message ? error.message : error), true);
+      return false;
+    }
+    var renamed = String(typed === undefined || typed === null ? '' : typed).trim();
+    this.keyEdit = null;
+    this.setMessage('字段已改名为 ' + renamed);
+    return true;
   };
 
   /// 提交草稿（#877）。与属性表单的「添字段」同一套默认值：没有来源时写

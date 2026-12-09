@@ -324,6 +324,26 @@
     return true;
   }
 
+  /// 提交行内改名字段（#879）：输入框在字段行里，失败时把输入留在框里。
+  function commitKeyEdit() {
+    var input = document.querySelector('input[data-role="map-key-edit"]');
+    if (!input) return false;
+    var name = input.value;
+    if (!state().commitKeyEdit(name)) {
+      state().setKeyEditName(name);
+      render();
+      var again = document.querySelector('input[data-role="map-key-edit"]');
+      if (again) {
+        again.focus();
+        again.setSelectionRange(again.value.length, again.value.length);
+      }
+      return false;
+    }
+    state().validate();
+    render();
+    return true;
+  }
+
   /// 用真实 DOM 坐标画参数映射连线与断线按钮；resize 时重绘。
   function drawMapWires() {
     var dialog = $('fv4MapDialog');
@@ -659,11 +679,32 @@
         state().pickMapSource(target.getAttribute('data-pointer'));
         render();
       } else if (action === 'map-target') {
+        var targetKey = target.getAttribute('data-key');
         if (state().mapPending) {
-          state().connectMap(target.getAttribute('data-key'), state().mapPending);
+          state().connectMap(targetKey, state().mapPending);
           state().validate();
           render();
+        } else {
+          // 没选源字段时点击字段行 = 改字段名（#879）。
+          state().editMapKey(
+            target.getAttribute('data-node'),
+            target.getAttribute('data-section'),
+            targetKey
+          );
+          render();
         }
+      } else if (action === 'map-key-edit') {
+        state().editMapKey(
+          target.getAttribute('data-node'),
+          target.getAttribute('data-section'),
+          target.getAttribute('data-key')
+        );
+        render();
+      } else if (action === 'map-key-commit') {
+        commitKeyEdit();
+      } else if (action === 'map-key-cancel') {
+        state().cancelKeyEdit();
+        render();
       } else if (action === 'disconnect-map') {
         if (Date.now() - lastMapCut < 500) return;
         state().disconnectMap(target.getAttribute('data-key'));
@@ -1107,6 +1148,9 @@
       if (input && input.matches && input.matches('input[data-role="map-draft"]')) {
         state().setMapDraftName(input.value);
       }
+      if (input && input.matches && input.matches('input[data-role="map-key-edit"]')) {
+        state().setKeyEditName(input.value);
+      }
       if (input && input.getAttribute) {
         var inputAction = input.getAttribute('data-action');
         var inputMode = input.getAttribute('data-mode');
@@ -1240,6 +1284,21 @@
       if (draftInput && event.key === 'Escape') {
         event.preventDefault();
         state().cancelMapField();
+        render();
+        return;
+      }
+      var keyInput =
+        event.target && event.target.matches
+          ? event.target.matches('input[data-role="map-key-edit"]')
+          : false;
+      if (keyInput && event.key === 'Enter') {
+        event.preventDefault();
+        commitKeyEdit();
+        return;
+      }
+      if (keyInput && event.key === 'Escape') {
+        event.preventDefault();
+        state().cancelKeyEdit();
         render();
         return;
       }

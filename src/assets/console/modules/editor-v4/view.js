@@ -1264,6 +1264,13 @@
               '" data-key="' +
               attr(key) +
               '" title="引用参数" aria-label="引用参数">⤴</button>';
+        if (keyEditing(state, node, section, key)) {
+          return (
+            '<div class="fv4-map-row fv4-map-key-edit">' +
+            mapKeyEditControls(node, section, key, state.keyEdit.name) +
+            '</div>'
+          );
+        }
         return (
           '<div class="fv4-map-row' +
           (flagged ? ' fv4-flagged' : '') +
@@ -1274,9 +1281,16 @@
           '" data-key="' +
           attr(key) +
           '">' +
-          '<code class="fv4-map-key">' +
+          // 字段名可点开改名（#879）。
+          '<button type="button" class="fv4-map-key" data-action="map-key-edit" data-node="' +
+          attr(node.id) +
+          '" data-section="' +
+          attr(section) +
+          '" data-key="' +
+          attr(key) +
+          '" title="点击改字段名">' +
           esc(key) +
-          '</code>' +
+          '</button>' +
           '<select data-action="map-mode" data-node="' +
           attr(node.id) +
           '" data-section="' +
@@ -1375,6 +1389,28 @@
   // 排序只影响观感：同类来源挨在一起，图标自己会说明是什么。
   var MAP_SOURCE_ORDER = ['nodes', 'reply', 'frame', 'input', 'params', 'const'];
 
+  /// 这个字段是不是正在行内改名（#879）：属性表单与弹框共用一份状态。
+  function keyEditing(state, node, section, key) {
+    var edit = state.keyEdit;
+    return !!edit && edit.node === node.id && edit.section === section && edit.from === key;
+  }
+
+  function mapKeyEditControls(node, section, key, value) {
+    return (
+      '<input class="fv4-inline fv4-map-key-input" data-role="map-key-edit" data-type="string" data-node="' +
+      attr(node.id) +
+      '" data-section="' +
+      attr(section) +
+      '" data-key="' +
+      attr(key) +
+      '" value="' +
+      attr(value === undefined ? key : value) +
+      '" aria-label="字段名">' +
+      '<button type="button" class="fv4-icon-btn" data-action="map-key-commit" title="确认改名" aria-label="确认改名">✓</button>' +
+      '<button type="button" class="fv4-icon-btn ghost" data-action="map-key-cancel" title="取消" aria-label="取消">✕</button>'
+    );
+  }
+
   function mapSourceKind(pointer) {
     var text = String(pointer === undefined || pointer === null ? '' : pointer);
     if (text.indexOf('/nodes/') === 0) return 'nodes';
@@ -1423,10 +1459,18 @@
     );
   }
 
-  function mapTargetRow(state, node, section, key, wire) {
+  function mapTargetRow(state, node, section, key, wire, mapped) {
+    if (keyEditing(state, node, section, key)) {
+      return (
+        '<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit">' +
+        mapKeyEditControls(node, section, key, state.keyEdit.name) +
+        '</div>'
+      );
+    }
     return (
       '<div class="fv4-map-item fv4-map-item-target' +
       (wire ? ' fv4-mapped' : '') +
+      (mapped ? '' : ' fv4-map-no-delete') +
       '" role="button" tabindex="0" data-action="map-target" data-map-target="1" data-node="' +
       attr(node.id) +
       '" data-section="' +
@@ -1435,7 +1479,7 @@
       attr(key) +
       '"' +
       (wire ? ' data-wire="' + attr(wire) + '"' : '') +
-      '>' +
+      ' title="点击改字段名；选中左侧字段后点击接线">' +
       mapIcon('field') +
       '<span class="fv4-map-label" title="' +
       attr(key) +
@@ -1445,6 +1489,16 @@
       (wire
         ? '<span class="fv4-map-tag" title="来自 ' + attr(wire) + '">' + esc(wire) + '</span>'
         : '<span class="fv4-map-tag fv4-map-tag-empty">未接</span>') +
+      // 只有文档里真有这个字段才给删除（#879）：schema 推导出来的删不掉。
+      (mapped
+        ? '<button type="button" class="fv4-map-remove" data-action="map-remove" data-node="' +
+          attr(node.id) +
+          '" data-section="' +
+          attr(section) +
+          '" data-key="' +
+          attr(key) +
+          '" title="删除字段" aria-label="删除字段">×</button>'
+        : '') +
       '</div>'
     );
   }
@@ -1509,7 +1563,7 @@
         .map(function (key) {
           var value = mapping[key];
           var wire = value && typeof value.$from === 'string' ? value.$from : '';
-          return mapTargetRow(state, node, dialog.section, key, wire);
+          return mapTargetRow(state, node, dialog.section, key, wire, mapping[key] !== undefined);
         })
         .join('') +
       mapDraftRow(state) +
