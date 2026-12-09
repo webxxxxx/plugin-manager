@@ -40,6 +40,10 @@ pub enum ControlError {
     Finished(String),
     /// run 不在暂停态（还在跑或还没开始）。
     NotPaused(String),
+    /// run 不是 failed 状态，不能从失败节点重试。
+    NotFailed(String),
+    /// 指定节点不是 failed 的顶层节点。
+    NodeNotRetryable(String),
     /// run 不在运行态（排队或已暂停），不能暂停。
     NotRunning(String),
     /// run 不是操作员暂停（manual），`flow.runs.continue` 没有对象。

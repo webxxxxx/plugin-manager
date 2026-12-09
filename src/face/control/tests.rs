@@ -279,6 +279,13 @@ fn flow_v4_methods_parse() {
             if id == "r-1" && node == "call"
     ));
     assert!(matches!(
+        flow_command(
+            "flow.runs.retry",
+            json!({"id": "r-1", "node": "call"}),
+        ),
+        FlowCommand::RunRetry { id, node } if id == "r-1" && node == "call"
+    ));
+    assert!(matches!(
         flow_command("flow.runs.cancel", json!({"id": "r-1", "reason": "ops"})),
         FlowCommand::RunCancel { id, reason: Some(_) } if id == "r-1"
     ));

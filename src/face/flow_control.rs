@@ -75,6 +75,10 @@ pub(crate) enum FlowCommand {
         output: Option<Value>,
         note: Option<String>,
     },
+    RunRetry {
+        id: String,
+        node: String,
+    },
     RunCancel {
         id: String,
         reason: Option<String>,
@@ -242,6 +246,15 @@ pub(crate) fn parse(
                 id,
             }))
         }
+        "flow.runs.retry" => Ok(v4(FlowCommand::RunRetry {
+            id: required_string(id.clone(), params, "id", "flow.runs.retry requires id")?,
+            node: required_string(
+                rpc_id.clone(),
+                params,
+                "node",
+                "flow.runs.retry requires node",
+            )?,
+        })),
         "flow.runs.cancel" => Ok(v4(FlowCommand::RunCancel {
             id: required_string(id, params, "id", "flow.runs.cancel requires id")?,
             reason: optional_string(params, "reason"),

@@ -251,6 +251,10 @@ _Avoid_: 审批流、审批节点、断点
 run 的一种状态，`pause_reason` 区分 `gate` / `wait_input` / `wait` / `interrupted` / `manual` / `journal_limit`。不同原因走不同入口恢复：gate 用 `flow.runs.approve`，human/wait 用 `flow.runs.submit` / `flow.runs.signal`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`（`flow.runs.continue` 等价于 compact+continue）。`wait` 暂停的 `run.paused.signal_schema` 由引擎从文档里对 `/nodes/<wait 节点>/out/...` 的引用推导（#828），控制台据此渲染 payload 表单。见 [ADR-0061](docs/adr/0061-human-wait-and-recovery.md) 与 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。
 _Avoid_: 挂起、阻塞、等待队列
 
+**失败节点重试（Retry from failed node）**:
+`failed` run 的操作员恢复入口 `flow.runs.retry`（#829）：从选中的**顶层**失败节点继续同一条 run，沿顶层图出边可达的下游节点重置为 `pending` 后重新派发，已成功节点保持 seed 不重跑；投影把 `run.retried` 写成 `failed → running` 并清掉 error/finished_at。嵌套 loop/region 内的节点暂不支持（事件 id 带前缀，明确拒绝）。
+_Avoid_: 重启 run（那是新 run）、recover（那是 interrupted 裁决）
+
 **操作员暂停（Manual pause，v4）**:
 操作员经控制方法 `flow.runs.pause`（HTTP `POST /api/v1/runs/{id}/pause`）把一条 `running` 的 run 停成 `paused(manual)`：只停新派发，已派发的调用继续收尾，暂停在下一个派发边界生效且只写一次 `run.paused`。只有 `paused(manual)` 的 run 能被 `flow.runs.continue`（HTTP `POST /api/v1/runs/{id}/continue`）继续；其它暂停原因走各自入口，其它状态 409。继续写 `run.resumed` 并从暂停处恢复派发，已完成节点不重跑。暂停/继续都是异步接受（202），以 run 投影为准；daemon 重启后 manual 暂停保持 `paused`，仍可继续。子 run 共享同一个暂停令牌。
 _Avoid_: 挂起、冻结、强杀

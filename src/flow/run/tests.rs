@@ -1,7 +1,7 @@
 use super::*;
 use crate::flow::event::{
     BlobRef, NodeAttemptFailed, NodeFailed, NodeSkipped, NodeStarted, NodeSucceeded, OutputPruned,
-    PruneScope, RunBound, RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
+    PruneScope, RunBound, RunCancelled, RunFailed, RunPaused, RunQueued, RunRetried, RunSucceeded,
 };
 use serde_json::json;
 
@@ -89,6 +89,61 @@ fn a_run_can_fail_before_it_starts() {
         view.error.as_ref().map(|error| error.class.as_str()),
         Some("binding_missing")
     );
+}
+
+#[test]
+fn run_retried_reopens_a_failed_run_from_the_failed_node() {
+    let error = RunError {
+        class: "boom".into(),
+        detail: "节点 b 失败".into(),
+    };
+    let mut view = project(&[
+        queued(),
+        event(2, EventKind::RunStarted),
+        event(3, started("a", 1)),
+        event(
+            4,
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: "a".into(),
+                attempt: 1,
+                output: Some(json!(1)),
+                blob: None,
+                preview: None,
+                cached: false,
+            }),
+        ),
+        event(5, started("b", 1)),
+        event(
+            6,
+            EventKind::NodeFailed(NodeFailed {
+                node: "b".into(),
+                attempt: 1,
+                error: error.clone(),
+            }),
+        ),
+        event(7, EventKind::RunFailed(RunFailed { error })),
+    ])
+    .expect("view");
+    assert_eq!(view.status, RunStatus::Failed);
+
+    apply(
+        &mut view,
+        &event(
+            8,
+            EventKind::RunRetried(RunRetried {
+                node: "b".into(),
+                nodes: vec!["b".into()],
+            }),
+        ),
+    )
+    .expect("retry");
+    assert_eq!(view.status, RunStatus::Running);
+    assert!(view.error.is_none());
+    assert!(view.finished_at.is_none());
+    assert_eq!(view.nodes["a"].state, NodeState::Succeeded);
+    assert_eq!(view.nodes["b"].state, NodeState::Pending);
+    assert_eq!(view.nodes["b"].attempts, 1);
+    assert!(view.nodes["b"].error.is_none());
 }
 
 #[test]

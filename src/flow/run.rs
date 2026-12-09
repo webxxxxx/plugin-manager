@@ -346,7 +346,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
     if view.is_terminal()
         && !matches!(
             event.kind,
-            EventKind::JournalTruncated(_) | EventKind::OutputPruned(_)
+            EventKind::JournalTruncated(_) | EventKind::OutputPruned(_) | EventKind::RunRetried(_)
         )
     {
         return Err(ProjectionError::Unexpected {
@@ -421,6 +421,22 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 }
             }
             clear_pause(view);
+        }
+        EventKind::RunRetried(retried) => {
+            transition(view, RunStatus::Failed, RunStatus::Running, "run.retried")?;
+            view.error = None;
+            view.finished_at = None;
+            clear_pause(view);
+            for id in &retried.nodes {
+                if let Some(node) = view.nodes.get_mut(id) {
+                    node.state = NodeState::Pending;
+                    node.output = None;
+                    node.blob = None;
+                    node.preview = None;
+                    node.pruned = false;
+                    node.error = None;
+                }
+            }
         }
         EventKind::RunSucceeded(succeeded) => {
             transition(

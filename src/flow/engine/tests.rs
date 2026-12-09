@@ -13,7 +13,7 @@ use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore,
 use crate::flow::policy::{self, CallCache, Clock};
 use crate::flow::provider::stub::{decl, permanent, transient, ScriptedProvider};
 use crate::flow::provider::{CallContext, CallError, Provider, ProviderDecl, ProviderSet};
-use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
+use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
 use crate::flow::runlog::{replay, RunLog};
 use crate::flow::stream;
 use crate::flow::validate;
@@ -383,6 +383,51 @@ fn a_permanent_failure_is_not_retried_even_with_a_retry_policy() {
     assert_eq!(view.status, RunStatus::Failed);
     assert_eq!(calls.borrow().len(), 1);
     assert_eq!(view.nodes["t"].attempts, 1);
+}
+
+#[test]
+fn retry_reopens_a_failed_run_from_the_failed_node() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "a", "kind": "task", "uses": "echo@1"},
+            {"id": "b", "kind": "task", "uses": "echo@1"}
+        ]),
+        json!([{"from": "a", "to": "b"}]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(
+        &store,
+        Value::Null,
+        Some(bindings(&[("echo@1", "test:echo")])),
+    );
+    let provider = ScriptedProvider::new(
+        echo(),
+        vec![
+            Ok(json!({"a": 1})),
+            Err(permanent("nope")),
+            Ok(json!({"b": 2})),
+        ],
+    );
+    let calls = provider.calls();
+    let mut set = ProviderSet::new();
+    set.insert(provider);
+    let mut clock = FakeClock::new(AT);
+    let failed = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
+    assert_eq!(failed.status, RunStatus::Failed);
+    assert_eq!(failed.nodes["b"].state, NodeState::Failed);
+    assert_eq!(calls.borrow().len(), 2);
+
+    let mut cache = CallCache::new();
+    let mut env = crate::flow::engine::Drive::new(&mut clock, &mut cache);
+    let retried =
+        crate::flow::engine::retry(&mut log, &doc, &plan, &mut set, &mut env, "b").expect("retry");
+    assert_eq!(retried.status, RunStatus::Succeeded);
+    assert_eq!(retried.nodes["a"].attempts, 1);
+    assert_eq!(retried.nodes["a"].output, Some(json!({"a": 1})));
+    assert_eq!(retried.nodes["b"].attempts, 2);
+    assert_eq!(retried.nodes["b"].output, Some(json!({"b": 2})));
+    assert_eq!(calls.borrow().len(), 3);
 }
 
 #[test]

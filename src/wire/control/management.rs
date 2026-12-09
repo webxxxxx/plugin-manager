@@ -435,6 +435,15 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         idempotent: false,
     },
     ManagementTool {
+        name: "svcd.flow_run_retry",
+        description: "从失败节点继续一条 failed run：重跑该节点及其下游，已成功节点不重跑。",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"node":{"type":"string"}},"required":["id","node"]}"#,
+        method: "flow.runs.retry",
+        tier: Endpoint::User,
+        effect: ToolEffect::Write,
+        idempotent: false,
+    },
+    ManagementTool {
         name: "svcd.flow_cancel",
         description: "取消一条运行中或已暂停的 run。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"reason":{"type":"string"}},"required":["id"]}"#,
