@@ -170,15 +170,27 @@ fn user_start(config: &Config) -> i32 {
         return 1;
     }
     match spawn_foreground_daemon(config) {
-        Ok(pid) => {
-            println!("svcd user daemon started (pid {})", pid);
-            println!("config: {}", config_dir.display());
-            println!(
-                "logs:   {}",
-                config.paths.logs_dir.join("svcd.log").display()
-            );
-            0
-        }
+        Ok(mut child) => match wait_until_reachable(config, &mut child) {
+            Ok(addr) => {
+                let pid = child.id();
+                println!("svcd user daemon started (pid {pid})");
+                println!("config: {}", config_dir.display());
+                println!(
+                    "logs:   {}",
+                    config.paths.logs_dir.join("svcd.log").display()
+                );
+                println!("http:   http://{addr}");
+                0
+            }
+            Err(reason) => {
+                eprintln!("svcd: start user daemon: {reason}");
+                eprintln!(
+                    "svcd: see {}",
+                    config.paths.logs_dir.join("svcd.log").display()
+                );
+                1
+            }
+        },
         Err(error) => {
             eprintln!("svcd: start user daemon: {}", error);
             1
@@ -186,11 +198,49 @@ fn user_start(config: &Config) -> i32 {
     }
 }
 
+/// 启动就绪：等 daemon 真能通过 HTTP 应答，而不是只看它有没有把进程拉起来。
+///
+/// 端口绑不上时 daemon 会自己退出（#862），只印一个 pid 就让操作员以为起来了，
+/// 实际控制台永远打不开。这里等到能连上 `http.port` 里的地址，或者等到子进程
+/// 退出/超时，把失败原因交给 `start` 打印。
+fn wait_until_reachable(
+    config: &Config,
+    child: &mut std::process::Child,
+) -> Result<std::net::SocketAddr, String> {
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::{Duration, Instant};
+
+    let port_file = config.paths.run_dir.join("http.port");
+    // 绑端口重试 15 秒（`assembly::BIND_ATTEMPTS`），这里留出余量。
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&port_file) {
+            if let Ok(addr) = text.trim().parse::<SocketAddr>() {
+                if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+                    return Ok(addr);
+                }
+            }
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "daemon 在启动阶段退出（{status}）；HTTP 端口可能被占用，见日志"
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "daemon 在 30 秒内没有通过 HTTP 应答（{} 里的地址连不上）",
+                port_file.display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Spawn `svcd run --foreground` detached, with stdout/stderr appended to
 /// `svcd.log` (or discarded when the master log switch is off). Shared by
 /// `svcd user start`, `svcd restart` and the restart helper so all three start
 /// the daemon identically.
-fn spawn_foreground_daemon(config: &Config) -> Result<u32, String> {
+fn spawn_foreground_daemon(config: &Config) -> Result<std::process::Child, String> {
     // The daemon outlives its starter; it must not inherit the starter's pipes.
     crate::platform::host::process::detach_stdio();
     let log_path = config.paths.logs_dir.join("svcd.log");
@@ -238,10 +288,7 @@ fn spawn_foreground_daemon(config: &Config) -> Result<u32, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command
-        .spawn()
-        .map(|child| child.id())
-        .map_err(|error| format!("spawn: {}", error))
+    command.spawn().map_err(|error| format!("spawn: {}", error))
 }
 
 /// Restart the daemon.
@@ -324,9 +371,19 @@ pub(crate) fn restart_helper(host: &dyn Host, args: &[String]) -> i32 {
         return 1;
     };
     match spawn_foreground_daemon(&config) {
-        Ok(child) => {
-            println!("svcd restarted (pid {})", child);
-            0
+        Ok(mut child) => {
+            let pid = child.id();
+            match wait_until_reachable(&config, &mut child) {
+                Ok(addr) => {
+                    println!("svcd restarted (pid {pid})");
+                    println!("http:   http://{addr}");
+                    0
+                }
+                Err(reason) => {
+                    eprintln!("svcd: restart helper: {reason}");
+                    1
+                }
+            }
         }
         Err(error) => {
             eprintln!("svcd: restart helper: {}", error);
