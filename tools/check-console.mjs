@@ -3563,6 +3563,22 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-import-valid-path-never-opens-the-editor",
+    run(page) {
+      const put = functionBody(page, "putImportedFlow");
+      for (const needle of ["saveFlowDefinition(definition, revision)", "refreshFlows()"]) {
+        if (!put.includes(needle)) throw new Error("the valid import path lost " + needle);
+      }
+      if (put.includes("openImportedEditor(") || put.includes("openV4Editor(")) {
+        throw new Error("the valid import path can fall back to the editor");
+      }
+      return "a validated import writes through saveFlowDefinition and refreshes the list";
+    },
+    mutate(page) {
+      return page.replace("saveFlowDefinition(definition, revision)", "openImportedEditor(definition)");
+    },
+  },
+  {
     id: "flow-editor-run-uses-the-control-plane",
     run(page) {
       // ED-7 / §6.6：试运行必须拿到页面注入的 transport；只传 revision 的

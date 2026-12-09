@@ -310,7 +310,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_def_delete",
-        description: "删除 data/flows 里的一份 flow/2.0 定义；已起的 run 保留它 pin 住的文档。",
+        description: "删除一份 flow/2.0 定义及其终态 run 的 journal/快照/blob；有未结束的 run 时拒绝删除。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.def.delete",
         tier: Endpoint::Admin,

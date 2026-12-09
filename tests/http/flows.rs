@@ -1539,24 +1539,26 @@ fn iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404() {
     }
 }
 
-/// 删除定义会连同该流的终态 run 一起删：run 视图 404、journal 目录与
-/// `<run>.flow.json` 快照消失；再删一次是 404，不会误删别的流。
+/// 删除定义会连同该流的终态 run 一起删：run 视图 404、journal/快照/blob
+/// 消失；再删一次是 404，不会误删别的流。
 #[test]
 fn deleting_a_definition_removes_its_finished_runs_and_journals() {
     let mut sandbox = Sandbox::new();
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
     assert_eq!(
-        put_definition(&address, "hello", &task_flow("hello"), None).status,
+        put_definition(&address, "hello", &big_value_flow("hello"), None).status,
         200
     );
 
     let mut runs = Vec::new();
+    let mut digests = Vec::new();
     for _ in 0..2 {
-        let started = start_run(&address, "hello", svcd("services@0"));
+        let started = start_run(&address, "hello", json!({}));
         assert_eq!(started.status, 202, "{}", started.body);
         let run = started.body["run_id"].as_str().expect("run_id").to_string();
-        wait_for_run(&sandbox, &address, &run, "succeeded");
+        let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+        digests.push(blob_digest(&finished["nodes"]["big"]));
         runs.push(run);
     }
     let runs_dir = sandbox.data.join("run").join("flow");
@@ -1569,13 +1571,14 @@ fn deleting_a_definition_removes_its_finished_runs_and_journals() {
             runs_dir.join(format!("{run}.flow.json")).is_file(),
             "{run} 快照"
         );
+        assert!(runs_dir.join(run).join("blobs").is_dir(), "{run} blob 目录");
     }
 
     let deleted = request(&address, "DELETE", "/api/v1/flows/hello", "", b"");
     assert_eq!(deleted.status, 200, "{}", deleted.body);
     assert_eq!(deleted.body["deleted"], json!(true), "{}", deleted.body);
     assert_eq!(deleted.body["runs_deleted"], json!(2), "{}", deleted.body);
-    for run in &runs {
+    for (run, digest) in runs.iter().zip(&digests) {
         assert_eq!(
             request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
             404
@@ -1587,6 +1590,12 @@ fn deleting_a_definition_removes_its_finished_runs_and_journals() {
         assert!(
             !runs_dir.join(format!("{run}.flow.json")).exists(),
             "{run} 快照应删除"
+        );
+        assert!(!runs_dir.join(run).exists(), "{run} blob 目录应删除");
+        assert_eq!(
+            blob_endpoint(&address, run, digest).status,
+            404,
+            "{run} blob 端点"
         );
     }
     assert!(run_ids(&address, "hello").is_empty());

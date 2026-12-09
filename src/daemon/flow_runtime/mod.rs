@@ -842,6 +842,10 @@ impl FlowRuntime {
         runs.extend(self.journal.list_runs());
         for run in runs {
             let Some(view) = self.view(&run) else {
+                record(
+                    Level::Warn,
+                    &format!("flow run {run}: 删定义 {flow} 时重放失败，无法归因，跳过"),
+                );
                 continue;
             };
             if view.flow != flow {
