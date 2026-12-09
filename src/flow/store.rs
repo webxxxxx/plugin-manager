@@ -185,6 +185,20 @@ impl FlowStore {
         self.read(id)
     }
 
+    /// 定义文件是否存在。只 stat 文件、不解析：损坏的定义也应该能被删掉。
+    pub fn exists(&self, id: &str) -> Result<bool, StoreError> {
+        valid_id_or_error(id)?;
+        let path = self.path(id);
+        match fs::metadata(&path) {
+            Ok(metadata) => Ok(metadata.is_file()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(StoreError::Io {
+                path,
+                detail: error.to_string(),
+            }),
+        }
+    }
+
     /// 删除一份定义。删不存在的文件是 `NotFound`，不是成功。
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {
         valid_id_or_error(id)?;

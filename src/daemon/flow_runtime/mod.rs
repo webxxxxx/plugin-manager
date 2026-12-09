@@ -831,6 +831,31 @@ impl FlowRuntime {
         Ok(())
     }
 
+    /// 按 flow 分拣 run：未终态（running/queued/paused）与终态。
+    ///
+    /// 读不出的 journal 无法归因到某条 flow，跳过；删定义的调用方据此决定
+    /// 是拒绝（有活动 run）还是继续清终态 run。
+    pub fn runs_of_flow(&self, flow: &str) -> (Vec<String>, Vec<String>) {
+        let mut active = Vec::new();
+        let mut finished = Vec::new();
+        let mut runs: std::collections::BTreeSet<String> = self.runs.keys().cloned().collect();
+        runs.extend(self.journal.list_runs());
+        for run in runs {
+            let Some(view) = self.view(&run) else {
+                continue;
+            };
+            if view.flow != flow {
+                continue;
+            }
+            if view.status.is_terminal() {
+                finished.push(run);
+            } else {
+                active.push(run);
+            }
+        }
+        (active, finished)
+    }
+
     /// 清空已结束 run 的运行数据：journal 与 `<run>.flow.json` 文档快照。
     ///
     /// `running / queued / paused` 的 run 保留并计入 `skipped`——正在推进的

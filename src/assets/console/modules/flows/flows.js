@@ -789,17 +789,73 @@ function uploadFlowFile(file) {
       toast('导入失败：flow 定义必须是 JSON 对象', 'err');
       return;
     }
-    try {
-      openV4Editor(definition, {});
-    } catch (error) {
-      // 导入的是 v1 文档或结构不合法时，编辑器会拒绝并抛错。
-      toast('导入失败：' + (error && error.message ? error.message : error), 'err');
-      return;
-    }
-    toast('已导入 ' + (definition.id || '未命名文档') + '，保存后写入控制面', 'info');
+    importFlowDefinition(definition);
   };
   reader.onerror = function () { toast('导入失败：读不了这个文件', 'err'); };
   reader.readAsText(file);
+}
+
+// 导入：校验通过就直接写控制面并刷新列表，不再先开编辑器。缺 id / 校验失败
+// 才进编辑器修；同名定义要操作员确认后带 If-Match 覆盖。
+function importFlowDefinition(definition) {
+  if (!definition.id || typeof definition.id !== 'string') {
+    toast('导入未写入：定义缺少 id，已打开编辑器', 'err');
+    openImportedEditor(definition);
+    return;
+  }
+  flowPost('/api/v1/flows/validate', definition, 'POST').then(function (result) {
+    const issues = (result && result.issues) || [];
+    if (issues.length) {
+      const first = issues[0] && issues[0].detail ? issues[0].detail : '定义不合法';
+      toast('导入校验未通过：' + first + '（共 ' + issues.length + ' 条），已打开编辑器', 'err');
+      openImportedEditor(definition);
+      return;
+    }
+    saveImportedFlow(definition);
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('导入校验失败：' + error.message, 'err');
+  });
+}
+
+function openImportedEditor(definition) {
+  try {
+    openV4Editor(definition, {});
+  } catch (error) {
+    // 导入的是 v1 文档或结构不合法时，编辑器会拒绝并抛错。
+    toast('导入失败：' + (error && error.message ? error.message : error), 'err');
+  }
+}
+
+function saveImportedFlow(definition) {
+  const id = definition.id;
+  const row = FLOW_ROSTER.find(function (flow) { return flow.id === id; });
+  if (!row) {
+    putImportedFlow(definition, null);
+    return;
+  }
+  confirmAction({
+    title: '覆盖已有 flow 定义？',
+    message: id + ' 已存在；导入会用文件里的定义覆盖它（revision ' + (row.revision || '未知') + '）。',
+    confirmLabel: '覆盖',
+    danger: true
+  }).then(function (ok) {
+    if (ok) putImportedFlow(definition, row.revision || null);
+  });
+}
+
+function putImportedFlow(definition, revision) {
+  saveFlowDefinition(definition, revision).then(function () {
+    toast('已导入 ' + definition.id, 'ok');
+    refreshFlows();
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    if (error.status === 409) {
+      toast('导入未写入：同名 flow 已存在或已被别人改动，刷新后重试', 'err');
+      return;
+    }
+    toast('导入失败：' + error.message, 'err');
+  });
 }
 
 function pickFlowFile() {
@@ -827,13 +883,14 @@ function closeFlowAdd() {
 function deleteFlow(flow) {
   confirmAction({
     title: '删除 flow 定义？',
-    message: flow.id + ' 的定义文件会被删除；运行记录保留在 journal 里，不会一起删。',
+    message: flow.id + ' 的定义文件和该 flow 的全部运行记录（journal、snapshot、blob）会一起删除；有未结束的 run 时删除会被拒绝。',
     confirmLabel: '删除',
     danger: true
   }).then(function (ok) {
     if (!ok) return;
-    flowPost('/api/v1/flows/' + encodeURIComponent(flow.id), undefined, 'DELETE').then(function () {
-      toast('已删除 ' + flow.id, 'ok');
+    flowPost('/api/v1/flows/' + encodeURIComponent(flow.id), undefined, 'DELETE').then(function (reply) {
+      const count = reply && reply.runs_deleted ? '（含 ' + reply.runs_deleted + ' 条运行记录）' : '';
+      toast('已删除 ' + flow.id + count, 'ok');
       refreshFlows();
     }).catch(function (error) {
       if (String(error.message) === '需要登录') return;

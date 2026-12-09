@@ -93,9 +93,35 @@ impl Daemon {
                 }))
             }
             FlowCommand::DefDelete { id } => {
-                self.flow_store().delete(&id).map_err(store_error)?;
+                // 定义不存在时先 404：不要顺手清掉同 id 的孤儿 run。只 stat
+                // 文件而不解析，损坏的定义也应该能被删掉。
+                let store = self.flow_store();
+                if !store.exists(&id).map_err(store_error)? {
+                    return Err(store_error(StoreError::NotFound(id)));
+                }
+                let (active, finished) = self.flow.runs_of_flow(&id);
+                if !active.is_empty() {
+                    return Err(ProblemError::new(
+                        Problem::Conflict,
+                        format!(
+                            "flow {id} 还有未结束的 run：{}；先取消或等它们结束后再删定义",
+                            active.join(", ")
+                        ),
+                    ));
+                }
+                // 先删运行数据再删定义：删 journal 失败时定义还在，操作员可以
+                // 重试；反过来会留下「定义没了、journal 还在」的孤儿。
+                let mut runs_deleted = 0usize;
+                for run in &finished {
+                    match self.flow.delete(run) {
+                        Ok(()) => runs_deleted += 1,
+                        Err(ControlError::UnknownRun(_)) => {}
+                        Err(error) => return Err(control_error(run, error)),
+                    }
+                }
+                store.delete(&id).map_err(store_error)?;
                 self.flow.flows_changed();
-                Ok(json!({ "deleted": true }))
+                Ok(json!({ "deleted": true, "runs_deleted": runs_deleted }))
             }
             FlowCommand::DefValidate { definition } => {
                 let store = self.flow_store();

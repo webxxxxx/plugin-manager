@@ -1526,3 +1526,130 @@ fn iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404() {
         assert_eq!(blob_endpoint(&address, &run, &digest).status, 404);
     }
 }
+
+/// 删除定义会连同该流的终态 run 一起删：run 视图 404、journal 目录与
+/// `<run>.flow.json` 快照消失；再删一次是 404，不会误删别的流。
+#[test]
+fn deleting_a_definition_removes_its_finished_runs_and_journals() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "hello", &task_flow("hello"), None).status,
+        200
+    );
+
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let started = start_run(&address, "hello", svcd("services@0"));
+        assert_eq!(started.status, 202, "{}", started.body);
+        let run = started.body["run_id"].as_str().expect("run_id").to_string();
+        wait_for_run(&sandbox, &address, &run, "succeeded");
+        runs.push(run);
+    }
+    let runs_dir = sandbox.data.join("run").join("flow");
+    for run in &runs {
+        assert!(
+            runs_dir.join(format!("{run}.journal.meta")).is_file(),
+            "{run} journal meta"
+        );
+        assert!(
+            runs_dir.join(format!("{run}.flow.json")).is_file(),
+            "{run} 快照"
+        );
+    }
+
+    let deleted = request(&address, "DELETE", "/api/v1/flows/hello", "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["deleted"], json!(true), "{}", deleted.body);
+    assert_eq!(deleted.body["runs_deleted"], json!(2), "{}", deleted.body);
+    for run in &runs {
+        assert_eq!(
+            request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+            404
+        );
+        assert!(
+            !runs_dir.join(format!("{run}.journal.meta")).exists(),
+            "{run} journal 应删除"
+        );
+        assert!(
+            !runs_dir.join(format!("{run}.flow.json")).exists(),
+            "{run} 快照应删除"
+        );
+    }
+    assert!(run_ids(&address, "hello").is_empty());
+    assert_eq!(definition(&address, "hello").status, 404);
+    assert_eq!(
+        request(&address, "DELETE", "/api/v1/flows/hello", "", b"").status,
+        404
+    );
+}
+
+/// 损坏/无法解析的定义也应该能删掉：存在性按文件 stat 判断，不解析内容。
+#[test]
+fn a_corrupt_definition_can_still_be_deleted() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let flows = sandbox.data.join("flows");
+    fs::create_dir_all(&flows).expect("flows dir");
+    fs::write(flows.join("broken.json"), b"{ not json").expect("corrupt definition");
+
+    let deleted = request(&address, "DELETE", "/api/v1/flows/broken", "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["runs_deleted"], json!(0), "{}", deleted.body);
+    assert!(!flows.join("broken.json").exists());
+    assert_eq!(definition(&address, "broken").status, 404);
+}
+
+/// 有未结束的 run 时删除定义被拒绝：定义与 run 都不动；取消后再删成功。
+#[test]
+fn deleting_a_definition_with_an_unfinished_run_is_refused() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "gate", &human_flow("gate"), None).status,
+        200
+    );
+    let started = start_run(&address, "gate", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &run, "paused");
+
+    let refused = request(&address, "DELETE", "/api/v1/flows/gate", "", b"");
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body["error"]["code"], "conflict",
+        "{}",
+        refused.body
+    );
+    let detail = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{}", refused.body));
+    assert!(detail.contains(&run), "{detail}");
+    assert_eq!(definition(&address, "gate").status, 200);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        200
+    );
+
+    let cancelled = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/cancel?reason=test"),
+        "application/json",
+        b"{}",
+    );
+    assert_eq!(cancelled.status, 202, "{}", cancelled.body);
+    wait_for_run(&sandbox, &address, &run, "cancelled");
+
+    let deleted = request(&address, "DELETE", "/api/v1/flows/gate", "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["runs_deleted"], json!(1), "{}", deleted.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        404
+    );
+    assert_eq!(definition(&address, "gate").status, 404);
+}
