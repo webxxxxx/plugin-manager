@@ -100,6 +100,12 @@ pub enum Error {
         id: String,
         detail: String,
     },
+    /// run 的文档快照存在但读不成文档（损坏 / 校验失败）：恢复必须 fail closed，
+    /// 不能当成「没有快照」回退到当前定义。
+    Doc {
+        path: PathBuf,
+        detail: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -135,6 +141,9 @@ impl fmt::Display for Error {
             Error::InvalidBlobId(id) => write!(formatter, "invalid blob id {id:?}"),
             Error::NoBlob { run, id } => write!(formatter, "run {run} has no blob {id}"),
             Error::Blob { id, detail } => write!(formatter, "blob {id}: {detail}"),
+            Error::Doc { path, detail } => {
+                write!(formatter, "run document {}: {detail}", path.display())
+            }
         }
     }
 }

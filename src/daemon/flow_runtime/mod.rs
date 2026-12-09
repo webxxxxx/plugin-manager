@@ -14,9 +14,10 @@ mod compact;
 mod control;
 mod host;
 mod log;
+mod recovery;
 mod worker;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -33,13 +34,13 @@ use crate::flow::compile::{self, Plan};
 use crate::flow::config;
 use crate::flow::doc::FlowDoc;
 use crate::flow::engine::{Cancel, Pause};
-use crate::flow::event::{EventKind, RunFailed, RunQueued};
+use crate::flow::event::RunQueued;
 use crate::flow::expr::Limits;
 use crate::flow::feed::Hub;
-use crate::flow::journal::{JournalConfig, JournalStore};
+use crate::flow::journal::{Error as JournalError, JournalConfig, JournalStore};
 use crate::flow::loader;
 use crate::flow::policy::{Clock, SystemClock};
-use crate::flow::run::{PauseReason, RunError, RunStatus, RunView, VIEW_PREVIEW_BUDGET_BYTES};
+use crate::flow::run::{PauseReason, RunStatus, RunView, VIEW_PREVIEW_BUDGET_BYTES};
 use crate::flow::runlog::{LogError, RunLog};
 use crate::flow::store::{FlowStore, StoreError};
 use crate::flow::trigger::{self, TriggerPlan};
@@ -182,6 +183,18 @@ impl FlowRuntime {
                 ),
             );
         }
+        // 起跑顺序是快照先于 journal：死在两者之间会留下只有快照/父旁注的
+        // 孤儿文件，启动时一并清掉；有 journal 的 run 不动。
+        let swept_docs = journal.sweep_orphan_documents();
+        if !swept_docs.is_empty() {
+            record(
+                Level::Warn,
+                &format!(
+                    "flow: 启动清扫 {} 条没有 journal 的孤儿文档快照",
+                    swept_docs.len()
+                ),
+            );
+        }
         let (worker_requests, requests) = mpsc::channel();
         FlowRuntime {
             journal,
@@ -286,10 +299,6 @@ impl FlowRuntime {
             return Err(StartError::Busy(self.max_runs));
         }
         let (run_id, log) = self.create_run(&doc, &params, &request)?;
-        if let Err(error) = self.journal.put_doc(&run_id, &doc) {
-            self.discard(&run_id);
-            return Err(StartError::Io(error.to_string()));
-        }
         let flow_id = doc.id.clone();
         let flow_version = doc.version.clone();
         if !self.spawn(run_id.clone(), doc, plan, catalog, log, Pause::new()) {
@@ -306,102 +315,6 @@ impl FlowRuntime {
             &format!("flow {flow_id}@{flow_version} 起 run {run_id}（trigger: {trigger}）"),
         );
         Ok(run_id)
-    }
-
-    /// 进程重启后把未结束的 run 接上：重放 journal、读回起跑时的文档快照。
-    ///
-    /// 只接**根 run**：子 run 不单独起 worker（会和父 run 的引擎双写同一份
-    /// journal），由父 run 恢复时打开；journal 缺失/损坏按父 run 的 ADR-0055 裁决。
-    pub fn recover(&mut self) {
-        let catalog = self.flows.catalog();
-        let known: BTreeSet<String> = self.journal.list_runs().into_iter().collect();
-        let mut resumable = Vec::new();
-        for run_id in &known {
-            let view = match crate::flow::runlog::replay(&self.journal, run_id) {
-                Ok(view) => view,
-                Err(error) => {
-                    record(
-                        Level::Warn,
-                        &format!("flow run {run_id}: 重放失败，跳过：{error}"),
-                    );
-                    self.log.line(
-                        Level::Warn,
-                        &format!("run {run_id}: 恢复跳过（重放失败）：{error}"),
-                    );
-                    continue;
-                }
-            };
-            if view.status.is_terminal() {
-                continue;
-            }
-            if self.is_child_run(run_id, &known) {
-                continue;
-            }
-            let doc = match self.journal.get_doc(run_id) {
-                Some(doc) => doc,
-                None => {
-                    self.fail_orphan(run_id, "flow_missing", "run 的文档快照不见了，无法恢复");
-                    continue;
-                }
-            };
-            let plan = match compile::compile(&doc) {
-                Ok(plan) => plan,
-                Err(issues) => {
-                    self.fail_orphan(
-                        run_id,
-                        "invalid",
-                        &format!("恢复时文档校验失败：{issues:?}"),
-                    );
-                    continue;
-                }
-            };
-            let log = match RunLog::open(&self.journal, run_id) {
-                Ok(log) => log,
-                Err(error) => {
-                    record(
-                        Level::Warn,
-                        &format!("flow run {run_id}: 打开失败，跳过：{error}"),
-                    );
-                    self.log.line(
-                        Level::Warn,
-                        &format!("run {run_id}: 恢复跳过（journal 打不开）：{error}"),
-                    );
-                    continue;
-                }
-            };
-            resumable.push((run_id.clone(), view, doc, plan, log));
-        }
-        // 唤起通知先于恢复：平台侧的状态外化在 journal 之前，恢复本身仍以
-        // journal 为权威（DEP-2 / ADR-0064）。
-        let views: Vec<RunView> = resumable.iter().map(|item| item.1.clone()).collect();
-        let mut host = crate::flow::worker::Standalone;
-        match crate::flow::worker::wake(&mut host, &views) {
-            Ok(report) if !report.resume.is_empty() => record(
-                Level::Info,
-                &format!("flow: 唤起后恢复 {} 条 run", report.resume.len()),
-            ),
-            Ok(_) => {}
-            Err(detail) => record(
-                Level::Warn,
-                &format!("flow: 唤起通知失败（继续用本地 journal）：{detail}"),
-            ),
-        }
-        for (run_id, view, doc, plan, log) in resumable {
-            // `paused(manual)` 的暂停令牌只在进程内：重启后按 journal 的暂停
-            // 状态重新武装，等操作员 `continue`，不能自动继续。
-            let pause = Pause::new();
-            if view.status == RunStatus::Paused && view.pause_reason == Some(PauseReason::Manual) {
-                pause.pause();
-            }
-            self.log.line(
-                Level::Info,
-                &format!(
-                    "flow {}@{} 恢复 run {run_id}（status: {:?}）",
-                    doc.id, doc.version, view.status
-                ),
-            );
-            self.spawn(run_id, doc, plan, catalog.clone(), log, pause);
-        }
     }
 
     /// 事件循环每轮调用：派发 worker 的宿主请求。管理调用排进 `control`，
@@ -877,7 +790,6 @@ impl FlowRuntime {
                 return Err(ControlError::Io(error.to_string()));
             }
         };
-        let _ = self.journal.remove_doc(run);
         self.hub.forget(run);
         if !removed {
             return Err(ControlError::UnknownRun(run.to_string()));
@@ -919,7 +831,6 @@ impl FlowRuntime {
             }
             match self.journal.remove(&run) {
                 Ok(_) => {
-                    let _ = self.journal.remove_doc(&run);
                     self.hub.forget(&run);
                     self.log.line(
                         Level::Info,
@@ -999,8 +910,12 @@ impl FlowRuntime {
             .map_err(|_| ControlError::NotActive(run.to_string()))
     }
 
-    /// 写 `run.queued`：`params` 是已经解析好的 `/params`（默认值 + 给定值），
-    /// `bindings` 保留调用方给的原始 JSON，恢复时原样写回。
+    /// 冻结起跑文档并写 `run.queued`。
+    ///
+    /// **先冻结快照，再写 journal**（与子 run 的 `open_child_log` 同一顺序）：
+    /// 死在两者之间只会留下没有 journal 的孤儿快照（启动清扫会删）；反过来会
+    /// 留下一条「有 journal 无快照」、恢复不出来的 run。`params` 是已经解析好的
+    /// `/params`（默认值 + 给定值），`bindings` 保留调用方给的原始 JSON。
     fn create_run(
         &mut self,
         doc: &FlowDoc,
@@ -1020,15 +935,35 @@ impl FlowRuntime {
         };
         for _ in 0..8 {
             let run_id = self.next_run_id();
+            // id 已被占用（同一毫秒 + 旧进程残留）：换一个，别覆盖别人的快照。
+            match self.journal.read(&run_id) {
+                Err(JournalError::NotFound(_)) => {}
+                Err(error) => return Err(StartError::Io(error.to_string())),
+                Ok(_) => continue,
+            }
+            self.journal
+                .put_doc(&run_id, doc, None)
+                .map_err(|error| StartError::Io(error.to_string()))?;
             match RunLog::create(&self.journal, &run_id, queued.clone(), SystemClock.now_ms()) {
                 Ok(mut log) => {
-                    // `run.queued` 没落盘就不能对外承认这条 run。
-                    log.commit()
-                        .map_err(|error| StartError::Io(error.to_string()))?;
+                    // `run.queued` 没落盘就不能对外承认这条 run；快照已冻结。
+                    if let Err(error) = log.commit() {
+                        self.discard(&run_id);
+                        return Err(StartError::Io(error.to_string()));
+                    }
+                    // 测试注入点：快照 + `run.queued` 都已落盘，线程还没起。
+                    #[cfg(debug_assertions)]
+                    crate::platform::test_fault::crash_if("run_queued", None);
                     return Ok((run_id, log));
                 }
-                Err(LogError::Corrupt(_)) => continue,
-                Err(error) => return Err(StartError::Io(error.to_string())),
+                Err(error) => {
+                    // 快照先于 journal：建 journal 失败时把快照一起收掉。
+                    let _ = self.journal.remove(&run_id);
+                    match error {
+                        LogError::Corrupt(_) => continue,
+                        error => return Err(StartError::Io(error.to_string())),
+                    }
+                }
             }
         }
         Err(StartError::Exhausted)
@@ -1101,49 +1036,14 @@ impl FlowRuntime {
     }
 
     /// 起跑失败时把刚建的 journal 与文档快照清掉，不留一条永远 queued 的 run。
+    /// `JournalStore::remove` 把 `<run>.flow.json` / `<run>.parent` 算进归属；
+    /// 它对 journal 的删除失败会原样保留文档，恢复仍能读回快照。
     fn discard(&mut self, run: &str) {
         if let Err(error) = self.journal.remove(run) {
             let detail = format!("run {run}: 起跑失败后清理运行数据失败：{error}");
             record(Level::Warn, &detail);
             self.log.line(Level::Warn, &detail);
         }
-        let _ = self.journal.remove_doc(run);
-    }
-
-    /// 子 run 判定：`run.queued` 还在就以事件里的 parent 为准；被 compact
-    /// 折叠掉时用同一 journal 根里现存的 run id 反推父子关系。
-    fn is_child_run(&self, run: &str, known: &BTreeSet<String>) -> bool {
-        let queued = self
-            .journal
-            .read(run)
-            .ok()
-            .and_then(|read| crate::flow::runlog::queued_parent(&read));
-        match queued {
-            Some(parent) => parent.is_some(),
-            None => crate::flow::runlog::parent_by_run_id(run, known).is_some(),
-        }
-    }
-
-    /// 恢复不了的 run 落一个终态，别让它永远挂在 queued/running 上。
-    fn fail_orphan(&mut self, run: &str, class: &str, detail: &str) {
-        self.log.line(
-            Level::Warn,
-            &format!("run {run}: 恢复跳过（{class}）：{detail}"),
-        );
-        let Ok(mut log) = RunLog::open(&self.journal, run) else {
-            return;
-        };
-        let _ = log.append(
-            EventKind::RunFailed(RunFailed {
-                error: RunError {
-                    class: class.to_string(),
-                    detail: detail.to_string(),
-                },
-            }),
-            SystemClock.now_ms(),
-        );
-        let _ = log.commit();
-        let _ = crate::flow::engine::prune_terminal(&mut log, SystemClock.now_ms());
     }
 }
 

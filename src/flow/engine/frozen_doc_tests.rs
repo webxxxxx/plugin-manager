@@ -33,7 +33,11 @@ fn a_resumed_subflow_uses_the_document_frozen_at_dispatch() {
     let wait_id = paused.wait_id.clone().expect("wait_id");
     let child_run = paused.child_run.clone().expect("child run");
     assert_eq!(child_run, "r-1.s.1.frozen");
-    let frozen = fixture.store.get_doc(&child_run).expect("pinned child doc");
+    let frozen = fixture
+        .store
+        .get_doc(&child_run)
+        .expect("读快照")
+        .expect("pinned child doc");
     assert_eq!(frozen.id, "frozen");
 
     // 暂停期间定义被改：新版本声明一个没有默认值的参数，派发前就会
@@ -68,7 +72,11 @@ fn a_resumed_subflow_uses_the_document_frozen_at_dispatch() {
     assert_eq!(child_view.output, Some(json!({"ok": true})));
     assert_started_once(&fixture.store, &child_run, &["ask", "done"]);
     assert_eq!(
-        fixture.store.get_doc(&child_run).expect("frozen doc"),
+        fixture
+            .store
+            .get_doc(&child_run)
+            .expect("读快照")
+            .expect("frozen doc"),
         frozen,
         "恢复过程不能覆盖起跑时冻结的子文档"
     );

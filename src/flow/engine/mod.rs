@@ -60,7 +60,7 @@ use execute::execute;
 pub use limit::compact_journal;
 pub use retention::prune_terminal;
 use scope::human_output;
-use subflow::{child_document, child_run_id, open_child_log, resolve_child};
+use subflow::{child_doc_for_run, child_document, child_run_id, open_child_log};
 
 /// 能力调用 seam：run 起点解析一次，之后按解析结果派发。
 pub trait CapabilityRouter {
@@ -2499,16 +2499,13 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Some(run_id) => run_id,
                 None => child_run_id(&self.log.view().run_id, &event, attempt, &subflow.flow),
             };
-            let child_doc = match store.get_doc(&run_id) {
-                Some(doc) => doc,
-                None => match resolve_child(subflow, self.catalog) {
-                    Ok(doc) => doc,
-                    Err(EngineError::Rejected(failure)) => {
-                        self.fail_node(&id, attempt, failure.clone())?;
-                        return Err(NodeError::Run(failure));
-                    }
-                    Err(error) => return Err(NodeError::Fatal(error)),
-                },
+            let child_doc = match child_doc_for_run(&store, &run_id, subflow, self.catalog) {
+                Ok(doc) => doc,
+                Err(EngineError::Rejected(failure)) => {
+                    self.fail_node(&id, attempt, failure.clone())?;
+                    return Err(NodeError::Run(failure));
+                }
+                Err(error) => return Err(NodeError::Fatal(error)),
             };
             // 写目标非幂等时不允许重试；加载期也会拒绝，这里防御。定义在
             // 起跑后被改过时快照与 catalog 的契约可能不同，按本次要跑的这份判。

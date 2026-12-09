@@ -290,6 +290,12 @@ pub fn replay(store: &JournalStore, run_id: &str) -> Result<RunView, LogError> {
     rebuild(&store.read(run_id)?)
 }
 
+/// 用已经读出的一次 journal 重放视图；恢复入口一次读盘同时拿视图与
+/// `run.queued.parent`，不重复读 journal。
+pub fn project_read(read: &JournalRead) -> Result<RunView, LogError> {
+    rebuild(read)
+}
+
 /// 读出的 journal 里的 `run.queued.parent`。
 ///
 /// 返回 `Some(None)` 是根 run，`Some(Some(parent))` 是子 run；`None` 表示

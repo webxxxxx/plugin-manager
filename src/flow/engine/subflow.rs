@@ -51,18 +51,35 @@ pub(super) fn resolve_child(
         })
 }
 
-/// 解析并编译一个子 run 的文档：优先用它起跑时冻结的 `<run>.flow.json`
-/// 快照，快照不在才按 catalog 里的当前定义解析。
+/// 解析子 run 要执行的文档：优先起跑冻结的 `<run>.flow.json` 快照，缺失才按
+/// catalog 的当前定义解析；快照存在但损坏时 fail closed（`Corrupt`），不能当
+/// 「没有快照」静默换成另一份定义（ADR-0065 §3）。
+///
+/// `exec_subflow` 与暂停/routing 路径共用这一份「快照优先」逻辑。
+pub(super) fn child_doc_for_run(
+    store: &JournalStore,
+    run_id: &str,
+    subflow: &SubflowNode,
+    catalog: Option<&dyn FlowCatalog>,
+) -> Result<FlowDoc, EngineError> {
+    match store.get_doc(run_id) {
+        Ok(Some(doc)) => Ok(doc),
+        Ok(None) => resolve_child(subflow, catalog),
+        Err(error) => Err(EngineError::Corrupt(format!(
+            "子 run {run_id} 的文档快照读不出：{error}"
+        ))),
+    }
+}
+
+/// 解析并编译一个子 run 的文档：优先用它起跑时冻结的快照，缺失才按 catalog
+/// 里的当前定义解析；损坏 fail closed。
 fn child_document_for(
     store: &JournalStore,
     run_id: &str,
     subflow: &SubflowNode,
     catalog: Option<&dyn FlowCatalog>,
 ) -> Result<(FlowDoc, Plan), EngineError> {
-    let child = match store.get_doc(run_id) {
-        Some(doc) => doc,
-        None => resolve_child(subflow, catalog)?,
-    };
+    let child = child_doc_for_run(store, run_id, subflow, catalog)?;
     let plan = compile(&child).map_err(|issues| {
         EngineError::Rejected(RunError {
             class: "subflow_invalid".into(),
@@ -110,10 +127,11 @@ pub(super) fn open_child_log(
         }
         Err(JournalError::NotFound(_)) => {
             // 快照先于子 run 的 journal 落盘：死在两者之间只会留下一个没有
-            // journal 的文档文件（不参与恢复），反过来会留下一条没有快照、
-            // 无法恢复的子 run。
+            // journal 的文档文件（启动清扫会删），反过来会留下一条没有快照、
+            // 无法恢复的子 run。父 run 旁注与快照一起写，compact 后仍可判定父子。
+            let parent = queued.parent.clone();
             store
-                .put_doc(run_id, child_doc)
+                .put_doc(run_id, child_doc, parent.as_deref())
                 .map_err(|error| EngineError::Log(LogError::from(error)))?;
             let mut log = RunLog::create(store, run_id, queued, epoch_ms)?;
             log.append(
@@ -135,6 +153,11 @@ pub(super) fn open_child_log(
 /// 父节点事件 id 含帧坐标（帧里的同一 subflow 节点每项/每轮都是不同的
 /// child），进文件名前先编码。子 flow id 用 `subflow.flow`：catalog 以文档 id
 /// 为键，恢复时定义可能已经不在，不能等解析出文档再算 id。
+///
+/// 这个拼装规则与恢复时的判定强耦合：`FlowRuntime::recover` 的
+/// `parent_by_run_id`（id 前缀反推，只服务没有 `run.queued.parent`、也没有
+/// `<run>.parent` 旁注的旧 journal）假定子 run id 以父 run id 加 `.` 开头。
+/// 改格式必须同时改那两处。
 pub(super) fn child_run_id(
     parent_run: &str,
     parent_event: &str,
@@ -200,9 +223,17 @@ mod tests {
         drop(open_child_log(&store, run, &first, queued(), &resolved, 1).expect("create child"));
         drop(open_child_log(&store, run, &second, queued(), &resolved, 1).expect("reopen child"));
         assert_eq!(
-            store.get_doc(run).expect("pinned child doc"),
+            store
+                .get_doc(run)
+                .expect("读快照")
+                .expect("pinned child doc"),
             first,
             "重开已有子 run 不能覆盖起跑时冻结的文档"
+        );
+        assert_eq!(
+            store.parent(run).as_deref(),
+            Some("r-1"),
+            "父 run 旁注随快照写"
         );
     }
 }

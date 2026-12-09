@@ -928,3 +928,58 @@ fn a_restarted_subflow_uses_the_pinned_document_after_the_definition_is_deleted(
     assert_eq!(child_record["nodes"]["done"]["attempts"], 1);
     assert_eq!(run_ids(&address, "pinned-child"), vec![child_run]);
 }
+
+/// #820：根 run 与子 run 一样**先冻结文档快照，再写 `run.queued`**。
+///
+/// 在 `run.queued` 落盘后立刻杀进程（注入点 `run_queued`）：重启后这条 run
+/// 必须能凭快照恢复。顺序反过来会留下「有 journal 无快照」的 run，恢复只能
+/// `flow_missing`——这正是这条用例要卡住的崩溃窗口。
+#[test]
+fn a_root_run_pins_its_document_before_writing_the_journal() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon_with_env("127.0.0.1:0", &[("SVCD_TEST_CRASH_AFTER", "run_queued")]);
+    let address = sandbox.wait_for_http();
+    let flow = json!({
+        "ir": "flow/2.0", "id": "pin-order", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{"id": "v", "kind": "value", "out": {"ok": true}}], "edges": []}
+    });
+    assert_eq!(put_definition(&address, "pin-order", &flow).status, 200);
+    // 起 run 的请求会被杀进程打断：传输错误或 202 都可能，落盘结果才是断言对象。
+    let _ = try_request(
+        &address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &body(&json!({"flow": "pin-order", "bindings": {}, "input": {}})),
+    );
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let listed = request_when_ready(
+        &address,
+        "GET",
+        "/api/v1/runs?flow=pin-order&limit=50",
+        "",
+        b"",
+    );
+    let rows = listed.body.as_array().expect("runs");
+    assert_eq!(
+        rows.len(),
+        1,
+        "`run.queued` 已提交，重启后这条 run 必须还在：{}",
+        listed.body
+    );
+    let run = rows[0]["run_id"].as_str().expect("run_id").to_string();
+    let runs_dir = sandbox.data.join("flow-runs-v4");
+    assert!(
+        runs_dir.join(format!("{run}.flow.json")).is_file(),
+        "journal 落盘前根 run 的起跑快照必须已经冻结"
+    );
+    // 凭快照恢复并跑完；没有快照的话 recover 会落 flow_missing / failed。
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"ok": true}));
+}
