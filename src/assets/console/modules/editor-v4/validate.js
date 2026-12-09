@@ -438,21 +438,37 @@
     return ids;
   }
 
-  /// 递归找 `$from`/字符串里的 `/nodes/<id>` 指针，指向不可见的节点就报错。
-  /// 遍历用共享的 `eachString`（#875）；`body` 由各自的 graphIssues 负责。
+  /// 真正的指针位置（#887）：`$from` / `$exists` 的操作数，嵌在 `$if` /
+  /// `$default` 等算子分支里也算。普通字符串常量、`uses` 等即使以 `/nodes/`
+  /// 开头也不是指针，不能报悬空。
+  var POINTER_OPERATORS = ['$from', '$exists'];
+
+  /// 递归找真正的指针位置，指向不可见的节点就报错。
+  /// `body` 由各自的 graphIssues 负责（#875）。
   function pointerIssues(value, at, visible, issues) {
-    global.FlowV4Util.eachString(
-      value,
-      function (text) {
-        var match = /^\/nodes\/([^\/]+)/.exec(text);
-        if (match && !visible[match[1]]) {
-          issues.push(issue(at, 'flow.pointer', '表达式引用不存在的节点 ' + match[1]));
-        }
-      },
-      function (key) {
-        return key === 'body';
+    (function walk(item) {
+      if (Array.isArray(item)) {
+        item.forEach(walk);
+        return;
       }
-    );
+      if (!isObject(item)) return;
+      Object.keys(item).forEach(function (key) {
+        if (key === 'body') return;
+        var operand = item[key];
+        if (POINTER_OPERATORS.indexOf(key) >= 0) {
+          if (typeof operand === 'string') checkNodePointer(operand, at, visible, issues);
+          return;
+        }
+        walk(operand);
+      });
+    })(value);
+  }
+
+  function checkNodePointer(pointer, at, visible, issues) {
+    var match = /^\/nodes\/([^\/]+)/.exec(pointer);
+    if (match && !visible[match[1]]) {
+      issues.push(issue(at, 'flow.pointer', '表达式引用不存在的节点 ' + match[1]));
+    }
   }
 
   function nodeIssues(node, at, issues, options) {

@@ -38,8 +38,10 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 后端是权威：daemon 用 registry 投影出的能力目录（`/api/v1/flows/targets` 同一份数据）
 经 `loader::validate_with_capabilities` 执行 `src/flow/validate/` 里的规则，两侧的
 `code` 与 `path` 完全相同（映射问题用 `flow.mapping.*`，节点引用可见性沿用
-`flow.pointer`）。没有能力目录的路径（单测、CLI）退化为只查文档自声明 schema 能覆盖
-的部分。
+`flow.pointer`）。`flow.pointer` 只检查真正的指针位置，即 `$from` / `$exists` 的
+操作数（嵌在 `$if` / `$default` 等分支里也一样）；普通字符串常量即使以 `/nodes/`
+开头也不是指针，不会报悬空（#887）。没有能力目录的路径（单测、CLI）退化为只查
+文档自声明 schema 能覆盖的部分。
 
 - 在线：文档内容指纹变化后 debounce 400 ms 调 `POST /api/v1/flows/validate`，用后端
   返回的 `issues` 替换本地问题列表（`validationSource = "remote"`）；过期响应按递增
