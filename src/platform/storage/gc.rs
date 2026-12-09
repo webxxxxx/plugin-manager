@@ -133,6 +133,16 @@ pub(crate) fn cleanup_dir(
             continue;
         };
         if file_type.is_dir() {
+            // script.run 的在途捕获写在 <temp>/script/，由调用本身负责删除；
+            // 这里的按 mtime 回收不能删掉正在写的捕获（#822）。
+            if directory == root
+                && path
+                    .file_name()
+                    .map(|name| name == "script")
+                    .unwrap_or(false)
+            {
+                continue;
+            }
             match cleanup_dir(root, &path, cutoff, removed) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

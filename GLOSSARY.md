@@ -488,7 +488,7 @@ _Avoid_: 把 layout 放进 `flow` 段、把布局当语义
 _Avoid_: ETag、版本号（`version` 是定义里的作者版本，不是这个）
 
 **调用方数据目录（Caller data directory）**:
-builtin `file` / `script` 在没有配置时的默认根：流调用是 `<data>/flows/<flowId>/data`，插件调用是 `<data>/plugins/<pluginId>/data`（插件→builtin 反向调用尚未开放）。首次调用时创建，删除流或卸载插件不清理。外部调用（MCP / CLI / API）没有这个目录，只有 `<data>/temp` 与 `file_roots` / `script_allow` 的追加项。`script.run` 的 stdout/stderr 捕获文件固定写 `<data>/temp/.svcd-script-<pid>-<seq>.<out|err>`，调用结束即删；宿主被外部终止留下的由下次启动清扫（只删其它 pid 的文件）。
+builtin `file` / `script` 在没有配置时的默认根：流调用是 `<data>/flows/<flowId>/data`，插件调用是 `<data>/plugins/<pluginId>/data`（插件→builtin 反向调用尚未开放）。首次调用时创建，删除流或卸载插件不清理。外部调用（MCP / CLI / API）没有这个目录，只有 `<data>/temp` 与 `file_roots` / `script_allow` 的追加项。`script.run` 的 stdout/stderr 捕获文件固定写 `<data>/temp/script/.svcd-script-<pid>-<seq>.<out|err>`，调用结束即删；`temp_retention_secs` 的回收跳过这个子目录（在途捕获不能被删），宿主被外部终止留下的由下次启动清扫（只删其它 pid 的文件）。
 _Avoid_: 工作目录（那是 `script.run` 的 cwd）、沙箱根
 
 **编辑器模型（Editor model）**:
