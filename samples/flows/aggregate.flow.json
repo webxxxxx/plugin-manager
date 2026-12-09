@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "meta": {
     "title": "1 MiB 数字文件聚合",
-    "desc": "读一行一个数字的文本并按行求和；覆盖 task/value/region（并发与串行）/recursion/subflow/human/wait。",
+    "desc": "读一行一个数字的文本并按行求和；numbers 按 200000 字节分块循环读、每块后 wait 1s；覆盖 task/value/region（并发与串行）/recursion/subflow/human/wait。",
     "tags": ["sample", "aggregate", "crash-recovery"]
   },
   "contract": {
@@ -41,9 +41,11 @@
           "nodes": [
             {
               "id": "numbers",
-              "kind": "task",
-              "uses": "file.read@0",
+              "kind": "recursion",
+              "mode": "iterate",
               "in": {
+                "offset": 0,
+                "text": "",
                 "path": {
                   "$if": [
                     {"$exists": "/input/path"},
@@ -51,6 +53,51 @@
                     "numbers.txt"
                   ]
                 }
+              },
+              "until": {"$from": "/nodes/append/out/eof"},
+              "next": {
+                "offset": {"$from": "/nodes/append/out/offset"},
+                "text": {"$from": "/nodes/append/out/text"},
+                "path": {"$from": "/nodes/append/out/path"}
+              },
+              "max": 100,
+              "body": {
+                "nodes": [
+                  {
+                    "id": "read",
+                    "kind": "task",
+                    "uses": "file.read@0",
+                    "in": {
+                      "path": {"$from": "/frame/input/path"},
+                      "offset": {"$from": "/frame/input/offset"},
+                      "limit": 200000
+                    }
+                  },
+                  {
+                    "id": "nap",
+                    "kind": "wait",
+                    "for": {"duration_ms": 1000}
+                  },
+                  {
+                    "id": "append",
+                    "kind": "value",
+                    "out": {
+                      "text": {
+                        "$concat": [
+                          {"$from": "/frame/input/text"},
+                          {"$from": "/nodes/read/out/text"}
+                        ]
+                      },
+                      "offset": {"$from": "/nodes/read/out/next_offset"},
+                      "eof": {"$from": "/nodes/read/out/eof"},
+                      "path": {"$from": "/frame/input/path"}
+                    }
+                  }
+                ],
+                "edges": [
+                  {"from": "read", "to": "nap"},
+                  {"from": "nap", "to": "append"}
+                ]
               }
             },
             {
@@ -60,7 +107,7 @@
               "in": {"path": "."}
             }
           ],
-          "edges": []
+          "edges": [{"from": "numbers", "to": "numbers"}]
         }
       },
       {
