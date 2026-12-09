@@ -373,14 +373,14 @@ impl ApiFace {
     /// 读 `<flow-runs-dir>/<run>/blobs/<hex>`，**不走控制帧**，所以大输出不受
     /// 本机管理帧限制。run id 与 digest 都先校验，路径穿越回 400。
     ///
-    /// 响应走 `SendFile` 流式发送（blob 可能很大，face 不整块读进内存）；
-    /// 打不开文件时才回错误响应。
+    /// 响应走 `SendFile` 流式发送、不整块读入；`Range` 命中单段回 206 + `Content-Range`，越界/多段 416（#864）。
     pub(super) fn flow_run_blob(&self, call: &ApiCall<'_>) -> Exchange {
         use crate::flow::journal::Error as JournalError;
         let store = support::run_journal_store(&self.config);
         match store.blob_file(&call.param("id"), &call.param("digest")) {
             Ok((path, metadata)) => {
-                Exchange::Stream(Box::new(AssetStream::json_blob(&path, &metadata)))
+                let range = call.header("range");
+                Exchange::Stream(Box::new(AssetStream::json_blob(&path, &metadata, range)))
             }
             // streamed 路由的应答也必须是 stream（server 的 exchange 契约），
             // 错误因此走同一个 AssetStream 的 JSON 错误体。

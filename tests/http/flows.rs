@@ -101,6 +101,19 @@ fn blob_endpoint(address: &str, run: &str, digest: &str) -> Response {
     )
 }
 
+/// 原始字节的 blob 下载：`Range` 命中的校验要看精确字节，不能走 JSON 解析。
+fn blob_download(address: &str, run: &str, digest: &str, range: Option<&str>) -> RawResponse {
+    let path = format!("/api/v1/runs/{run}/blobs/{digest}");
+    match range {
+        Some(value) => raw_request_with(address, "GET", &path, "", b"", &[("Range", value)]),
+        None => raw_request_with(address, "GET", &path, "", b"", &[]),
+    }
+}
+
+fn raw_header<'a>(response: &'a RawResponse, name: &str) -> Option<&'a str> {
+    raw_header_values(response, name).into_iter().next()
+}
+
 fn put_big_flow(address: &str) {
     assert_eq!(
         put_definition(address, "big", &big_value_flow("big"), None).status,
@@ -1293,6 +1306,113 @@ fn a_big_output_is_projected_and_the_blob_endpoint_reads_it_back() {
         blob_endpoint(&address, "run-does-not-exist", &digest).status,
         404
     );
+}
+
+/// #864：run blob 下载支持单段 `Range`。不带 Range 仍 200 全量；命中回 206
+/// 且只发请求区间；越界、反序与多段回 416，并在 `Content-Range` 里给出总长。
+#[test]
+fn a_run_blob_download_honours_a_single_byte_range() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    put_big_flow(&address);
+    let run = start_big(&address);
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    let digest = blob_digest(&finished["nodes"]["big"]);
+    let expected = serde_json::to_vec(&big_value()).expect("blob bytes");
+    let total = expected.len() as u64;
+
+    // 不带 Range：200 全量，两个方向都声明支持 Range。
+    let full = blob_download(&address, &run, &digest, None);
+    assert_eq!(full.status, 200);
+    assert_eq!(raw_header(&full, "accept-ranges"), Some("bytes"));
+    assert_eq!(
+        raw_header(&full, "content-length").and_then(|value| value.parse::<u64>().ok()),
+        Some(total)
+    );
+    assert!(raw_header(&full, "content-range").is_none());
+    assert_eq!(full.body, expected);
+
+    // 命中中段：206 + Content-Range，只发请求的 100 个字节。
+    let hit = blob_download(&address, &run, &digest, Some("bytes=100-199"));
+    assert_eq!(hit.status, 206, "{}", String::from_utf8_lossy(&hit.body));
+    assert_eq!(
+        raw_header(&hit, "content-range"),
+        Some(format!("bytes 100-199/{total}").as_str())
+    );
+    assert_eq!(raw_header(&hit, "accept-ranges"), Some("bytes"));
+    assert_eq!(
+        raw_header(&hit, "content-length").and_then(|value| value.parse::<u64>().ok()),
+        Some(100)
+    );
+    assert_eq!(hit.body, &expected[100..200]);
+    // Range 响应不得再套一层压缩/分块，否则字节数会对不上。
+    assert!(raw_header(&hit, "content-encoding").is_none());
+    assert!(raw_header(&hit, "transfer-encoding").is_none());
+
+    // `start-` 一直发到文件尾。
+    let open_ended = blob_download(&address, &run, &digest, Some("bytes=100-"));
+    assert_eq!(open_ended.status, 206);
+    assert_eq!(
+        raw_header(&open_ended, "content-range"),
+        Some(format!("bytes 100-{}/{total}", total - 1).as_str())
+    );
+    assert_eq!(open_ended.body, &expected[100..]);
+
+    // `-suffix` 取末尾 N 字节。
+    let suffix = blob_download(&address, &run, &digest, Some("bytes=-64"));
+    assert_eq!(suffix.status, 206);
+    assert_eq!(
+        raw_header(&suffix, "content-range"),
+        Some(format!("bytes {}-{}/{total}", total - 64, total - 1).as_str())
+    );
+    assert_eq!(suffix.body, &expected[expected.len() - 64..]);
+
+    // end 超出总长按 RFC 截到 total - 1（与静态下载同一取舍），不是 416。
+    let clamped = blob_download(
+        &address,
+        &run,
+        &digest,
+        Some(&format!("bytes=0-{}", total + 1024)),
+    );
+    assert_eq!(clamped.status, 206);
+    assert_eq!(
+        raw_header(&clamped, "content-range"),
+        Some(format!("bytes 0-{}/{total}", total - 1).as_str())
+    );
+    assert_eq!(clamped.body, expected);
+
+    // 越界：start 等于总长、start > end、多段与语法错误都回 416 + `bytes */total`。
+    for value in [
+        format!("bytes={total}-"),
+        format!("bytes={}-{}", total + 10, total + 20),
+        "bytes=200-100".to_string(),
+        "bytes=0-1,4-5".to_string(),
+        "bytes=not-a-range".to_string(),
+    ] {
+        let refused = blob_download(&address, &run, &digest, Some(&value));
+        assert_eq!(refused.status, 416, "Range {value}: {}", refused.status);
+        assert_eq!(
+            raw_header(&refused, "content-range"),
+            Some(format!("bytes */{total}").as_str()),
+            "Range {value}"
+        );
+        // 416 也是响应，不要给客户端发文件字节。
+        assert!(
+            refused.body.len() < expected.len(),
+            "Range {value} 不能回整份 blob"
+        );
+        assert_eq!(
+            json_body(&refused)["error"]["code"],
+            json!("range_not_satisfiable"),
+            "Range {value}"
+        );
+    }
+
+    // 不认识的 range-unit 按 RFC 9110 §14.2 忽略，回 200 全量。
+    let other_unit = blob_download(&address, &run, &digest, Some("items=0-1"));
+    assert_eq!(other_unit.status, 200);
+    assert_eq!(other_unit.body, expected);
 }
 
 /// #798：删除/清空 run 时连同 `<run>/blobs/` 一起删，blob 不跨 run 回收。

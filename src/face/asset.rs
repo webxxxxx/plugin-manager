@@ -78,21 +78,53 @@ impl AssetStream {
 
     /// 内容寻址的输出 blob（#798）：固定 `application/json`、`no-store`，
     /// 不走条件 GET；整份响应交给 `SendFile`，不把大对象读进内存。
-    pub(crate) fn json_blob(path: &Path, metadata: &fs::Metadata) -> AssetStream {
+    ///
+    /// `range` 是请求的 `Range` 头（#864）：命中单段时回 206 + `Content-Range`，
+    /// 只把 `[start, end]` 交给 `SendFile`（按偏移 seek，不读整份文件）；不带
+    /// `Range` 或 range-unit 不是 `bytes` 时仍是 200 全量；越界、`start > end`、
+    /// 多段与 `bytes=` 后语法非法回 416 + `Content-Range: bytes */total`。
+    /// `end` 超出总长按 RFC 9110 §14.1.2 截到 `total - 1`，与静态下载
+    /// （`face::blob`）同一取舍。
+    pub(crate) fn json_blob(
+        path: &Path,
+        metadata: &fs::Metadata,
+        range: Option<&str>,
+    ) -> AssetStream {
+        let total = metadata.len();
         let file = match fs::File::open(path) {
             Ok(file) => file,
             Err(error) => {
                 return AssetStream::error(500, "internal", &format!("open output blob: {error}"))
             }
         };
-        let length = metadata.len();
-        let head = http::response_head(
-            200,
-            "application/json",
-            &[("Cache-Control".to_string(), "no-store".to_string())],
-            length,
-        );
-        if length == 0 {
+        let mut headers = vec![
+            ("Cache-Control".to_string(), "no-store".to_string()),
+            ("Accept-Ranges".to_string(), "bytes".to_string()),
+        ];
+        let (status, start, length) = match range
+            .map(|value| parse_range(value, total))
+            .unwrap_or(RangeRequest::Full)
+        {
+            RangeRequest::Full => (200, 0, total),
+            RangeRequest::Partial { start, end } => (206, start, end - start + 1),
+            RangeRequest::Unsatisfiable => {
+                headers.push(("Content-Range".to_string(), format!("bytes */{total}")));
+                return AssetStream::response(http::json_error_with_headers(
+                    416,
+                    "range_not_satisfiable",
+                    "range is not satisfiable",
+                    &headers,
+                ));
+            }
+        };
+        if status == 206 {
+            headers.push((
+                "Content-Range".to_string(),
+                format!("bytes {}-{}/{}", start, start + length - 1, total),
+            ));
+        }
+        let head = http::response_head(status, "application/json", &headers, length);
+        if total == 0 {
             return AssetStream::response(head);
         }
         AssetStream {
@@ -100,7 +132,7 @@ impl AssetStream {
                 head,
                 head_sent: 0,
                 file,
-                offset: 0,
+                offset: start,
                 length,
             },
         }
@@ -231,6 +263,68 @@ impl AssetStream {
     }
 }
 
+/// `Range` 头的判定结果：全量、单段命中或不可满足。
+enum RangeRequest {
+    Full,
+    Partial { start: u64, end: u64 },
+    Unsatisfiable,
+}
+
+/// 严格解析单段 `Range: bytes=...`（#864）。
+///
+/// 只接受 RFC 9110 §14.1.2 的三种单段形式；和静态下载（`face::blob`）不同，
+/// 多段在这里是 416 而不是退化成 200 全量——本票要求「多段被拒」，否则客户端
+/// 会把单段字节误当成 `multipart/byteranges`。`bytes=` 之后语法不对的输入也
+/// 按 416 拒绝；不认识的 range-unit（不是 `bytes`）按 RFC 9110 §14.2 忽略，
+/// 回 200 全量。`end` 超出总长截到 `total - 1`（RFC 允许，且静态下载也是这个
+/// 取舍），不混用 416。
+fn parse_range(value: &str, total: u64) -> RangeRequest {
+    let value = value.trim();
+    let rest = match value.get(..6) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("bytes=") => &value[6..],
+        _ => return RangeRequest::Full,
+    };
+    let mut specs = rest.split(',').map(str::trim);
+    let spec = specs.next().unwrap_or_default();
+    if specs.next().is_some() {
+        // 多段（含逗号）：拒绝，避免 multipart/byteranges 的歧义。
+        return RangeRequest::Unsatisfiable;
+    }
+    let Some((first, last)) = spec.split_once('-') else {
+        return RangeRequest::Unsatisfiable;
+    };
+    if first.is_empty() {
+        let Ok(suffix) = last.parse::<u64>() else {
+            return RangeRequest::Unsatisfiable;
+        };
+        if suffix == 0 || total == 0 {
+            return RangeRequest::Unsatisfiable;
+        }
+        return RangeRequest::Partial {
+            start: total.saturating_sub(suffix),
+            end: total - 1,
+        };
+    }
+    let Ok(start) = first.parse::<u64>() else {
+        return RangeRequest::Unsatisfiable;
+    };
+    if start >= total {
+        return RangeRequest::Unsatisfiable;
+    }
+    let end = if last.is_empty() {
+        total - 1
+    } else {
+        match last.parse::<u64>() {
+            Ok(end) => end.min(total - 1),
+            Err(_) => return RangeRequest::Unsatisfiable,
+        }
+    };
+    if end < start {
+        return RangeRequest::Unsatisfiable;
+    }
+    RangeRequest::Partial { start, end }
+}
+
 impl StreamHandler for AssetStream {
     fn on_event(&mut self, event: StreamEvent<'_>, out: &mut OutBuffer<'_>) -> StreamStep {
         match event {
@@ -247,5 +341,55 @@ impl StreamHandler for AssetStream {
 
     fn stream_class(&self) -> StreamClass {
         StreamClass::OneShot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_range, RangeRequest};
+
+    fn partial(value: &str, total: u64) -> Option<(u64, u64)> {
+        match parse_range(value, total) {
+            RangeRequest::Partial { start, end } => Some((start, end)),
+            _ => None,
+        }
+    }
+
+    fn full(value: &str, total: u64) -> bool {
+        matches!(parse_range(value, total), RangeRequest::Full)
+    }
+
+    fn unsatisfiable(value: &str, total: u64) -> bool {
+        matches!(parse_range(value, total), RangeRequest::Unsatisfiable)
+    }
+
+    /// 单段 range 的三种形式与 `end` 截断（RFC 9110 §14.1.2）。
+    #[test]
+    fn a_single_range_parses_to_an_inclusive_interval() {
+        assert_eq!(partial("bytes=2-5", 10), Some((2, 5)));
+        assert_eq!(partial("bytes=2-", 10), Some((2, 9)));
+        assert_eq!(partial("bytes=-3", 10), Some((7, 9)));
+        assert_eq!(partial("bytes=-30", 10), Some((0, 9)));
+        // end 超出总长截到 total - 1，不混用 416。
+        assert_eq!(partial("bytes=4-999", 10), Some((4, 9)));
+        // 显式覆盖全量仍是 206（Range 命中），由调用方保持 206 状态码。
+        assert_eq!(partial("bytes=0-9", 10), Some((0, 9)));
+        assert_eq!(partial("BYTES=1-2", 10), Some((1, 2)));
+    }
+
+    /// 越界、反序、多段与语法错误一律 416；不认识的单位忽略成全量。
+    #[test]
+    fn an_illegal_range_is_unsatisfiable() {
+        assert!(unsatisfiable("bytes=10-", 10));
+        assert!(unsatisfiable("bytes=99-100", 10));
+        assert!(unsatisfiable("bytes=5-2", 10));
+        assert!(unsatisfiable("bytes=0-1,4-5", 10));
+        assert!(unsatisfiable("bytes=0-1,", 10));
+        assert!(unsatisfiable("bytes=abc", 10));
+        assert!(unsatisfiable("bytes=", 10));
+        assert!(unsatisfiable("bytes=-0", 10));
+        assert!(unsatisfiable("bytes=0-", 0));
+        assert!(unsatisfiable("bytes=-1", 0));
+        assert!(full("items=0-1", 10));
     }
 }

@@ -105,8 +105,11 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
   按新 attempt 重派子流，`fail` / `success` 按 ADR-0055 §6 结算父节点。
   `GET /api/v1/runs/{id}/blobs/{digest}` 在 face 直接读盘（run id 与 64 位 hex 都
   校验，路径穿越拒绝），返回完整 JSON，走 `SendFile` 流式发送、不整块读进内存，
-
-  也不走控制帧；`flow.runs.get` 只有 preview + 引用，run 视图的内联输出合计受
+  也不走控制帧。它支持单段 `Range: bytes=start-end` / `bytes=start-` /
+  `bytes=-suffix`：命中回 206 + `Content-Range` 且只发请求区间，越界、`start >
+  end` 与多段回 416 + `Content-Range: bytes */total`，200/206 都带
+  `Accept-Ranges: bytes`；区间按偏移 seek 后交给 `SendFile`，不为切片整体读文件
+  （#864）。`flow.runs.get` 只有 preview + 引用，run 视图的内联输出合计受
   `VIEW_INLINE_BUDGET_BYTES`（512 KiB）约束、节点 preview 合计受 256 KiB 预算
   约束，合起来保证视图装进 1 MiB 本机帧；`flow.runs.list` 是 roster，只带状态
   与 blob 引用，不带节点表、输入与输出。
