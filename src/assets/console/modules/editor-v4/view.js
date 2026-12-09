@@ -198,8 +198,6 @@
     var classes = ['fv4-node'];
     if (nodeSelected(state, node.id)) classes.push('fv4-selected');
     if (issues.length) classes.push('fv4-has-issue');
-    if (state.run && state.run.failedNode === node.id) classes.push('fv4-failed');
-    if (state.run && state.run.activeNode === node.id) classes.push('fv4-active');
     var subtitle = node.kind === 'task' ? node.uses || '(未选能力)' : node.kind === 'subflow' ? node.flow || '(未选子流)' : '';
     var ports =
       '<circle class="fv4-port-hit" cx="0" cy="' +
@@ -1520,11 +1518,11 @@
     }
     // 草稿行复用改名行的网格与 20px 按钮（#893）：来源写进输入框的 title，
     // 不再独占第二行。
-    var source = draft.pointer || '/input';
+    var source = draft.pointer ? '引用 ' + draft.pointer : '默认引用 /input';
     return (
-      '<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit fv4-map-draft">' +
+      '<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit">' +
       mapIcon('field') +
-      '<input class="fv4-inline fv4-map-key-input" data-role="map-draft" data-type="string" placeholder="新字段名" aria-label="新字段名" title="引用 ' +
+      '<input class="fv4-inline fv4-map-key-input" data-role="map-draft" data-type="string" placeholder="新字段名" aria-label="新字段名" title="' +
       attr(source) +
       '" value="' +
       attr(draft.name || '') +
@@ -1970,49 +1968,6 @@
         })
         .join('') +
       '</ol>'
-    );
-  }
-
-  function formField(name, schema, required) {
-    schema = isObject(schema) ? schema : {};
-    var kind = Array.isArray(schema.type)
-      ? schema.type.filter(function (type) {
-          return type !== 'null';
-        })[0]
-      : schema.type;
-    var control = '';
-    if (Array.isArray(schema.enum)) {
-      control =
-        '<select data-field="' +
-        attr(name) +
-        '" data-kind="enum">' +
-        schema.enum
-          .map(function (value) {
-            return (
-              '<option value="' + attr(JSON.stringify(value)) + '">' + esc(JSON.stringify(value)) + '</option>'
-            );
-          })
-          .join('') +
-        '</select>';
-    } else if (kind === 'boolean') {
-      control = '<input type="checkbox" data-field="' + attr(name) + '" data-kind="boolean">';
-    } else if (kind === 'number' || kind === 'integer') {
-      control = '<input type="number" data-field="' + attr(name) + '" data-kind="' + attr(kind) + '">';
-    } else if (kind === 'string') {
-      control = '<input type="text" data-field="' + attr(name) + '" data-kind="string">';
-    } else {
-      control =
-        '<textarea data-field="' +
-        attr(name) +
-        '" data-kind="json" placeholder="JSON"></textarea>';
-    }
-    return (
-      '<label class="fv4-field"><span>' +
-      esc(name) +
-      (required ? ' *' : '') +
-      '</span>' +
-      control +
-      '</label>'
     );
   }
 

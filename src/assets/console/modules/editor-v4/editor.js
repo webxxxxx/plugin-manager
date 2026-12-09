@@ -582,7 +582,6 @@
     refresh();
   }
 
-
   var bound = false;
   function bind() {
     if (bound) return;
@@ -1696,7 +1695,6 @@
     render();
     return stateInstance;
   }
-
 
 
   function close(force) {

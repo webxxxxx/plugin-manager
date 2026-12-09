@@ -1102,7 +1102,16 @@ function run() {
 
     // 基于某个上游字段新增：确认后直接写成 {$from: 该字段}。
     state.beginMapField("/input/url");
-    assert.ok(state.render().mapDialog.includes("引用 /input/url"), "draft shows its source");
+    const draftHtml = state.render().mapDialog;
+    assert.ok(draftHtml.includes("引用 /input/url"), "draft shows its source");
+    // #893：草稿行与改名行同一套（一行、20px 按钮），来源只在 title 里。
+    assert.ok(draftHtml.includes("fv4-map-key-edit"), "the draft reuses the rename row");
+    assert.ok(draftHtml.includes("fv4-map-btn ok"), "the draft has small commit/cancel buttons");
+    assert.equal(draftHtml.includes("fv4-map-draft-src"), false, "the draft has no second source line");
+    assert.ok(
+      draftHtml.includes('title="引用 /input/url"'),
+      "the draft source stays readable in the title"
+    );
     assert.equal(state.commitMapField("mirror"), true, "source-bound field commits");
     assert.equal(
       state.doc.node(node.id).in.mirror.$from,
@@ -1307,7 +1316,7 @@ await (async () => {
       }
     };
   }
-  const ids = ["fv4Editor", "fv4Head", "fv4Catalog", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Run", "fv4Stop", "fv4Error", "fv4File", "fv4ExprHelp", "fv4ExprBody", "fv4ExprSuggest"];
+  const ids = ["fv4Editor", "fv4Head", "fv4Catalog", "fv4Canvas", "fv4Inspector", "fv4Issues", "fv4Error", "fv4File", "fv4ExprHelp", "fv4ExprBody", "fv4ExprSuggest"];
   const elements = {};
   ids.forEach(function (id) {
     elements[id] = fakeElement(id);
@@ -1545,15 +1554,15 @@ if (process.argv.includes("--self-test")) {
   });
   rmSync(dir, { recursive: true, force: true });
   const stderr = String(child.stderr);
-  const red = stderr.includes("html.canvas") || stderr.includes("form field label is escaped");
+  const red = stderr.includes("html.canvas");
   if (child.status === 0 || !red) {
     throw new Error("self-test: a broken escaper still passed");
   }
-  // 注入测试 3：子流返回不恢复父文档，子进程必须在「parent doc restored」红。
+  // 注入测试 2：子流返回不恢复父文档，子进程必须在「parent doc restored」红。
   const interactionSource = readFileSync(FILES.interaction, "utf8");
   const noRestore = interactionSource.replace("    this.doc = frame.doc;", "    this.doc = this.doc;");
   if (noRestore === interactionSource) throw new Error("subflow-restore mutation did not apply");
-  // 注入测试 4：MCP 工具固定用 @1，子进程必须在 mcp.call@2 断言上红。
+  // 注入测试 3：MCP 工具固定用 @1，子进程必须在 mcp.call@2 断言上红。
   const wrongMcp = interactionSource.replace("'mcp.call@' + major", "'mcp.call@1'");
   if (wrongMcp === interactionSource) throw new Error("mcp-major mutation did not apply");
   const noRevision = interactionSource.replace("doc.revision = token;", "");

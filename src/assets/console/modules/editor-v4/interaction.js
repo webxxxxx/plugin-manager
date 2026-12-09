@@ -49,7 +49,6 @@
     return false;
   }
 
-
   /// 接管一份文档：普通对象交给 `FlowV4Doc`；已有实例时把 revision 换成这次
   /// 打开拿到的值（没有就清空），不沿用上一份文档的版本令牌。
   function adoptDoc(doc, revision) {
