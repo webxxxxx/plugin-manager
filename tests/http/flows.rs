@@ -604,7 +604,8 @@ fn an_operator_pause_and_continue_round_trip_over_http() {
 
     let record = wait_for_run(&sandbox, &address, &run, "paused");
     assert_eq!(record["pause_reason"], json!("manual"), "{record}");
-    assert_eq!(record["pause_node"], Value::Null, "{record}");
+    // #882：暂停记在派发边界的下一个节点上（done 还没派发），不再是 null。
+    assert_eq!(record["pause_node"], json!("done"), "{record}");
     assert_eq!(record["nodes"]["slow"]["state"], json!("succeeded"));
     assert!(
         record["nodes"]["done"].is_null(),
