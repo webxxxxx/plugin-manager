@@ -302,6 +302,28 @@
     if (EDITOR) EDITOR.exprTarget = null;
   }
 
+  /// 提交参数映射弹框里的「新增字段」草稿（#877）：字段名在草稿行的输入框里。
+  function commitMapDraft() {
+    var input = document.querySelector('#fv4MapDialog input[data-role="map-draft"]');
+    if (!input) return false;
+    var name = input.value;
+    if (!state().commitMapField(name)) {
+      // 被拒（空名/重名/`$` 开头）时 message 已经给了原因；把刚输入的名字保留
+      // 在草稿里，光标放回去继续改。
+      state().setMapDraftName(name);
+      render();
+      var again = document.querySelector('#fv4MapDialog input[data-role="map-draft"]');
+      if (again) {
+        again.focus();
+        again.setSelectionRange(again.value.length, again.value.length);
+      }
+      return false;
+    }
+    state().validate();
+    render();
+    return true;
+  }
+
   /// 用真实 DOM 坐标画参数映射连线与断线按钮；resize 时重绘。
   function drawMapWires() {
     var dialog = $('fv4MapDialog');
@@ -503,6 +525,9 @@
     bound = true;
     var root = $('fv4Editor');
     var lastMapCut = 0;
+    // 映射弹框的两列各自滚动；连线按元素坐标画，滚动后要重画一次（#877）。
+    var mapShell = $('fv4MapDialog');
+    if (mapShell) mapShell.addEventListener('scroll', drawMapWires, true);
     // 断线按钮是动态重绘出来的：在 pointerdown 阶段就处理，避免失焦 change 先重绘导致 click 丢失。
     root.addEventListener(
       'pointerdown',
@@ -644,6 +669,17 @@
         state().disconnectMap(target.getAttribute('data-key'));
         state().validate();
         render();
+      } else if (action === 'map-field-add') {
+        state().beginMapField('');
+        render();
+      } else if (action === 'map-field-from') {
+        state().beginMapField(target.getAttribute('data-pointer'));
+        render();
+      } else if (action === 'map-field-cancel') {
+        state().cancelMapField();
+        render();
+      } else if (action === 'map-field-commit') {
+        commitMapDraft();
       } else if (action === 'show-catalog') {
         if (typeof global.innerWidth === 'number' && global.innerWidth <= 900) {
           state().setMobileTab('left');
@@ -1067,6 +1103,10 @@
 
     root.addEventListener('input', function (event) {
       var input = event.target;
+      // 参数映射弹框的新字段名存进草稿（#877）：被拒后重绘还能看见刚输的名字。
+      if (input && input.matches && input.matches('input[data-role="map-draft"]')) {
+        state().setMapDraftName(input.value);
+      }
       if (input && input.getAttribute) {
         var inputAction = input.getAttribute('data-action');
         var inputMode = input.getAttribute('data-mode');
@@ -1137,7 +1177,22 @@
       refresh();
     });
 
-    // 参数映射：把「可引用字段」拖到字段行上，直接写成 $from。
+    // 参数映射：把「可引用字段」拖到字段行上，直接写成 $from。左列字段行与
+    // 目录里的可引用字段走同一条拖放路径（#877）。
+    root.addEventListener('dragstart', function (event) {
+      var source = event.target.closest ? event.target.closest('[data-action="map-source"]') : null;
+      if (!source || !event.dataTransfer) return;
+      event.dataTransfer.setData(
+        'text/plain',
+        JSON.stringify({ pointer: source.getAttribute('data-pointer') })
+      );
+      event.dataTransfer.effectAllowed = 'copy';
+      source.classList.add('fv4-map-dragging');
+    });
+    root.addEventListener('dragend', function (event) {
+      var source = event.target.closest ? event.target.closest('[data-action="map-source"]') : null;
+      if (source) source.classList.remove('fv4-map-dragging');
+    });
     root.addEventListener('dragover', function (event) {
       var target = event.target.closest('[data-map-target]');
       if (!target) return;
@@ -1172,6 +1227,32 @@
     });
 
     root.addEventListener('keydown', function (event) {
+      // 弹框里的新增字段草稿：Enter 提交，Esc 取消（#877）。
+      var draftInput =
+        event.target && event.target.matches
+          ? event.target.matches('input[data-role="map-draft"]')
+          : false;
+      if (draftInput && event.key === 'Enter') {
+        event.preventDefault();
+        commitMapDraft();
+        return;
+      }
+      if (draftInput && event.key === 'Escape') {
+        event.preventDefault();
+        state().cancelMapField();
+        render();
+        return;
+      }
+      // 映射弹框的行现在是 div + role=button：补上 Enter/Space 与按钮等价。
+      var mapRow =
+        event.target && event.target.closest
+          ? event.target.closest('[data-action="map-source"],[data-action="map-target"]')
+          : null;
+      if (mapRow && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault();
+        mapRow.click();
+        return;
+      }
       if (event.key !== 'Enter' && event.key !== ' ') return;
       var addButton = event.target.closest
         ? event.target.closest('[data-action="add-row"]')

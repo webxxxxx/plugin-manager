@@ -1345,72 +1345,174 @@
     );
   }
 
+  // 参数映射弹框（#877）：左列可引用字段、右列目标字段。来源靠行图标 + title
+  // 区分，不再用「上游参数 / 全局变量」表头分区；右列底部可直接新增字段。
+  var MAP_SOURCE_ICONS = {
+    nodes:
+      '<path d="M12 2l8 5v10l-8 5-8-5V7z"/>',
+    input:
+      '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/>',
+    params:
+      '<path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+    const:
+      '<path d="M12 2l10 10-10 10L2 12z"/>',
+    frame:
+      '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>',
+    reply:
+      '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    field:
+      '<path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>'
+  };
+  var MAP_SOURCE_TITLES = {
+    nodes: '上游节点输出',
+    input: '输入参数',
+    params: '全局变量',
+    const: '全局常量',
+    frame: '递归帧输入',
+    reply: '本次调用回复',
+    field: '目标字段'
+  };
+  // 排序只影响观感：同类来源挨在一起，图标自己会说明是什么。
+  var MAP_SOURCE_ORDER = ['nodes', 'reply', 'frame', 'input', 'params', 'const'];
+
+  function mapSourceKind(pointer) {
+    var text = String(pointer === undefined || pointer === null ? '' : pointer);
+    if (text.indexOf('/nodes/') === 0) return 'nodes';
+    if (text === '/params' || text.indexOf('/params/') === 0) return 'params';
+    if (text === '/const' || text.indexOf('/const/') === 0) return 'const';
+    if (text === '/frame' || text.indexOf('/frame/') === 0) return 'frame';
+    if (text === '/reply' || text.indexOf('/reply/') === 0) return 'reply';
+    return 'input';
+  }
+
+  function mapIcon(kind) {
+    var title = MAP_SOURCE_TITLES[kind] || MAP_SOURCE_TITLES.input;
+    return (
+      '<span class="fv4-map-icon" data-kind="' +
+      attr(kind) +
+      '" title="' +
+      attr(title) +
+      '" aria-label="' +
+      attr(title) +
+      '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      MAP_SOURCE_ICONS[kind] +
+      '</svg></span>'
+    );
+  }
+
+  function mapSourceRow(state, pointer) {
+    var kind = mapSourceKind(pointer);
+    return (
+      '<div class="fv4-map-row fv4-map-source' +
+      (state.mapPending === pointer ? ' on' : '') +
+      '" role="button" tabindex="0" draggable="true" data-action="map-source" data-pointer="' +
+      attr(pointer) +
+      '" data-kind="' +
+      attr(kind) +
+      '">' +
+      mapIcon(kind) +
+      '<span class="fv4-map-label" title="' +
+      attr(pointer) +
+      '">' +
+      esc(pointer) +
+      '</span>' +
+      '<button type="button" class="fv4-map-plus" data-action="map-field-from" data-pointer="' +
+      attr(pointer) +
+      '" title="基于这个字段新增目标字段" aria-label="基于这个字段新增目标字段">＋</button>' +
+      '</div>'
+    );
+  }
+
+  function mapTargetRow(state, node, section, key, wire) {
+    return (
+      '<div class="fv4-map-row fv4-map-target' +
+      (wire ? ' fv4-mapped' : '') +
+      '" role="button" tabindex="0" data-action="map-target" data-map-target="1" data-node="' +
+      attr(node.id) +
+      '" data-section="' +
+      attr(section) +
+      '" data-key="' +
+      attr(key) +
+      '"' +
+      (wire ? ' data-wire="' + attr(wire) + '"' : '') +
+      '>' +
+      mapIcon('field') +
+      '<span class="fv4-map-label" title="' +
+      attr(key) +
+      '">' +
+      esc(key) +
+      '</span>' +
+      (wire
+        ? '<span class="fv4-map-tag" title="来自 ' + attr(wire) + '">' + esc(wire) + '</span>'
+        : '<span class="fv4-map-tag fv4-map-tag-empty">未接</span>') +
+      '</div>'
+    );
+  }
+
+  function mapDraftRow(state) {
+    var draft = state.mapDraft;
+    if (!draft) {
+      return (
+        '<button type="button" class="fv4-map-addrow" data-action="map-field-add" title="在弹框里新增一个目标字段">＋ 新增字段</button>'
+      );
+    }
+    return (
+      '<div class="fv4-map-draft">' +
+      '<input class="fv4-inline" data-role="map-draft" data-type="string" placeholder="新字段名" aria-label="新字段名" value="' +
+      attr(draft.name || '') +
+      '">' +
+      '<button type="button" class="fv4-icon-btn" data-action="map-field-commit" title="确认新增" aria-label="确认新增">✓</button>' +
+      '<button type="button" class="fv4-icon-btn ghost" data-action="map-field-cancel" title="取消" aria-label="取消">✕</button>' +
+      '<span class="fv4-map-draft-src" title="' +
+      attr(draft.pointer || '/input') +
+      '">' +
+      (draft.pointer ? '引用 ' + esc(draft.pointer) : '默认引用 /input') +
+      '</span>' +
+      '</div>'
+    );
+  }
+
   function mapDialogHtml(state) {
     var dialog = state.mapDialog;
     if (!dialog) return '';
     var node = state.doc.node(dialog.node);
     if (!node) return '';
     var pointers = availablePointers(state, node, dialog.section);
+    var sources = pointers.slice().sort(function (left, right) {
+      var delta =
+        MAP_SOURCE_ORDER.indexOf(mapSourceKind(left)) - MAP_SOURCE_ORDER.indexOf(mapSourceKind(right));
+      if (delta !== 0) return delta;
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
     var keys = mapTargetKeys(state, node, dialog.section);
     var mapping = isObject(node[dialog.section]) ? node[dialog.section] : {};
-    var upstream = pointers.filter(function (pointer) {
-      return !/^\/(const|params)/.test(pointer);
-    });
-    var globals = pointers.filter(function (pointer) {
-      return /^\/(const|params)/.test(pointer);
-    });
-    function pointerButtons(list) {
-      return list
-        .map(function (pointer) {
-          return (
-            '<button type="button" class="fv4-map-pick' +
-            (state.mapPending === pointer ? ' on' : '') +
-            '" data-action="map-source" data-pointer="' +
-            attr(pointer) +
-            '">' +
-            esc(pointer) +
-            '</button>'
-          );
-        })
-        .join('');
-    }
     return (
       '<div class="fv4-modal" data-map-dialog="1" role="dialog" aria-modal="true" aria-label="参数映射">' +
-      '<div class="fv4-dialog fv4-dialog-wide"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">参数映射 · ' +
+      '<div class="fv4-dialog fv4-dialog-wide fv4-map-dialog"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">参数映射 · ' +
       esc(node.id) +
       ' · ' +
       esc(dialog.section) +
-      '</h2><p class="fv4-dialog-hint">' +
-      (dialog.key
-        ? '点左侧参数直接引用到字段 <code>' + esc(dialog.key) + '</code>；'
-        : '点左侧上游参数或全局变量，再点右侧下游字段即可接线；') +
-      '点连线中间的 × 断开。' +
+      '</h2><p class="fv4-dialog-hint">左列是可引用字段（图标区分来源），右列是目标字段：点左右两侧接线，或把左边拖到右边；连线中间的 × 断开。' +
+      (dialog.key ? ' 点左边直接引用到 <code>' + esc(dialog.key) + '</code>。' : '') +
       (state.mapPending ? ' 已选：<code>' + esc(state.mapPending) + '</code>' : '') +
       '</p></header><div class="fv4-dialog-body"><div class="fv4-map-columns" data-role="map-columns">' +
-      '<div class="fv4-map-side" data-side="left"><div class="fv4-cat-title">上游参数</div>' +
-      pointerButtons(upstream) +
-      '<div class="fv4-cat-title">全局变量</div>' +
-      (globals.length ? pointerButtons(globals) : '<p class="fv4-note">（没有全局变量）</p>') +
-      '</div><div class="fv4-map-side" data-side="right"><div class="fv4-cat-title">下游字段</div>' +
-      (keys.length
-        ? keys
-            .map(function (key) {
-              var value = mapping[key];
-              var wire = value && typeof value.$from === 'string' ? value.$from : '';
-              return (
-                '<button type="button" class="fv4-map-pick' +
-                (wire ? ' fv4-mapped' : '') +
-                '" data-action="map-target" data-key="' +
-                attr(key) +
-                '"' +
-                (wire ? ' data-wire="' + attr(wire) + '"' : '') +
-                '>' +
-                esc(key) +
-                '</button>'
-              );
+      '<div class="fv4-map-side" data-side="left">' +
+      (sources.length
+        ? sources
+            .map(function (pointer) {
+              return mapSourceRow(state, pointer);
             })
             .join('')
-        : '<p class="fv4-note">（没有可映射字段）</p>') +
+        : '<p class="fv4-note">（没有可引用字段）</p>') +
+      '</div><div class="fv4-map-side" data-side="right">' +
+      keys
+        .map(function (key) {
+          var value = mapping[key];
+          var wire = value && typeof value.$from === 'string' ? value.$from : '';
+          return mapTargetRow(state, node, dialog.section, key, wire);
+        })
+        .join('') +
+      mapDraftRow(state) +
       '</div><svg class="fv4-map-wires" data-role="wires" aria-hidden="true"></svg>' +
       '<div class="fv4-map-cuts" data-role="cuts"></div>' +
       '</div></div><footer class="fv4-dialog-foot"><button type="button" class="ghost fv4-mini" data-action="close-map-dialog">关闭</button></footer></div></div>'

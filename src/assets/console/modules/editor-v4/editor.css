@@ -248,12 +248,34 @@
 .fv4-expr-snippet:hover { border-color:var(--brand); background:#f2f7ff; }
 
 /* 参数引用入口与可视化映射弹框。 */
-.fv4-map-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:32px; position:relative; min-height:320px; }
-.fv4-map-side { display:flex; flex-direction:column; gap:4px; max-height:56vh; overflow:auto; position:relative; z-index:1; }
-.fv4-map-pick { display:flex; align-items:center; width:100%; height:30px; padding:0 8px; text-align:left; color:var(--text); border:1px solid #e3e9f2; background:#fff; border-radius:7px; font-family:var(--mono); font-size:11.5px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.fv4-map-pick:hover { border-color:#b9caf3; background:#f7faff; }
-.fv4-map-pick.on { border-color:var(--brand); background:var(--brand-soft); color:var(--brand); }
-.fv4-map-pick.fv4-mapped { border-color:#b9caf3; }
+.fv4-map-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:28px; position:relative; min-height:320px; align-items:start; }
+.fv4-map-side { display:flex; flex-direction:column; gap:6px; max-height:56vh; overflow:auto; position:relative; z-index:1; padding-right:4px; }
+.fv4-map-row { display:grid; grid-template-columns:20px minmax(0,1fr) 22px; align-items:center; gap:8px; min-height:34px; padding:2px 6px 2px 8px; border:1px solid #e3e9f2; border-radius:8px; background:#fff; color:var(--text); font-family:var(--mono); font-size:11.5px; cursor:pointer; }
+.fv4-map-row:hover { border-color:#b9caf3; background:#f7faff; }
+.fv4-map-row.on { border-color:var(--brand); background:var(--brand-soft); color:var(--brand); }
+.fv4-map-row.fv4-mapped { border-color:#b9caf3; }
+.fv4-map-row.fv4-map-over { border-color:var(--brand); background:var(--brand-soft); box-shadow:inset 0 0 0 1px rgba(37,99,235,.18); }
+.fv4-map-row.fv4-map-dragging { opacity:.55; }
+.fv4-map-target { grid-template-columns:20px minmax(0,1fr) auto; }
+.fv4-map-icon { display:flex; align-items:center; justify-content:center; width:20px; height:20px; color:var(--muted); }
+.fv4-map-icon svg { width:13px; height:13px; }
+.fv4-map-icon[data-kind="nodes"] { color:var(--brand); }
+.fv4-map-icon[data-kind="input"] { color:#4a5568; }
+.fv4-map-icon[data-kind="params"] { color:#2f855a; }
+.fv4-map-icon[data-kind="const"] { color:#b7791f; }
+.fv4-map-icon[data-kind="frame"] { color:#805ad5; }
+.fv4-map-icon[data-kind="reply"] { color:#c05621; }
+.fv4-map-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.fv4-map-tag { display:inline-block; max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:1px 6px; border-radius:999px; background:#eef4ff; color:#3d5afe; font-size:10.5px; }
+.fv4-map-tag-empty { background:#f2f4f8; color:var(--muted); }
+.fv4-map-plus { display:flex; align-items:center; justify-content:center; width:20px; height:20px; padding:0; border:1px dashed #c8d4e8; border-radius:6px; background:#fbfcff; color:var(--muted); font:inherit; font-size:12px; line-height:1; cursor:pointer; }
+.fv4-map-plus:hover { border-color:var(--brand); color:var(--brand); background:var(--brand-soft); }
+.fv4-map-addrow { display:flex; align-items:center; justify-content:center; gap:6px; width:100%; min-height:34px; border:1px dashed #c8d4e8; border-radius:8px; background:#fbfcff; color:var(--muted); font:inherit; font-size:12px; cursor:pointer; }
+.fv4-map-addrow:hover { border-color:var(--brand); color:var(--brand); background:var(--brand-soft); }
+.fv4-map-draft { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:6px; padding:6px; border:1px solid #b9caf3; border-radius:8px; background:#f7faff; }
+.fv4-map-draft input { min-width:0; }
+.fv4-map-draft-src { grid-column:1 / -1; font-family:var(--mono); font-size:10.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.fv4-dialog.fv4-map-dialog { width:min(820px,94vw); }
 .fv4-map-wires { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; }
 .fv4-map-wire { fill:none; stroke:var(--brand); stroke-width:1.6; }
 .fv4-map-cuts { position:absolute; inset:0; pointer-events:none; z-index:2; }

@@ -147,6 +147,8 @@
     this.mobileTab = 'canvas';
     this.mapDialog = null;
     this.mapPending = '';
+    // 弹框里正在填的「新增字段」草稿：`pointer` 为空表示空白新增（#877）。
+    this.mapDraft = null;
     this.exprDialog = null;
     this.subflowStack = [];
     this.mcpServers = [];
@@ -302,17 +304,19 @@
     return this;
   };
 
-  /// 可视化参数映射弹框：左上游、右下游，点击两项即接线。
+  /// 可视化参数映射弹框：左上游、右下游，点击两项即接线；右列也能直接加字段。
   FlowV4EditorState.prototype.openMapDialog = function (nodeId, section, key) {
     if (!this.doc.node(nodeId)) return this;
     this.mapDialog = { node: nodeId, section: section || 'in', key: key || '' };
     this.mapPending = '';
+    this.mapDraft = null;
     return this;
   };
 
   FlowV4EditorState.prototype.closeMapDialog = function () {
     this.mapDialog = null;
     this.mapPending = '';
+    this.mapDraft = null;
     return this;
   };
 
@@ -382,6 +386,63 @@
     if (!dialog || !key) return false;
     this.doc.setNodePath(dialog.node, [dialog.section, key], undefined);
     this.setMessage('已断开 ' + key);
+    return true;
+  };
+
+  /// 在弹框里开一行「新增字段」草稿（#877）：带 `pointer` 就是基于某个上游
+  /// 字段新增（确认时写成 `{$from: pointer}`），不带就是空白新增。
+  FlowV4EditorState.prototype.beginMapField = function (pointer) {
+    if (!this.mapDialog) return this;
+    this.mapDraft = {
+      pointer: String(pointer === undefined || pointer === null ? '' : pointer),
+      name: ''
+    };
+    this.setMessage(
+      this.mapDraft.pointer
+        ? '新增字段将引用 ' + this.mapDraft.pointer
+        : '新增字段默认引用 /input，可再接线'
+    );
+    return this;
+  };
+
+  FlowV4EditorState.prototype.setMapDraftName = function (name) {
+    if (!this.mapDraft) return this;
+    this.mapDraft.name = String(name === undefined || name === null ? '' : name);
+    return this;
+  };
+
+  FlowV4EditorState.prototype.cancelMapField = function () {
+    this.mapDraft = null;
+    return this;
+  };
+
+  /// 提交草稿（#877）。与属性表单的「添字段」同一套默认值：没有来源时写
+  /// `/input`；重名、空名、`$` 开头都拒绝，草稿保留让用户改。
+  FlowV4EditorState.prototype.commitMapField = function (name) {
+    var dialog = this.mapDialog;
+    if (!dialog) return false;
+    var typed = name === undefined ? (this.mapDraft && this.mapDraft.name) : name;
+    var key = String(typed === undefined || typed === null ? '' : typed).trim();
+    if (!key) {
+      this.setMessage('字段名不能为空', true);
+      return false;
+    }
+    if (key.charAt(0) === '$') {
+      this.setMessage('字段名不能以 $ 开头', true);
+      return false;
+    }
+    var node = this.doc.node(dialog.node);
+    if (!node) return false;
+    var mapping = isObject(node[dialog.section]) ? clone(node[dialog.section]) : {};
+    if (mapping[key] !== undefined) {
+      this.setMessage('字段 ' + key + ' 已存在', true);
+      return false;
+    }
+    var pointer = this.mapDraft && this.mapDraft.pointer ? this.mapDraft.pointer : '/input';
+    mapping[key] = mappingOf().field(pointer);
+    this.doc.setNodeField(dialog.node, dialog.section, mapping);
+    this.mapDraft = null;
+    this.setMessage('已新增字段 ' + key + ' ← ' + pointer);
     return true;
   };
 
