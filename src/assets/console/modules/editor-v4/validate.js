@@ -551,10 +551,12 @@
     if (edge.on !== undefined && ['success', 'failure', 'skipped', 'settled'].indexOf(edge.on) < 0) {
       issues.push(issue(at, 'flow.schema', '不认识的 on 条件 ' + JSON.stringify(edge.on)));
     }
-    if (edge.port !== undefined && (typeof edge.port !== 'string' || !edge.port.trim())) {
+    if (edge.port !== undefined && edge.port !== null && (typeof edge.port !== 'string' || !edge.port.trim())) {
       issues.push(issue(at, 'flow.edge.port', 'port 不能为空字符串'));
     }
-    if (edge.when !== undefined) {
+    // `when`/`port` 是 JSON `null` 时按「未设置」校验（#876）：后端 IR 是
+    // `Option<Value>` / `Option<String>`，`null` 就是 `None`，这里不能报错。
+    if (edge.when !== undefined && edge.when !== null) {
       if (typeof edge.when === 'boolean') {
         // 布尔常量合法。
       } else if (isObject(edge.when)) {

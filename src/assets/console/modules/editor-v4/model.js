@@ -55,6 +55,24 @@
     });
   }
 
+  // 边上的可选字段在 JSON 里常写成 `null`（导入的定义尤其常见）。后端 IR 是
+  // `Option<Value>` / `Option<String>`，`null` 等于「未设置」；编辑器跟着归一，
+  // 否则 when 文本域会显示字面量 `null`、本地校验还会报错（#876）。
+  var EDGE_OPTIONAL_NULLABLE = ['when', 'port'];
+
+  function normalizeEdges(graph) {
+    if (!isObject(graph)) return;
+    (Array.isArray(graph.edges) ? graph.edges : []).forEach(function (edge) {
+      if (!isObject(edge)) return;
+      EDGE_OPTIONAL_NULLABLE.forEach(function (key) {
+        if (edge[key] === null) delete edge[key];
+      });
+    });
+    (Array.isArray(graph.nodes) ? graph.nodes : []).forEach(function (node) {
+      if (isObject(node) && isObject(node.body)) normalizeEdges(node.body);
+    });
+  }
+
   function FlowV4Doc(input, options) {
     options = options || {};
     var doc;
@@ -72,6 +90,7 @@
     assertObject(doc.graph, 'graph');
     doc.graph.nodes = doc.graph.nodes || [];
     doc.graph.edges = doc.graph.edges || [];
+    normalizeEdges(doc.graph);
     normalizeLayout(doc);
     this.doc = doc;
     this.revision = options.revision || null;
@@ -338,6 +357,13 @@
   /// 保存边界：把内存里的 layout 再规范一次（旧会话/旧文件也能写回后端）。
   FlowV4Doc.prototype.normalizeLayout = function () {
     normalizeLayout(this.doc);
+    return this;
+  };
+
+  /// 把边上 `null` 的可选字段重新归一成「未设置」（#876）：整份文档加载时已经
+  /// 归一过，代码模式直接替换节点/边时还要再跑一次。
+  FlowV4Doc.prototype.normalizeEdges = function () {
+    normalizeEdges(this.doc.graph);
     return this;
   };
 
