@@ -3859,7 +3859,7 @@ const CHECKS = [
     id: "run-output-preview-is-clamped-to-five-lines",
     run(page) {
       // 输出只露 5 行，溢出才补「查看完整输出」；blob 的完整读取按钮保留。
-      const nodes = functionBody(page, "openNodeRunDialog");
+      const nodes = functionBody(page, "nodeOutputCell");
       for (const needle of [
         "clampedPreview(node.preview",
         "clampedPreview(JSON.stringify(node.output",
@@ -3923,8 +3923,8 @@ const CHECKS = [
       // 失败节点行有重试入口（#829）：同一 run 从该节点继续。
       const nodes = functionBody(page, "runNodes");
       for (const needle of [
-        "entry.node.state === 'failed' && run.status === 'failed'",
-        "retryNodeButton(run, entry.id)",
+        "node.state === 'failed' && run.status === 'failed'",
+        "retryNodeButton(run, entries[0].id)",
       ]) {
         if (!nodes.includes(needle)) throw new Error("失败节点行没有重试入口: " + needle);
       }
@@ -3939,7 +3939,7 @@ const CHECKS = [
       return "失败节点行有重试入口，确认后从该节点继续同一条 run";
     },
     mutate(page) {
-      return page.replace("      stateCell.appendChild(retryNodeButton(run, entry.id));\n", "");
+      return page.replace("      stateCell.appendChild(retryNodeButton(run, entries[0].id));\n", "");
     },
   },
   {
@@ -3950,7 +3950,9 @@ const CHECKS = [
       const nodes = functionBody(page, "runNodes");
       for (const needle of [
         "groupNodeRuns(nodes)",
+        "isLoopGroup(entries, logical)",
         "nodeRunButton(run, entry",
+        "nodeOutputCell(run, node)",
       ]) {
         if (!nodes.includes(needle)) throw new Error("节点表没有折叠循环轮次: " + needle);
       }
@@ -3958,8 +3960,9 @@ const CHECKS = [
       if (!button.includes("openNodeRunDialog(")) {
         throw new Error("执行次数按钮没有打开单次输出");
       }
-      if (nodes.includes("JSON.stringify(node.output")) {
-        throw new Error("节点表又把输出平铺回单元格");
+      const output = functionBody(page, "nodeOutputCell");
+      if (!output.includes("node.error") || !output.includes("clampedPreview(")) {
+        throw new Error("普通节点没有保持内联输出");
       }
       const logical = functionBody(page, "logicalNodeId");
       if (!logical.includes("split('/').pop()") || !logical.includes("replace(/#\\d+$/")) {
@@ -4029,13 +4032,19 @@ const CHECKS = [
       for (const needle of [
         "groupNodeRuns(nodes)",
         "nodeStateTag({ state: nodeGroupState(entries) })",
+        "nodeStateTag(node)",
         "nodeRunButton(run, entry",
+        "nodeOutputCell(run, node)",
       ]) {
         if (!nodes.includes(needle)) throw new Error("the node table lost " + needle);
       }
       const record = functionBody(page, "openNodeRunDialog");
       for (const needle of ["node.error.detail", "flowEl('div', 'preview bad'"]) {
         if (!record.includes(needle)) throw new Error("the node output dialog lost " + needle);
+      }
+      const output = functionBody(page, "nodeOutputCell");
+      for (const needle of ["node.error.detail", "flowEl('div', 'preview bad'"]) {
+        if (!output.includes(needle)) throw new Error("the inline node output lost " + needle);
       }
       const result = functionBody(page, "runResult");
       for (const needle of ["run.error", "run.output", "clampedPreview("]) {
@@ -4053,7 +4062,7 @@ const CHECKS = [
   {
     id: "run-blob-output-shows-preview",
     run(page) {
-      const nodes = functionBody(page, "openNodeRunDialog");
+      const nodes = functionBody(page, "nodeOutputCell");
       for (const needle of ["node.blob", "node.preview", "fullOutputButton(run, node.blob)"]) {
         if (!nodes.includes(needle)) throw new Error("节点输出没有走 blob 投影：" + needle);
       }
@@ -4074,12 +4083,9 @@ const CHECKS = [
   {
     id: "pruned-output-shows-retention-notice",
     run(page) {
-      const nodes = functionBody(page, "openNodeRunDialog");
-      if (!nodes.includes("node.pruned")) {
-        throw new Error("节点详情没有处理被 prune 的输出（node.pruned）");
-      }
-      if (!nodes.includes("输出已按保留策略删除")) {
-        throw new Error("被 prune 的节点没有显示「输出已按保留策略删除」");
+      const nodes = functionBody(page, "nodeOutputCell");
+      for (const needle of ["node.pruned", "输出已按保留策略删除"]) {
+        if (!nodes.includes(needle)) throw new Error("内联输出没有处理保留策略: " + needle);
       }
       // prune 分支必须排在 blob 分支之前，否则会先画「查看完整输出」按钮，
       // 点下去只能打到 404（文件已删，#801）。

@@ -2440,6 +2440,36 @@ function nodeRunButton(run, entry, ordinal) {
   return button;
 }
 
+// 只有循环/区域节点需要折叠（事件 id 带 `#<frame>/` 前缀，或同一逻辑节点
+// 执行多次）；普通节点保持旧的一行内联输出（#837）。
+function isLoopGroup(entries, logical) {
+  return entries.length > 1 || entries[0].id !== logical;
+}
+
+// 普通节点的输出单元格：错误/保留策略/blob/内联输出，与 #825/#829 一致。
+function nodeOutputCell(run, node) {
+  const cell = flowEl('td');
+  if (node.error) {
+    cell.appendChild(flowEl('div', 'preview bad', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
+  } else if (node.pruned) {
+    cell.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
+    if (node.preview) {
+      cell.appendChild(clampedPreview(node.preview, {
+        button: '查看保留的输出',
+        title: '保留的输出'
+      }));
+    }
+  } else if (node.blob) {
+    cell.appendChild(clampedPreview(node.preview || '', { noButton: true }));
+    cell.appendChild(fullOutputButton(run, node.blob));
+  } else if (node.output !== undefined && node.output !== null) {
+    cell.appendChild(clampedPreview(JSON.stringify(node.output, null, 2)));
+  } else {
+    cell.textContent = '--';
+  }
+  return cell;
+}
+
 function runNodes(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '节点'));
@@ -2453,7 +2483,7 @@ function runNodes(run) {
   const table = flowEl('table', 'run-nodes');
   const head = flowEl('thead');
   const headRow = flowEl('tr');
-  ['节点', '状态', '执行次数（点击看输出）'].forEach(function (label) {
+  ['节点', '状态', '尝试', '输出 / 执行次数'].forEach(function (label) {
     headRow.appendChild(flowEl('th', null, label));
   });
   head.appendChild(headRow);
@@ -2463,19 +2493,27 @@ function runNodes(run) {
     const row = flowEl('tr');
     row.appendChild(flowEl('td', 'run-node-id', logical));
     const stateCell = flowEl('td');
-    stateCell.appendChild(nodeStateTag({ state: nodeGroupState(entries) }));
-    // 失败节点重试（#829）：只有顶层节点（事件 id 就是节点 id）且该次失败。
-    entries.forEach(function (entry) {
-      if (entry.node.state === 'failed' && run.status === 'failed' && entry.id === logical) {
-        stateCell.appendChild(retryNodeButton(run, entry.id));
+    if (isLoopGroup(entries, logical)) {
+      // 循环/区域：一行聚合，执行次数按钮点开看单次输出。
+      stateCell.appendChild(nodeStateTag({ state: nodeGroupState(entries) }));
+      row.appendChild(stateCell);
+      row.appendChild(flowEl('td', 'run-node-attempts', '--'));
+      const runsCell = flowEl('td', 'run-node-runs');
+      entries.forEach(function (entry, index) {
+        runsCell.appendChild(nodeRunButton(run, entry, index + 1));
+      });
+      row.appendChild(runsCell);
+    } else {
+      // 普通节点：保持以前的内联输出。
+      const node = entries[0].node;
+      stateCell.appendChild(nodeStateTag(node));
+      if (node.state === 'failed' && run.status === 'failed') {
+        stateCell.appendChild(retryNodeButton(run, entries[0].id));
       }
-    });
-    row.appendChild(stateCell);
-    const runsCell = flowEl('td', 'run-node-runs');
-    entries.forEach(function (entry, index) {
-      runsCell.appendChild(nodeRunButton(run, entry, index + 1));
-    });
-    row.appendChild(runsCell);
+      row.appendChild(stateCell);
+      row.appendChild(flowEl('td', 'run-node-attempts', String(node.attempts || 0)));
+      row.appendChild(nodeOutputCell(run, node));
+    }
     body.appendChild(row);
   });
   table.appendChild(body);
