@@ -60,6 +60,9 @@ pub struct RunSse {
     next_poll: Instant,
     /// run 已经结束且队列发空：可以正常关闭。
     done: bool,
+    /// 关闭前已经写出的 chunked 终止块字节数（`0\r\n\r\n`）：没有它浏览器
+    /// 会报 `ERR_INCOMPLETE_CHUNKED_ENCODING`（#836）。
+    tail_at: usize,
 }
 
 impl RunSse {
@@ -84,6 +87,7 @@ impl RunSse {
             heartbeat: now,
             next_poll: now,
             done: false,
+            tail_at: 0,
         };
         sse.replay(last_event_id);
         if view.status.is_terminal() {
@@ -246,6 +250,15 @@ impl RunSse {
             self.pending = Some((frame, 0));
         }
         if self.done {
+            // 终止块是 chunked 协议层字节，不能再套一层 chunk 包装（#836）。
+            if self.tail_at < 5 {
+                let take = (5 - self.tail_at).min(out.remaining());
+                out.write(&b"0\r\n\r\n"[self.tail_at..self.tail_at + take]);
+                self.tail_at += take;
+                if self.tail_at < 5 {
+                    return self.wait(StreamAction::NeedWrite, now);
+                }
+            }
             return StreamStep::wait(StreamAction::Close(CloseReason::Completed));
         }
         if now.saturating_duration_since(self.heartbeat) >= HEARTBEAT {
@@ -306,7 +319,7 @@ impl ApiFace {
 mod tests {
     use super::*;
     use crate::flow::event::{
-        Event, EventKind, JournalTruncated, NodeStarted, NodeSucceeded, RunQueued,
+        Event, EventKind, JournalTruncated, NodeStarted, NodeSucceeded, RunQueued, RunSucceeded,
     };
     use crate::flow::journal::JournalConfig;
     use crate::flow::runlog::RunLog;
@@ -396,5 +409,57 @@ mod tests {
         sse.fill(Instant::now());
         assert_eq!(sse.queue.len(), 1);
         assert_eq!(sse.last, before + 2);
+    }
+
+    /// 终态 run 的 SSE 在关闭连接前必须写 chunked 终止块（#836）：没有它
+    /// 浏览器报 `ERR_INCOMPLETE_CHUNKED_ENCODING`。
+    #[test]
+    fn a_terminal_run_closes_with_the_chunked_terminator() {
+        let dir = TempDir::new();
+        let store = JournalStore::new(&dir.0, JournalConfig::default());
+        let mut log = RunLog::create(
+            &store,
+            "r-1",
+            RunQueued {
+                flow: "demo".into(),
+                version: "1.0.0".into(),
+                input: None,
+                params: None,
+                trigger: None,
+                bindings: None,
+                parent: None,
+            },
+            AT,
+        )
+        .expect("run log");
+        log.append(EventKind::RunStarted, AT).expect("run.started");
+        log.append(
+            EventKind::RunSucceeded(RunSucceeded {
+                output: None,
+                blob: None,
+                preview: None,
+                partial: false,
+            }),
+            AT,
+        )
+        .expect("run.succeeded");
+        log.commit().expect("commit");
+
+        let mut sse = RunSse::open(&store, Arc::new(Hub::new()), "r-1", None).expect("stream");
+        assert!(sse.done, "终态 run 打开后应准备收尾");
+
+        let mut out = Vec::new();
+        let mut step = sse.on_writable(&mut OutBuffer::new(&mut out, 4096));
+        let mut guard = 0;
+        while !matches!(step.action, StreamAction::Close(CloseReason::Completed)) {
+            guard += 1;
+            assert!(guard < 8, "handler 没有收敛到 Close");
+            step = sse.on_writable(&mut OutBuffer::new(&mut out, 4096));
+        }
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.ends_with("0\r\n\r\n"),
+            "chunked 流没有终止块: {text:?}"
+        );
     }
 }
