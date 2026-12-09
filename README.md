@@ -91,6 +91,8 @@ svcd status
 
 前台调试用 `svcd run --foreground`。默认只监听 `127.0.0.1:8787`；要对局域网开放，先在 `svcd.conf` 里改 `bind`，再执行 `svc lan passwd <密码>`，否则 daemon 会退回回环地址。
 
+> 手工替换二进制时（例如把 `target/release/svcd.exe` 覆盖到 `d:\svcd\`），`svc` / `plugin` / `mcp` 是安装时建的硬链接或副本，**要重跑 `svcd --install` 或一起替换**，否则新子命令在旧别名里不存在。
+
 ### 装第一个插件
 
 `svcd --install` 会把插件商店的发布公钥写到 `<config>/trust.d/signing.pub`；装商店里的包不需要再手动 `svc trust add`。自己签的包仍然要加自己的公钥：
