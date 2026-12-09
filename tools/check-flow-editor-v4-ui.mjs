@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// #724（P2-B）：flow/2.0 编辑器画布/交互/映射/试运行的回归测试（UI 轴）。
+// #724（P2-B）：flow/2.0 编辑器画布/交互/映射的回归测试（UI 轴）。
 //
 // 视图与状态机都是纯 JS（view.js / interaction.js），不依赖浏览器；这里按
 // manifest 顺序在 vm 里加载，覆盖票面三条验收：
-//   从空白画出分支+汇合图并试运行 / 布局移动不改内容 / 校验错误跳到节点。
+//   从空白画出分支+汇合图 / 布局移动不改内容 / 校验错误跳到节点。
 //
 //   node tools/check-flow-editor-v4-ui.mjs
 //   node tools/check-flow-editor-v4-ui.mjs --self-test   # 注入坏转义，证明会红
@@ -160,7 +160,7 @@ function run() {
     assert.equal(fromValue.doc.revision, "rev-2", "a plain document is seeded with the revision");
   }
 
-  // ---- 验收 1：从空白画出分支+汇合图并试运行 ----------------------------
+  // ---- 验收 1：从空白画出分支+汇合图 ------------------------------------
   {
     const state = newState();
     assert.equal(state.nodes().length, 0);
@@ -184,185 +184,6 @@ function run() {
     assert.equal(state.doc.contentText(), before);
     assert.deepEqual(plain(state.doc.position(nodes.fetch.id)), { x: 360, y: 240 });
 
-    // 试运行：transport 推事件，失败节点被选中；P4 接真实 API。
-    const events = [
-      { type: "run.started" },
-      { type: "node.started", payload: { node: nodes.fetch.id } },
-      { type: "node.failed", payload: { node: nodes.fetch.id, error: { class: "boom", detail: "x" } } },
-      { type: "run.failed", payload: { error: { class: "boom", detail: "x" } } }
-    ];
-    let startedWith = null;
-    state.startRun({
-      start: function (doc, sink) {
-        startedWith = doc;
-        events.forEach(sink.onEvent);
-      }
-    });
-    assert.equal(startedWith.ir, "flow/2.0");
-    assert.equal(state.run.status, "failed");
-    assert.equal(state.run.failedNode, nodes.fetch.id);
-    assert.deepEqual(plain(state.selection), { kind: "node", id: nodes.fetch.id });
-    assert.ok(state.render().run.includes("node.failed"));
-    assert.ok(state.render().run.includes(nodes.fetch.id));
-  }
-
-  // ---- P3：human/wait/gate 暂停、提交、恢复与取消 ------------------------
-  {
-    const state = newState();
-    const human = state.addNode("human");
-    const wait = state.addNode("wait");
-    const calls = [];
-    state.startRun({
-      start: function (doc, sink) {
-        sink.onEvent({ type: "run.started" });
-        sink.onEvent({
-          type: "run.paused",
-          payload: {
-            reason: "wait_input",
-            node: human.id,
-            wait_id: human.id + "#1",
-            form: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } }
-          }
-        });
-      },
-      submit: function (waitId, values) {
-        calls.push(["submit", waitId, values]);
-      },
-      approve: function (waitId) {
-        calls.push(["approve", waitId]);
-      },
-      signal: function (waitId, payload) {
-        calls.push(["signal", waitId, payload]);
-      },
-      recover: function (node, action, output) {
-        calls.push(["recover", node, action, output]);
-      },
-      cancel: function () {
-        calls.push(["cancel"]);
-      }
-    });
-    assert.equal(state.run.status, "paused");
-    assert.equal(state.run.pause.reason, "wait_input");
-    const humanHtml = state.render().run;
-    assert.ok(humanHtml.includes('data-action="submit-wait"'), "human form submit");
-    assert.ok(humanHtml.includes('data-field="ok"'), "human form field");
-
-    // 缺必填与类型不对都不投递。
-    assert.equal(state.submitRun({}), false);
-    assert.equal(state.submitRun({ ok: "yes" }), false);
-    assert.equal(calls.length, 0);
-    assert.equal(state.submitRun({ ok: true }), true);
-    assert.deepEqual(plain(calls[0]), ["submit", human.id + "#1", { ok: true }]);
-
-    function pause(reason, extra) {
-      state.run = {
-        status: "paused",
-        events: [],
-        activeNode: null,
-        failedNode: null,
-        pause: Object.assign({ reason: reason }, extra || {})
-      };
-      return state.render().run;
-    }
-
-    // gate 批准。
-    let html = pause("gate", { node: wait.id, wait_id: wait.id + "#gate" });
-    assert.ok(html.includes('data-action="approve-wait"'));
-    assert.equal(state.approveRun(), true);
-    assert.deepEqual(plain(calls[1]), ["approve", wait.id + "#gate"]);
-
-    // wait 信号；时长等待没有信号输入。
-    html = pause("wait", { node: wait.id, wait_id: wait.id + "#1", signal: "go" });
-    assert.ok(html.includes("go"));
-    assert.equal(state.signalRun({ value: 1 }), true);
-    assert.deepEqual(plain(calls[2]), ["signal", wait.id + "#1", { value: 1 }]);
-    html = pause("wait", { node: wait.id, wait_id: wait.id + "#2", deadline_ms: 0 });
-    assert.ok(!html.includes('data-role="signal-payload"'));
-    assert.ok(html.includes("1970-01-01T00:00:00.000Z"));
-
-    // subflow 子 run 的暂停：父面板显示子 run 与令牌，动作仍走父 transport。
-    html = pause("wait_input", {
-      node: "s",
-      wait_id: "r-1.s.1.demo#ask#1",
-      child_run: "r-1.s.1.demo",
-      child_wait_id: "ask#1",
-      form: { type: "object", properties: { ok: { type: "boolean" } } }
-    });
-    assert.ok(html.includes("子 run"), "child run hint");
-    assert.ok(html.includes("r-1.s.1.demo"), "child run id");
-    assert.ok(html.includes('data-action="submit-wait"'));
-
-    // interrupted：success 必须带 output；retry/fail 不带。
-    html = pause("interrupted", { node: human.id });
-    assert.ok(html.includes('data-action="recover-wait"'));
-    assert.ok(html.includes('data-role="recover-node"'), "recover picker");
-    assert.equal(state.recoverRun(human.id, "success", undefined), false);
-    assert.equal(state.recoverRun(human.id, "retry"), true);
-    assert.deepEqual(plain(calls[3]), ["recover", human.id, "retry", null]);
-
-    // 未裁决节点从事件流推导；暂停事件没带 node 时也能选。
-    state.run.events = [
-      { type: "node.started", payload: { node: "a" } },
-      { type: "node.started", payload: { node: "b" } },
-      { type: "node.succeeded", payload: { node: "a" } }
-    ];
-    assert.deepEqual(plain(state.pendingNodes()), ["b"]);
-
-    // 表单子集与引擎一致：const / minimum / minItems 也拦。
-    const subset = newState();
-    const subsetCalls = [];
-    subset.startRun({
-      start: function () {},
-      submit: function (waitId, values) {
-        subsetCalls.push(values);
-      }
-    });
-    subset.run = {
-      status: "paused",
-      events: [],
-      activeNode: null,
-      failedNode: null,
-      pause: {
-        reason: "wait_input",
-        wait_id: "w",
-        form: {
-          type: "object",
-          properties: {
-            n: { type: "integer", minimum: 2 },
-            tag: { const: "x" },
-            list: { type: "array", minItems: 1 }
-          }
-        }
-      }
-    };
-    assert.equal(subset.submitRun({ n: 1 }), false);
-    assert.equal(subset.submitRun({ n: 2, tag: "x", list: [] }), false);
-    assert.equal(subset.submitRun({ n: 2, tag: "y", list: [1] }), false);
-    assert.equal(subset.submitRun({ n: 2, tag: "x", list: [1] }), true);
-
-    // 取消。
-    assert.equal(state.cancelRun(), true);
-    assert.deepEqual(plain(calls[4]), ["cancel"]);
-
-    // 表单字段名进 HTML 前必须转义。
-    html = pause("wait_input", {
-      wait_id: "w",
-      form: { type: "object", properties: { "<img>": { type: "string" } } }
-    });
-    assert.ok(!html.includes("<img&gt;"), "form field label is escaped");
-    assert.ok(html.includes("&lt;img&gt;"));
-
-    // 没有 transport 时给出明确提示，不伪造动作。
-    const bare = newState();
-    bare.run = {
-      status: "paused",
-      events: [],
-      activeNode: null,
-      failedNode: null,
-      pause: { reason: "gate", node: "t", wait_id: "t#gate" }
-    };
-    assert.equal(bare.approveRun(), false);
-    assert.ok(bare.message.includes("approve transport"), bare.message);
   }
 
   // ---- 验收 2：校验错误跳到具体节点 --------------------------------------
@@ -635,23 +456,6 @@ function run() {
     state.setEdgeField(0, "port", "string", "");
     assert.equal(state.edges()[0].port, undefined);
 
-    // 没有 transport 时明确失败；stop 会转给 transport。
-    const noTransport = newState();
-    assert.equal(noTransport.startRun(null), false);
-    assert.ok(noTransport.message.includes("P4"));
-    let stopped = false;
-    const runState = newState();
-    assert.equal(
-      runState.startRun({
-        start: function () {},
-        stop: function () {
-          stopped = true;
-        }
-      }),
-      true
-    );
-    runState.stopRun();
-    assert.equal(stopped, true);
   }
 
   // ---- 边属性 / 映射编辑 / 非法组合 --------------------------------------
@@ -1732,20 +1536,11 @@ if (process.argv.includes("--self-test")) {
   const source = readFileSync(FILES.view, "utf8");
   const broken = source.replace(".replace(/</g, '&lt;')", ".replace(/</g, '<')");
   if (broken === source) throw new Error("self-test mutation did not apply");
-  // 注入测试 2：把子 run 暂停提示整段关掉，子进程必须在 child run 断言上红。
-  const childBroken = source.replace("if (pause.child_run) {", "if (false) {");
-  if (childBroken === source) throw new Error("child-run mutation did not apply");
   const dir = mkdtempSync(join(tmpdir(), "flow-v4-editor-"));
   const brokenPath = join(dir, "view.js");
-  const childPath = join(dir, "view-child.js");
   writeFileSync(brokenPath, broken);
-  writeFileSync(childPath, childBroken);
   const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: brokenPath }),
-    encoding: "utf8"
-  });
-  const childRuns = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-    env: Object.assign({}, process.env, { FLOW_V4_VIEW_PATH: childPath }),
     encoding: "utf8"
   });
   rmSync(dir, { recursive: true, force: true });
@@ -1753,9 +1548,6 @@ if (process.argv.includes("--self-test")) {
   const red = stderr.includes("html.canvas") || stderr.includes("form field label is escaped");
   if (child.status === 0 || !red) {
     throw new Error("self-test: a broken escaper still passed");
-  }
-  if (childRuns.status === 0 || !String(childRuns.stderr).includes("child run hint")) {
-    throw new Error("self-test: a missing child-run hint still passed");
   }
   // 注入测试 3：子流返回不恢复父文档，子进程必须在「parent doc restored」红。
   const interactionSource = readFileSync(FILES.interaction, "utf8");

@@ -1,7 +1,7 @@
 // P2-B：flow/2.0 编辑器的 DOM 外壳与事件接线。
 //
 // 业务状态都在 interaction.js，HTML 由 view.js 生成；这里只做三件事：
-// 挂载/替换 HTML、把 DOM 事件翻译成状态方法、保存/校验/试运行的外部 transport。
+// 挂载/替换 HTML、把 DOM 事件翻译成状态方法、保存/校验的外部 transport。
 (function (global) {
   'use strict';
 
@@ -503,7 +503,6 @@
     setPane('fv4Canvas', view.canvas);
     setPane('fv4Inspector', view.inspector);
     setPane('fv4Issues', view.issues);
-    setPane('fv4Run', view.run);
     var mapDialog = $('fv4MapDialog');
     if (mapDialog) {
       setPane('fv4MapDialog', view.mapDialog || '');
@@ -529,15 +528,12 @@
       }
     );
     error(state().error ? state().message : '');
-    var stop = $('fv4Stop');
-    if (stop) stop.hidden = !state().running;
   }
 
   function tab(name) {
     var mapping = {
       inspector: 'fv4Inspector',
-      issues: 'fv4Issues',
-      run: 'fv4Run'
+      issues: 'fv4Issues'
     };
     Object.keys(mapping).forEach(function (key) {
       var pane = $(mapping[key]);
@@ -586,51 +582,6 @@
     refresh();
   }
 
-  /// 暂停面板里的 JSON 输入：空串等价于「没有值」。
-  function jsonValue(target) {
-    if (!target) return { ok: true, value: undefined };
-    var text = String(target.value === undefined || target.value === null ? '' : target.value).trim();
-    if (text === '') return { ok: true, value: undefined };
-    try {
-      return { ok: true, value: JSON.parse(text) };
-    } catch (parseError) {
-      state().setMessage('JSON 不合法：' + parseError.message, true);
-      schedulePaint('full');
-      return { ok: false };
-    }
-  }
-
-  /// 按 view.js 的 data-field/data-kind 收集 human 表单；JSON 字段先解析。
-  function collectForm(form) {
-    var values = {};
-    if (!form || typeof form.querySelectorAll !== 'function') return values;
-    var inputs = form.querySelectorAll('[data-field]');
-    for (var i = 0; i < inputs.length; i += 1) {
-      var input = inputs[i];
-      var name = input.getAttribute('data-field');
-      var kind = input.getAttribute('data-kind');
-      var value;
-      if (kind === 'boolean') {
-        value = !!input.checked;
-      } else if (kind === 'number' || kind === 'integer') {
-        if (input.value === undefined || input.value === '') continue;
-        value = Number(input.value);
-      } else if (kind === 'enum' || kind === 'json') {
-        if (input.value === undefined || String(input.value).trim() === '') continue;
-        try {
-          value = JSON.parse(input.value);
-        } catch (parseError) {
-          state().setMessage('字段 ' + name + ' 的 JSON 不合法：' + parseError.message, true);
-          render();
-          return null;
-        }
-      } else {
-        value = input.value === undefined ? '' : input.value;
-      }
-      values[name] = value;
-    }
-    return values;
-  }
 
   var bound = false;
   function bind() {
@@ -917,39 +868,6 @@
       } else if (action === 'map-remove') {
         state().removeMappingKey(target.getAttribute('data-node'), target.getAttribute('data-section'), target.getAttribute('data-key'));
         refresh();
-      } else if (action === 'submit-wait') {
-        var values = collectForm(target.closest('.fv4-human-form'));
-        if (values) {
-          state().submitRun(values);
-          render();
-        }
-      } else if (action === 'approve-wait') {
-        state().approveRun();
-        render();
-      } else if (action === 'signal-wait') {
-        var signalWrap = target.closest('.fv4-pause');
-        var payload = jsonValue(signalWrap && signalWrap.querySelector('[data-role="signal-payload"]'));
-        if (payload.ok) {
-          state().signalRun(payload.value);
-          render();
-        }
-      } else if (action === 'recover-wait') {
-        var recoverWrap = target.closest('.fv4-pause');
-        var output = jsonValue(recoverWrap && recoverWrap.querySelector('[data-role="recover-output"]'));
-        var nodeInput = recoverWrap && recoverWrap.querySelector('[data-role="recover-node"]');
-        var pause = state().run.pause;
-        var recoverNode = (nodeInput && nodeInput.value) || (pause && pause.node);
-        if (output.ok && recoverNode) {
-          state().recoverRun(
-            recoverNode,
-            target.getAttribute('data-recover') || 'retry',
-            output.value
-          );
-          render();
-        }
-      } else if (action === 'cancel-run') {
-        state().cancelRun();
-        render();
       }
     });
 
@@ -1811,7 +1729,6 @@
     }
     shell.classList.add('hidden');
     document.documentElement.classList.remove('fe-open');
-    if (state()) state().stopRun();
     EDITOR = EDITOR ? { state: null, options: EDITOR.options } : null;
   }
 
@@ -1946,23 +1863,6 @@
       });
   }
 
-  function run() {
-    var instance = state();
-    if (!instance) return;
-    var transport = EDITOR && EDITOR.options ? EDITOR.options.run : null;
-    instance.startRun(transport, function () {
-      if (EDITOR && EDITOR.state === instance) render();
-    });
-    render();
-  }
-
-  function stop() {
-    var instance = state();
-    if (!instance) return;
-    instance.stopRun();
-    render();
-  }
-
   global.FlowV4Editor = {
     open: open
   };
@@ -1984,6 +1884,4 @@
   global.FlowV4EditorSaveToServer = saveToServer;
   global.FlowV4EditorOpenFile = openFile;
   global.FlowV4EditorValidate = validate;
-  global.FlowV4EditorRun = run;
-  global.FlowV4EditorStop = stop;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
