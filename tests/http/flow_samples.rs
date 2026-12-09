@@ -627,6 +627,9 @@ fn a_killed_daemon_resumes_the_chunked_read_loop() {
     let run = start_aggregate(&address);
 
     // 第 2 块 read 结算后进入 duration wait；1s 窗口足够宽，不用 sleep 撞时序。
+    // 定时等待在接口上是「运行中 + `deadline_ms`」（#861）：journal 里仍是
+    // `paused(wait)`，但控制台/接口不再把它报成暂停，否则一秒一轮的循环会在
+    // 运行中与暂停之间反复跳。
     let last = std::cell::RefCell::new(Value::Null);
     wait_until_within(
         &sandbox,
@@ -635,9 +638,8 @@ fn a_killed_daemon_resumes_the_chunked_read_loop() {
         || {
             *last.borrow_mut() = run_record(&address, &run);
             let record = last.borrow();
-            record["status"] == "paused"
-                && record["pause_reason"] == "wait"
-                && record["pause_node"] == "numbers#2/nap"
+            record["status"] == "running"
+                && record["deadline_ms"].is_u64()
                 && record["nodes"]["numbers#2/read"]["attempts"] == 1
         },
         || format!("last run: {}", last.borrow()),
