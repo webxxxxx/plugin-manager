@@ -1714,8 +1714,13 @@ function refreshRunDialog() {
     state.run = run;
     mergeRunIntoList(run);
     renderRunDetail(run);
-    if (isTerminalStatus(run.status)) stopRunStream();
-    else if (!RUN_STREAM || RUN_STREAM.id !== run.run_id) startRunStream(run.run_id);
+    if (isTerminalStatus(run.status)) {
+      stopRunStream();
+      // 终态：列表快照已合并这行，重画一次让「最新状态」立刻跟上（#824）。
+      if (PAGE === 'flows') renderFlows();
+    } else if (!RUN_STREAM || RUN_STREAM.id !== run.run_id) {
+      startRunStream(run.run_id);
+    }
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
     if (!RUN_DIALOG || RUN_DIALOG !== state) return;
@@ -2153,9 +2158,14 @@ function fullOutputButton(run, blob) {
 
 // 详情页输出只露 5 行（#825）：限高由 CSS 做，挂载后测量真实溢出，
 // 溢出才补「查看完整输出」按钮；单行超长折行同样算没显示全。
-function clampedPreview(text) {
+function clampedPreview(text, options) {
+  const settings = options || {};
   const pre = flowEl('pre', 'preview clamped', text);
   pre.dataset.clamped = '1';
+  // blob 投影自己就有「查看完整输出」（读完整值），不再挂第二个同名按钮。
+  if (settings.noButton) pre.dataset.noClampButton = '1';
+  if (settings.button) pre.dataset.clampButton = settings.button;
+  if (settings.title) pre.dataset.clampTitle = settings.title;
   return pre;
 }
 
@@ -2163,10 +2173,13 @@ function mountOutputClamps(root) {
   const pres = root.querySelectorAll('pre[data-clamped]');
   for (let index = 0; index < pres.length; index += 1) {
     const pre = pres[index];
+    if (pre.dataset.noClampButton) continue;
     if (pre.scrollHeight <= pre.clientHeight + 1) continue;
-    const full = flowEl('button', 'ghost', '查看完整输出');
+    const label = pre.dataset.clampButton || '查看完整输出';
+    const title = pre.dataset.clampTitle || '完整输出';
+    const full = flowEl('button', 'ghost', label);
     full.type = 'button';
-    full.onclick = function () { openOutputDialog('完整输出', pre.textContent); };
+    full.onclick = function () { openOutputDialog(title, pre.textContent); };
     pre.parentNode.insertBefore(full, pre.nextSibling);
   }
 }
@@ -2215,9 +2228,14 @@ function runNodes(run) {
       // 输出保留策略（#801）：完整 blob 已删，只剩审计用的 preview；不再给
       // 「查看完整输出」，否则只会打到 404。
       outputCell.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
-      if (node.preview) outputCell.appendChild(clampedPreview(node.preview));
+      if (node.preview) {
+        outputCell.appendChild(clampedPreview(node.preview, {
+          button: '查看保留的输出',
+          title: '保留的输出'
+        }));
+      }
     } else if (node.blob) {
-      outputCell.appendChild(clampedPreview(node.preview || ''));
+      outputCell.appendChild(clampedPreview(node.preview || '', { noButton: true }));
       outputCell.appendChild(fullOutputButton(run, node.blob));
     } else if (node.output !== undefined && node.output !== null) {
       outputCell.appendChild(clampedPreview(JSON.stringify(node.output, null, 2)));
@@ -2247,7 +2265,7 @@ function runResult(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '输出'));
   if (run.blob) {
-    section.appendChild(clampedPreview(run.preview || ''));
+    section.appendChild(clampedPreview(run.preview || '', { noButton: true }));
     section.appendChild(fullOutputButton(run, run.blob));
   } else if (run.output !== undefined && run.output !== null) {
     section.appendChild(clampedPreview(JSON.stringify(run.output, null, 2)));
@@ -2423,7 +2441,10 @@ function handleRunFrame(state, frame) {
       RUN_DIALOG.run = parsed;
       mergeRunIntoList(parsed);
       renderRunDetail(parsed);
-      if (isTerminalStatus(parsed.status)) stopRunStream();
+      if (isTerminalStatus(parsed.status)) {
+        stopRunStream();
+        if (PAGE === 'flows') renderFlows();
+      }
     }
     return;
   }

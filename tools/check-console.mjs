@@ -3826,8 +3826,10 @@ const CHECKS = [
     run(page) {
       // 详情里看到的是权威投影；列表不能停在打开前的快照。
       const detail = functionBody(page, "openRunDetail");
-      if (!detail.includes("refreshRuns()")) {
-        throw new Error("closing the run detail does not refresh the roster");
+      const closeAt = detail.indexOf("onClose: function () {");
+      const refreshAt = detail.indexOf("refreshRuns()");
+      if (closeAt < 0 || refreshAt < closeAt) {
+        throw new Error("onClose must refresh the roster, not just the opener");
       }
       const frame = functionBody(page, "handleRunFrame");
       if (!frame.includes("mergeRunIntoList(parsed)")) {
@@ -3836,6 +3838,9 @@ const CHECKS = [
       const dialog = functionBody(page, "refreshRunDialog");
       if (!dialog.includes("mergeRunIntoList(run)")) {
         throw new Error("the refreshed run projection does not reach the roster row");
+      }
+      if (!dialog.includes("renderFlows()") || !frame.includes("renderFlows()")) {
+        throw new Error("a terminal run does not repaint the roster");
       }
       const merge = functionBody(page, "mergeRunIntoList");
       for (const needle of ["FLOW_RUNS", "run.run_id", "row.run_id"]) {
@@ -3870,12 +3875,15 @@ const CHECKS = [
         throw new Error("the detail never mounts the clamp buttons");
       }
       const mount = functionBody(page, "mountOutputClamps");
-      for (const needle of ["pre[data-clamped]", "scrollHeight", "查看完整输出"]) {
+      for (const needle of ["pre[data-clamped]", "noClampButton", "scrollHeight", "clampButton", "clampTitle"]) {
         if (!mount.includes(needle)) throw new Error("mountOutputClamps lost " + needle);
       }
+      for (const needle of ["button: '查看保留的输出'", "noButton: true"]) {
+        if (!nodes.includes(needle)) throw new Error("the node output clamp lost " + needle);
+      }
       const css = cssRule(page, ".preview.clamped");
-      if (!css || !/max-height:\s*calc\(1\.5em \* 5/.test(css)) {
-        throw new Error("the clamped preview has no five-line ceiling");
+      if (!css || !/box-sizing:\s*content-box/.test(css) || !/max-height:\s*7\.5em/.test(css)) {
+        throw new Error("the clamped preview is not exactly five lines");
       }
       return "输出只露 5 行，溢出补「查看完整输出」弹框，blob 的完整读取按钮保留";
     },
