@@ -79,6 +79,10 @@
 .run-node-run.bad { border-color:#f0cfcf; background:var(--danger-soft); color:#8f2f2f; }
 .run-node-run.run { border-color:#d3e2ff; background:var(--brand-soft); color:var(--brand); }
 .run-node-run.muted { color:var(--muted); }
+/* 失败节点的重试入口：24px 图标按钮，悬停用主题色，别在表里占一行（#834）。 */
+.run-node-retry { width:24px; height:24px; margin-top:4px; padding:0; border:1px solid var(--line); border-radius:7px; background:#fff; color:var(--muted); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+.run-node-retry:hover { color:var(--brand); border-color:var(--brand); background:var(--brand-soft); }
+.run-node-retry svg { width:14px; height:14px; }
 .run-nodes th, .run-nodes td { padding:5px 8px; border-bottom:1px solid var(--line-soft); text-align:left; vertical-align:top; font-size:12px; }
 .run-nodes th { color:var(--faint); font-size:11px; font-weight:600; }
 .run-node-id { font-family:var(--mono); font-size:11.5px; overflow-wrap:anywhere; }

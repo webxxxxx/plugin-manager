@@ -2339,7 +2339,12 @@ function openOutputDialog(title, text) {
 // 失败节点重试（#829）：同一 run 从该节点继续，复用已成功节点的输出；只对
 // failed run 的顶层失败节点给入口，嵌套节点的错误由后端拒绝。
 function retryNodeButton(run, nodeId) {
-  const retry = button('重试', 'ghost', function () {
+  const retry = flowEl('button', 'run-node-retry');
+  retry.innerHTML = ROW_ACTION_ICONS.retry;
+  retry.type = 'button';
+  retry.title = '从这个失败节点继续执行';
+  retry.setAttribute('aria-label', '重试');
+  retry.onclick = function () {
     confirmAction({
       title: '从失败节点重试？',
       message: 'run ' + run.run_id + ' 会从节点 ' + nodeId + ' 继续：重跑该节点及其下游，已成功的节点不重跑。',
@@ -2350,9 +2355,7 @@ function retryNodeButton(run, nodeId) {
         controlDone('已重试节点 ' + nodeId);
       }).catch(function (error) { controlFailed('重试失败', error); });
     });
-  });
-  retry.type = 'button';
-  retry.title = '从这个失败节点继续执行';
+  };
   return retry;
 }
 

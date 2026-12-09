@@ -3929,8 +3929,12 @@ const CHECKS = [
         if (!nodes.includes(needle)) throw new Error("失败节点行没有重试入口: " + needle);
       }
       const retry = functionBody(page, "retryNodeButton");
-      for (const needle of ["confirmAction(", "'/retry'", "node: nodeId", "controlDone("]) {
+      for (const needle of ["ROW_ACTION_ICONS.retry", "run-node-retry", "confirmAction(", "'/retry'", "node: nodeId", "controlDone("]) {
         if (!retry.includes(needle)) throw new Error("retryNodeButton lost " + needle);
+      }
+      const icon = cssRule(page, ".run-node-retry");
+      if (!icon || !/width:\s*24px/.test(icon) || !/border-radius:\s*7px/.test(icon)) {
+        throw new Error("重试入口不是 icon-only 的小按钮");
       }
       return "失败节点行有重试入口，确认后从该节点继续同一条 run";
     },
