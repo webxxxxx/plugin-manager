@@ -18,6 +18,7 @@
   var isObject = global.FlowV4Util.isObject;
   var clone = global.FlowV4Util.clone;
   var issue = global.FlowV4Util.issue;
+  var eachNode = global.FlowV4Util.eachNode;
 
   function docOf(input) {
     if (input && input.doc) return input.doc;
@@ -69,10 +70,6 @@
       return row && row.outputSchema ? row.outputSchema : {};
     }
     return {};
-  }
-
-  function eachNode(graph, visit) {
-    global.FlowV4Util.eachNode(graph, visit);
   }
 
   function allNodeIds(doc) {
@@ -335,17 +332,21 @@
         options.ids[node.id] = true;
       }
     });
+    // 指针可见域（#875）：本图 + 祖先图，往下传给 body。之前把「已见过的
+    // 全部 id」当可见域，兄弟分支 body 里的节点会误通过校验。
+    var scope = Object.assign({}, options.scope || {}, byId);
+    var nodeOptions = Object.assign({}, options, { scope: scope });
     nodes.forEach(function (node) {
       if (!node || typeof node.id !== 'string') return;
-      nodeIssues(node, graphPath(path, node.id), issues, options || {});
+      nodeIssues(node, graphPath(path, node.id), issues, nodeOptions);
     });
-    // 表达式指针必须指向本图里存在的节点（#872）：改名后残留的
-    // `/nodes/old/...` 不能悄悄通过校验。
+    // 表达式指针必须指向可见的节点（#872）：改名后残留的 `/nodes/old/...`
+    // 不能悄悄通过校验。
     nodes.forEach(function (node) {
       if (!node || typeof node.id !== 'string') return;
       // 容器节点自己的 `until`/`next`/`in` 可以引用它 body 里的节点，所以
-      // 可见集要并上嵌套 body 的 id（#872）。
-      var visible = Object.assign({}, options.ids || {}, byId, nestedIds(node));
+      // 可见集还要并上自己 body 的 id（#872）。
+      var visible = Object.assign({}, scope, nestedIds(node));
       pointerIssues(node, graphPath(path, node.id), visible, issues);
     });
     edges.forEach(function (edge) {
@@ -358,40 +359,30 @@
   }
 
   /// 容器节点 body 里的全部节点 id（含多层 body），供指针可见性判断。
+  /// 遍历用共享的 `eachNode`（#875）。
   function nestedIds(node) {
     var ids = {};
-    (function walk(item) {
-      if (!isObject(item) || !Array.isArray(item.nodes)) return;
-      item.nodes.forEach(function (each) {
-        if (!isObject(each) || typeof each.id !== 'string') return;
-        ids[each.id] = true;
-        if (isObject(each.body)) walk(each.body);
-      });
-    })(node.body);
+    eachNode(node.body, function (each) {
+      if (isObject(each) && typeof each.id === 'string') ids[each.id] = true;
+    });
     return ids;
   }
 
-  /// 递归找 `$from`/字符串里的 `/nodes/<id>` 指针，指向未知节点就报错。
-  function pointerIssues(value, at, byId, issues) {
-    if (typeof value === 'string') {
-      var match = /^\/nodes\/([^\/]+)/.exec(value);
-      if (match && !byId[match[1]]) {
-        issues.push(issue(at, 'flow.pointer', '表达式引用不存在的节点 ' + match[1]));
+  /// 递归找 `$from`/字符串里的 `/nodes/<id>` 指针，指向不可见的节点就报错。
+  /// 遍历用共享的 `eachString`（#875）；`body` 由各自的 graphIssues 负责。
+  function pointerIssues(value, at, visible, issues) {
+    global.FlowV4Util.eachString(
+      value,
+      function (text) {
+        var match = /^\/nodes\/([^\/]+)/.exec(text);
+        if (match && !visible[match[1]]) {
+          issues.push(issue(at, 'flow.pointer', '表达式引用不存在的节点 ' + match[1]));
+        }
+      },
+      function (key) {
+        return key === 'body';
       }
-      return;
-    }
-    if (Array.isArray(value)) {
-      value.forEach(function (each) {
-        pointerIssues(each, at, byId, issues);
-      });
-      return;
-    }
-    if (isObject(value)) {
-      Object.keys(value).forEach(function (key) {
-        if (key === 'body') return;
-        pointerIssues(value[key], at, byId, issues);
-      });
-    }
+    );
   }
 
   function nodeIssues(node, at, issues, options) {
@@ -415,7 +406,9 @@
       var fieldOptions = {
         doc: options.doc,
         catalog: options.catalog,
+        // 定义范围的已用 id（查重）与祖先/本图的指针可见域分开传（#875）。
         ids: options.ids,
+        scope: options.scope,
         node: node,
         frame: options.frame
       };

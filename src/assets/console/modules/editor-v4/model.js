@@ -13,30 +13,14 @@
 
   var isObject = global.FlowV4Util.isObject;
   var clone = global.FlowV4Util.clone;
+  var eachNode = global.FlowV4Util.eachNode;
 
   /// 表达式指针 `/nodes/<id>[/...]` 的 id 替换（#872）：原地改字符串。
+  /// 遍历本身在 `FlowV4Util.eachString` 里，指针校查用同一份（#875）。
   function rewriteIdRefs(value, from, to) {
-    if (typeof value === 'string') return;
-    if (Array.isArray(value)) {
-      value.forEach(function (each, index) {
-        if (typeof each === 'string') {
-          value[index] = rewritePointerString(each, from, to);
-        } else {
-          rewriteIdRefs(each, from, to);
-        }
-      });
-      return;
-    }
-    if (isObject(value)) {
-      Object.keys(value).forEach(function (key) {
-        var each = value[key];
-        if (typeof each === 'string') {
-          value[key] = rewritePointerString(each, from, to);
-        } else {
-          rewriteIdRefs(each, from, to);
-        }
-      });
-    }
+    global.FlowV4Util.eachString(value, function (text) {
+      return rewritePointerString(text, from, to);
+    });
   }
 
   function rewritePointerString(value, from, to) {
@@ -69,11 +53,6 @@
     Object.keys(layout).forEach(function (key) {
       if (key !== 'schema' && key !== 'positions' && key !== 'end') delete layout[key];
     });
-  }
-
-  function walkGraph(graph, visit) {
-    assertObject(graph, 'graph');
-    global.FlowV4Util.eachNode(graph, visit);
   }
 
   function FlowV4Doc(input, options) {
@@ -117,7 +96,7 @@
 
   FlowV4Doc.prototype.node = function (id) {
     var found = null;
-    walkGraph(this.doc.graph, function (node) {
+    eachNode(this.doc.graph, function (node) {
       if (!found && node.id === id) found = node;
     });
     return found;
@@ -125,7 +104,7 @@
 
   FlowV4Doc.prototype.nodeIds = function () {
     var ids = [];
-    walkGraph(this.doc.graph, function (node) {
+    eachNode(this.doc.graph, function (node) {
       ids.push(node.id);
     });
     return ids;

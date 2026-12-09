@@ -1858,23 +1858,28 @@ function openRunDetail(runId) {
     dialog: dialog,
     close: dialog.close,
     loading: false,
-    nodeOrder: null
+    nodeOrder: null,
+    orderError: ''
   };
   dialog.body.appendChild(flowEl('p', 'flow-hint', '正在加载运行…'));
   refreshRunDialog();
   startRunStream(runId);
 }
 
-// 运行详情只算一次节点序：定义拿不到就退回投影顺序（#865）。
+// 运行详情只算一次节点序：定义拿不到就退回事件顺序（#865），但把原因显式
+// 带到界面上，不再静默吞掉（#875）。
 function loadRunOrder(state, flowId) {
   if (!state || state.nodeOrder || !flowId) return;
   state.nodeOrder = [];
   api('/api/v1/flows/' + encodeURIComponent(flowId) + '/definition').then(function (record) {
     const definition = record && record.definition !== undefined ? record.definition : record;
     state.nodeOrder = graphOrder(definition);
+    state.orderError = '';
     if (RUN_DIALOG === state && state.run) renderRunDetail(state.run);
-  }).catch(function () {
+  }).catch(function (error) {
     state.nodeOrder = [];
+    state.orderError = (error && error.message) || '定义读取失败';
+    if (RUN_DIALOG === state && state.run) renderRunDetail(state.run);
   });
 }
 
@@ -1914,7 +1919,7 @@ function renderRunDetail(run) {
   body.appendChild(runHead(run));
   body.appendChild(runMeta(run));
   body.appendChild(runControls(run));
-  body.appendChild(runNodes(run));
+  body.appendChild(runNodes(run, state.nodeOrder, state.orderError));
   body.appendChild(runResult(run));
   mountNodeTables(body);
   mountOutputClamps(body);
@@ -2638,9 +2643,12 @@ function appendOutputBlocks(container, run, source, options) {
   if (source.error) {
     container.appendChild(flowEl('div', 'preview bad', (source.error.class ? source.error.class + '：' : '') + (source.error.detail || '')));
   } else if (source.pruned) {
-    // blob 被删、preview 还在：只画 preview，别再说「已删除」（#869）。
+    // blob 被删、preview 还在：只画 preview，不再说输出没了（#869）；截断的
+    // 这份保留预览仍要能展开看全（#875），按钮只开这一份文本，不打已删的 blob。
     if (source.preview) {
-      container.appendChild(clampedPreview(source.preview, { noButton: true }));
+      container.appendChild(
+        clampedPreview(source.preview, { button: '查看保留的输出', title: '保留的输出' })
+      );
     } else {
       container.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
     }
@@ -2665,9 +2673,15 @@ function nodeOutputCell(run, nodeId, node) {
   return cell;
 }
 
-function runNodes(run) {
+function runNodes(run, nodeOrder, orderError) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '节点'));
+  // 节点序从调用方传进来（#875）：这一层只排表，不自己去找运行详情状态。
+  if (orderError) {
+    section.appendChild(
+      flowEl('p', 'flow-hint', '按定义排节点失败（' + orderError + '），下面按事件顺序显示。')
+    );
+  }
   const nodes = run.nodes || {};
   const groups = groupNodeRuns(nodes);
   if (!groups.size) {
@@ -2675,8 +2689,7 @@ function runNodes(run) {
     return section;
   }
   const orderRank = new Map();
-  const nodeOrder = (RUN_DIALOG && RUN_DIALOG.nodeOrder) || [];
-  nodeOrder.forEach(function (id, index) { if (!orderRank.has(id)) orderRank.set(id, index); });
+  (nodeOrder || []).forEach(function (id, index) { if (!orderRank.has(id)) orderRank.set(id, index); });
   const rankOf = function (id) {
     return orderRank.has(id) ? orderRank.get(id) : Number.MAX_SAFE_INTEGER;
   };

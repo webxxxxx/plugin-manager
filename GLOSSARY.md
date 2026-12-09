@@ -304,7 +304,7 @@ _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 _Avoid_: 截断输出、把 preview 当完整值
 
 **输出保留 / prune（Output retention / prune）**:
-按 `flow_retention*` 三个全局策略释放已结算输出 blob 的机制（#801 / #816）：成功迭代构造到边界按 `flow_retention_loop_items`（`failed` 默认，与 v1 一致 / `all` / `none`）处理每个 item 的 node 输出——map 每项、loop 每轮、recursion 的 iterate 每轮与 recurse 每帧都算一个 item（`item` 记帧序号，recurse 从 0 开始）；run 终态按 `flow_retention_step_output`（`keep` 默认 / `drop`）处理 node 输出；run 最终输出永远保留，失败/中止的构造不 prune；迭代边界的顺序是「包装节点结算 → prune → 上限判定」，journal 上限暂停后 compact 恢复不漏 prune，崩溃重放也不会把已释放 item seed 成 Null。只做**逻辑删除**：写一条 `output.pruned{scope, node, item, blob, reason}` 审计事件，历史事件与 journal 原样保留；视图清 `blob`、保留 `preview` 并标 `pruned`，被删的 blob 端点返回 404，控制台显示「输出已按保留策略删除」。blob 文件由按 run 的引用扫描回收：同一 digest 还被别的节点或 run 输出引用时不删。`flow_retention = off` 时完全不 prune。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §14。
+按 `flow_retention*` 三个全局策略释放已结算输出 blob 的机制（#801 / #816）：成功迭代构造到边界按 `flow_retention_loop_items`（`failed` 默认，与 v1 一致 / `all` / `none`）处理每个 item 的 node 输出——map 每项、loop 每轮、recursion 的 iterate 每轮与 recurse 每帧都算一个 item（`item` 记帧序号，recurse 从 0 开始）；run 终态按 `flow_retention_step_output`（`keep` 默认 / `drop`）处理 node 输出；run 最终输出永远保留，失败/中止的构造不 prune；迭代边界的顺序是「包装节点结算 → prune → 上限判定」，journal 上限暂停后 compact 恢复不漏 prune，崩溃重放也不会把已释放 item seed 成 Null。只做**逻辑删除**：写一条 `output.pruned{scope, node, item, blob, reason}` 审计事件，历史事件与 journal 原样保留；视图清 `blob`、保留 `preview` 并标 `pruned`，被删的 blob 端点返回 404；控制台只画保留下来的 preview（可展开「查看保留的输出」），没有 preview 时才显示「输出已按保留策略删除」。blob 文件由按 run 的引用扫描回收：同一 digest 还被别的节点或 run 输出引用时不删。`flow_retention = off` 时完全不 prune。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §14。
 _Avoid_: 物理删除历史事件、按 digest 出现与否判活、跨 run GC
 
 **恢复（Recovery）**:

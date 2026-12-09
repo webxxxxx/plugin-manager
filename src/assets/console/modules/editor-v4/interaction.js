@@ -796,10 +796,13 @@
     try {
       this.doc.renameNode(id, nextId);
     } catch (error) {
+      // 被拒的 id 把字段标红（#875）：只发一条消息，用户看不出是哪个输入框。
+      this.highlightField = 'id';
       this.setMessage(String(error && error.message ? error.message : error), true);
       return false;
     }
     this.selection = { kind: 'node', id: String(nextId).trim() };
+    this.highlightField = '';
     this.setMessage('节点 id 已改为 ' + this.selection.id);
     return true;
   };

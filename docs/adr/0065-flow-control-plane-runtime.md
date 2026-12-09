@@ -343,8 +343,10 @@ v1 的输出保留随 P4 一起删除，v4 在 blob 投影（§12）之上按同
 - **逻辑删除 + 审计**：历史 `node.succeeded` / `run.succeeded` 与 journal 原样
   保留；视图把节点 `blob` 清空、`preview` 保留（v1 口径）并置
   `pruned = true`，`RunView.pruned` 表示这条 run 至少有一个节点输出被删。
-  控制台对被 prune 的节点显示「输出已按保留策略删除」与 preview，不再给
-  「查看完整输出」；`GET /runs/{id}/blobs/{digest}` 因文件已删返回 404。
+  控制台对被 prune 的节点只画保留下来的 preview，不再给「查看完整输出」；
+  preview 被截断时可以展开看这份保留文本（按钮是「查看保留的输出」，只读
+  保留的预览，不去打已删的 blob）；连 preview 都没有时才显示「输出已按保留
+  策略删除」。`GET /runs/{id}/blobs/{digest}` 因文件已删返回 404。
 - **GC**：按 run 扫当前 journal 的引用，把 `node.succeeded` / `run.succeeded`
   的 blob 各记一个 owner，`output.pruned` 只摘掉它点名的那一个；snapshot 里的
   视图引用也算 owner（compact 后旧事件可能已删）。owner 集合空了才删文件，

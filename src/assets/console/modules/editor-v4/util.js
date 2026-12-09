@@ -18,6 +18,7 @@
   }
 
   // 深度优先遍历 graph 里的节点，body 是完整 graph（region / recursion）。
+  // 节点 id 收集、body id 收集、四处的「id 全定义唯一」判断共用这一份（#875）。
   function eachNode(graph, visit) {
     if (!isObject(graph) || !Array.isArray(graph.nodes)) return;
     graph.nodes.forEach(function (node) {
@@ -26,10 +27,40 @@
     });
   }
 
+  // 深度优先遍历任意 JSON 值里的字符串叶子：`visit(text)` 返回非 undefined
+  // 时就地替换。指针改写（model.renameNode）与指针校查（validate.pointerIssues）
+  // 是同一个遍历，`skip(key)` 用来跳过由别的遍历负责的子树（body，#875）。
+  function eachString(value, visit, skip) {
+    if (Array.isArray(value)) {
+      value.forEach(function (each, index) {
+        if (typeof each === 'string') {
+          var next = visit(each);
+          if (next !== undefined) value[index] = next;
+        } else {
+          eachString(each, visit, skip);
+        }
+      });
+      return;
+    }
+    if (isObject(value)) {
+      Object.keys(value).forEach(function (key) {
+        if (skip && skip(key)) return;
+        var each = value[key];
+        if (typeof each === 'string') {
+          var next = visit(each);
+          if (next !== undefined) value[key] = next;
+        } else {
+          eachString(each, visit, skip);
+        }
+      });
+    }
+  }
+
   global.FlowV4Util = {
     isObject: isObject,
     clone: clone,
     issue: issue,
-    eachNode: eachNode
+    eachNode: eachNode,
+    eachString: eachString
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
