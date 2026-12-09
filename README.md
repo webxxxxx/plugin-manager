@@ -282,6 +282,7 @@ headers:
 | `svcd.flow_run_approve` | `flow.runs.approve` | User | `id`、`wait_id`（人工闸门） |
 | `svcd.flow_run_signal` | `flow.runs.signal` | User | `id`、`wait_id`、`payload?` |
 | `svcd.flow_run_recover` | `flow.runs.recover` | User | `id`、`node`、`action` `retry`\|`fail`\|`success`、`output?`、`note?` |
+| `svcd.flow_run_retry` | `flow.runs.retry` | User | `id`、`node` |
 | `svcd.flow_cancel` | `flow.runs.cancel` | User | `id`、`reason?` |
 | `svcd.flow_pause` | `flow.runs.pause` | User | `id`（操作员暂停：已派发调用收尾，下一次派发前停下） |
 | `svcd.flow_continue` | `flow.runs.continue` | User | `id`（继续 manual 暂停，不重跑已完成节点；`journal_limit` 暂停先 compact 再继续） |

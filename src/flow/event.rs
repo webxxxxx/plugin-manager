@@ -125,6 +125,9 @@ pub enum EventKind {
     RunPaused(RunPaused),
     #[serde(rename = "run.resumed")]
     RunResumed,
+    /// 操作员从失败节点重试一条 `failed` run（#829）。
+    #[serde(rename = "run.retried")]
+    RunRetried(RunRetried),
     #[serde(rename = "run.succeeded")]
     RunSucceeded(RunSucceeded),
     #[serde(rename = "run.failed")]
@@ -179,6 +182,15 @@ pub struct RunQueued {
 pub struct RunBound {
     /// `uses` → 解析结果；飞行中不替换。
     pub bindings: BTreeMap<String, ResolvedBinding>,
+}
+
+/// 从失败节点继续同一条 run：`node` 是被选中的失败节点，`nodes` 是沿顶层图
+/// 从它可达的节点（含自身）。投影把这些节点重置为 `Pending` 后重新派发，
+/// 已成功节点保持 seed，不重跑。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunRetried {
+    pub node: String,
+    pub nodes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

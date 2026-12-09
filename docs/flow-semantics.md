@@ -56,10 +56,16 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `interrupted` | `flow.runs.recover <run> <node> --action retry\|fail\|success [--output]` |
 | `manual` | `flow.runs.continue <run>` |
 | `journal_limit` | `flow.runs.compact <run>`（压缩 journal 后继续；`flow.runs.continue` 等价于 compact+continue） |
+| `failed`（终态） | `flow.runs.retry <run> <node>`：从顶层失败节点继续同一条 run，下游重跑，已成功节点不重跑 |
 
 `wait_id` 是一次性令牌（`<node>#<attempt>`，gate 是 `<node>#gate`）：首次提交获胜，重复提交
 幂等返回视图，过期/未知令牌报冲突。操作员暂停只停新派发，已派发调用照常收尾；继续不重跑
 已完成节点。所有暂停在 daemon 重启后保持 `paused`，仍可继续。
+
+`failed` 是终态，唯一的恢复入口是 `flow.runs.retry`：只接受**顶层**失败节点，沿顶层图
+出边可达的下游节点重置为 `pending` 后重新派发，已成功节点保持 seed 不重跑；嵌套 loop/region
+内的节点暂不支持（事件 id 带前缀，明确拒绝）。投影把 `run.retried` 写成 `failed → running`，
+清掉 error 与 finished_at，worker 从 `pending` 节点继续。
 
 `wait` 暂停时，`run.paused` 的 `signal_schema` 由引擎从文档里所有
 `/nodes/<wait 节点>/out[/<字段>]` 引用推导（#828）：字段树是

@@ -190,6 +190,11 @@ impl Daemon {
                 .recover_node(&id, &node, action, output, note)
                 .map(|()| accepted(&id))
                 .map_err(|error| control_error(&id, error)),
+            FlowCommand::RunRetry { id, node } => self
+                .flow
+                .retry_node(&id, &node)
+                .map(|()| accepted(&id))
+                .map_err(|error| control_error(&id, error)),
             FlowCommand::RunCancel { id, reason } => self
                 .flow
                 .cancel(&id, reason)
@@ -285,6 +290,13 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
             Problem::Conflict,
             format!("run {run} 不在暂停状态，控制动作没有意义"),
         ),
+        ControlError::NotFailed(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 不是 failed 状态，不能从失败节点重试"),
+        ),
+        ControlError::NodeNotRetryable(_) => {
+            ProblemError::new(Problem::Conflict, "只有 failed 状态的顶层节点可以重试")
+        }
         ControlError::NotRunning(_) => ProblemError::new(
             Problem::Conflict,
             format!("run {run} 不在运行状态，不能暂停"),

@@ -2234,6 +2234,26 @@ function openOutputDialog(title, text) {
   dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
 }
 
+// 失败节点重试（#829）：同一 run 从该节点继续，复用已成功节点的输出；只对
+// failed run 的顶层失败节点给入口，嵌套节点的错误由后端拒绝。
+function retryNodeButton(run, nodeId) {
+  const retry = button('重试', 'ghost', function () {
+    confirmAction({
+      title: '从失败节点重试？',
+      message: 'run ' + run.run_id + ' 会从节点 ' + nodeId + ' 继续：重跑该节点及其下游，已成功的节点不重跑。',
+      confirmLabel: '重试'
+    }).then(function (ok) {
+      if (!ok) return;
+      flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/retry', { node: nodeId }).then(function () {
+        controlDone('已重试节点 ' + nodeId);
+      }).catch(function (error) { controlFailed('重试失败', error); });
+    });
+  });
+  retry.type = 'button';
+  retry.title = '从这个失败节点继续执行';
+  return retry;
+}
+
 function runNodes(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '节点'));
@@ -2258,6 +2278,9 @@ function runNodes(run) {
     row.appendChild(flowEl('td', 'run-node-id', id));
     const stateCell = flowEl('td');
     stateCell.appendChild(nodeStateTag(node));
+    if (node.state === 'failed' && run.status === 'failed') {
+      stateCell.appendChild(retryNodeButton(run, id));
+    }
     row.appendChild(stateCell);
     row.appendChild(flowEl('td', 'run-node-attempts', String(node.attempts || 0)));
     const outputCell = flowEl('td');

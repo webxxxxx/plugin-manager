@@ -64,6 +64,7 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/approve", "flow_approve"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/signal", "flow_signal"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/recover", "flow_recover"),
+    routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/retry", "flow_retry"),
 ];
 
 /// 用文件流应答的 API handler：路由表仍把它们声明成普通 API 行（`ROUTES`），
@@ -127,6 +128,7 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_approve", HandlerKind::Response(ApiFace::flow_approve)),
     ("flow_signal", HandlerKind::Response(ApiFace::flow_signal)),
     ("flow_recover", HandlerKind::Response(ApiFace::flow_recover)),
+    ("flow_retry", HandlerKind::Response(ApiFace::flow_retry)),
 ];
 
 #[cfg(feature = "flow")]
@@ -505,6 +507,24 @@ impl ApiFace {
             params["note"] = note.clone();
         }
         flow_rpc_accepted(self, call, "flow.runs.recover", params)
+    }
+
+    /// `POST /api/v1/runs/{id}/retry`：`{node}`。从 failed 的顶层失败节点继续
+    /// 同一条 run（#829）：重跑该节点及其下游，已成功节点不重跑。
+    pub(super) fn flow_retry(&self, call: &ApiCall<'_>) -> Response {
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(node) = body.get("node").and_then(Value::as_str) else {
+            return bad_request("node is required");
+        };
+        flow_rpc_accepted(
+            self,
+            call,
+            "flow.runs.retry",
+            json!({"id": call.param("id"), "node": node}),
+        )
     }
 }
 

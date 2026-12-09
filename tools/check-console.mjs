@@ -3918,6 +3918,27 @@ const CHECKS = [
     },
   },
   {
+    id: "failed-node-retries-from-this-step",
+    run(page) {
+      // 失败节点行有重试入口（#829）：同一 run 从该节点继续。
+      const nodes = functionBody(page, "runNodes");
+      for (const needle of [
+        "node.state === 'failed' && run.status === 'failed'",
+        "retryNodeButton(run, id)",
+      ]) {
+        if (!nodes.includes(needle)) throw new Error("失败节点行没有重试入口: " + needle);
+      }
+      const retry = functionBody(page, "retryNodeButton");
+      for (const needle of ["confirmAction(", "'/retry'", "node: nodeId", "controlDone("]) {
+        if (!retry.includes(needle)) throw new Error("retryNodeButton lost " + needle);
+      }
+      return "失败节点行有重试入口，确认后从该节点继续同一条 run";
+    },
+    mutate(page) {
+      return page.replace("      stateCell.appendChild(retryNodeButton(run, id));\n", "");
+    },
+  },
+  {
     id: "actions-refresh-through-the-console-channel",
     run(page) {
       if (!page.includes("function consoleChannelLive")) {

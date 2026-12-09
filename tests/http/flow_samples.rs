@@ -399,6 +399,29 @@ fn the_aggregate_sample_tolerates_an_explicit_null_signal_field() {
     );
 }
 
+#[test]
+fn a_failed_run_accepts_a_retry_from_the_failed_node() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_sample_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    put_aggregate_samples(&address);
+    write_numbers_file(&sandbox);
+
+    let run = start_aggregate(&address);
+    let failed = wait_for_status(&sandbox, &address, &run, "failed");
+    assert_eq!(failed["nodes"]["sum"]["state"], "failed", "{failed}");
+
+    let retried = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/retry"),
+        "application/json",
+        &body(&json!({"node": "sum"})),
+    );
+    assert_eq!(retried.status, 202, "{}", retried.body);
+}
+
 /// 默认求值上限（集合 1000 项）下，同一份样例必须明确失败：证明 daemon 真的把
 /// 配置透传进了引擎，而不是继续用写死的常量。事件只有 preview + blob 引用，
 /// 不必调高 journal 单事件上限。

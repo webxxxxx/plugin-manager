@@ -18,6 +18,7 @@ pub(super) fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::RunStarted => "run.started",
         EventKind::RunPaused(_) => "run.paused",
         EventKind::RunResumed => "run.resumed",
+        EventKind::RunRetried(_) => "run.retried",
         EventKind::RunSucceeded(_) => "run.succeeded",
         EventKind::RunFailed(_) => "run.failed",
         EventKind::RunCancelled(_) => "run.cancelled",

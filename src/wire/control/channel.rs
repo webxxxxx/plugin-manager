@@ -158,7 +158,7 @@ impl Endpoint {
             | "flow.def" | "flow.def.validate" | "flow.targets" | "flow.logs"
             | "flow.runs.start" | "flow.runs.list" | "flow.runs.get" | "flow.runs.input"
             | "flow.runs.submit" | "flow.runs.approve" | "flow.runs.signal"
-            | "flow.runs.recover" | "flow.runs.cancel" | "flow.runs.pause"
+            | "flow.runs.recover" | "flow.runs.retry" | "flow.runs.cancel" | "flow.runs.pause"
             | "flow.runs.continue" | "flow.runs.compact" => Endpoint::User,
             _ => Endpoint::Admin,
         }

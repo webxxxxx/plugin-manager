@@ -37,7 +37,8 @@ use super::doc::{
 };
 use super::event::{
     EventKind, NodeAttemptFailed, NodeFailed, NodeRecovered, NodeSkipped, NodeStarted,
-    NodeSucceeded, RecoveryAction, RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
+    NodeSucceeded, RecoveryAction, RunCancelled, RunFailed, RunPaused, RunQueued, RunRetried,
+    RunSucceeded,
 };
 use super::expr::{self, EvalErrorKind, Expr, Limits, Scope};
 use super::form;
@@ -639,6 +640,82 @@ pub fn signal<R: CapabilityRouter>(
 /// `output` 的 `None` 表示调用方没带值（`success` 会拒绝）；显式 `null` 是
 /// `Some(Value::Null)`，可以合法结算。
 #[allow(clippy::too_many_arguments)]
+/// 从失败节点继续同一条 run（#829）：只接受 `failed` run 的顶层失败节点；沿
+/// 顶层图的出边求可达集合（含自身），把它们重置为 `Pending` 后重新 `drive`。
+/// 已成功节点保持 seed，不重跑；嵌套循环/区域内的节点暂不支持（事件 id 带前缀）。
+pub fn retry<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    plan: &Plan,
+    router: &mut R,
+    env: &mut Drive<'_>,
+    node: &str,
+) -> Result<RunView, EngineError> {
+    let view = log.view().clone();
+    if view.status != RunStatus::Failed {
+        return Err(EngineError::Rejected(RunError {
+            class: "not_failed".into(),
+            detail: "只有 failed 的 run 可以从失败节点重试".into(),
+        }));
+    }
+    if !plan.order.iter().any(|id| id == node) {
+        return Err(EngineError::Rejected(RunError {
+            class: "invalid_node".into(),
+            detail: format!("{node} 不是顶层节点；嵌套循环/区域内的节点暂不支持重试"),
+        }));
+    }
+    let failed = view
+        .nodes
+        .get(node)
+        .is_some_and(|entry| entry.state == NodeState::Failed);
+    if !failed {
+        return Err(EngineError::Rejected(RunError {
+            class: "invalid_node".into(),
+            detail: format!("节点 {node} 不是 failed 状态，不能重试"),
+        }));
+    }
+    let nodes = downstream_nodes(doc, node);
+    log.append(
+        EventKind::RunRetried(RunRetried {
+            node: node.to_string(),
+            nodes,
+        }),
+        env.clock.now_ms(),
+    )?;
+    log.commit()?;
+    drive(log, doc, plan, router, env)
+}
+
+/// 顶层图里从 `node` 沿出边可达的节点（含自身，自环忽略）。
+pub(crate) fn downstream_nodes(doc: &FlowDoc, node: &str) -> Vec<String> {
+    let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for edge in &doc.graph.edges {
+        if edge.from == edge.to {
+            continue;
+        }
+        adjacency
+            .entry(edge.from.as_str())
+            .or_default()
+            .push(edge.to.as_str());
+    }
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![node.to_string()];
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        if let Some(next) = adjacency.get(current.as_str()) {
+            for id in next {
+                if !seen.contains(*id) {
+                    pending.push((*id).to_string());
+                }
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+#[allow(clippy::too_many_arguments)] // 与 recover 的控制参数一一对应，打包反而绕
 pub fn recover<R: CapabilityRouter>(
     log: &mut RunLog,
     doc: &FlowDoc,
