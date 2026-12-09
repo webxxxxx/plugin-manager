@@ -136,8 +136,11 @@ impl Caps {
                 journal_max_bytes: 16 * MIB,
                 journal_max_event_bytes: MIB,
                 output_inline_bytes: 16 * 1024,
-                eval_max_ops: 1_000_000,
-                eval_max_collection_items: 10_000,
+                // #826：pc 是桌面/个人档，1 MiB 文本按行聚合（约 131k 项）是正常
+                // 需求；原来的 1M 步 / 10k 项是未实测的保守估计，按 aggregate
+                // 样例实测后提到 200k 项 / 5M 步。
+                eval_max_ops: 5_000_000,
+                eval_max_collection_items: 200_000,
                 eval_max_reduce_bytes: 16 * MIB as usize,
             },
             DeploymentProfile::Server => Caps {
@@ -377,6 +380,11 @@ mod tests {
         assert_eq!(edge.eval_max_ops, 50_000);
         assert_eq!(edge.eval_max_collection_items, 1_000);
         assert_eq!(edge.eval_max_reduce_bytes, MIB as usize);
+
+        let pc = Caps::table(DeploymentProfile::Pc);
+        assert_eq!(pc.eval_max_ops, 5_000_000, "pc 必须够 1 MiB 文本按行聚合");
+        assert_eq!(pc.eval_max_collection_items, 200_000);
+        assert_eq!(pc.eval_max_reduce_bytes, 16 * MIB as usize);
 
         let server = Caps::table(DeploymentProfile::Server);
         assert_eq!(server.max_nodes, 128);

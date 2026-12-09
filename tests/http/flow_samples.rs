@@ -348,6 +348,38 @@ fn the_aggregate_sample_hits_the_default_collection_limit() {
     assert!(detail.contains("超过 1000 项"), "{detail}");
 }
 
+/// pc 是默认档：用户显式写 `flow_eval_max_*` 后，1 MiB 文本按行聚合必须能
+/// 跑通（#826：pc 上限 200k 项 / 5M 步，不再把 200000 夹成 10000）。
+fn write_pc_eval_conf(sandbox: &Sandbox) -> std::path::PathBuf {
+    write_conf(
+        sandbox,
+        "flow-pc-eval.conf",
+        "profile = pc\n\
+         mem_budget_bytes = 2147483648\n\
+         flow_eval_max_ops = 5000000\n\
+         flow_eval_max_collection_items = 200000\n",
+    )
+}
+
+#[test]
+fn the_aggregate_sample_runs_on_the_pc_profile_with_configured_limits() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_pc_eval_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    put_aggregate_samples(&address);
+    write_numbers_file(&sandbox);
+
+    let run = start_aggregate(&address);
+    let finished = drive_aggregate_to_success(&sandbox, &address, &run);
+    assert_eq!(
+        finished["output"],
+        aggregate_output(numbers_sum()),
+        "{}",
+        finished
+    );
+}
+
 #[test]
 fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
     let mut sandbox = Sandbox::new();
