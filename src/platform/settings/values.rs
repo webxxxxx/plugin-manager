@@ -80,6 +80,21 @@ pub(super) fn parse_usize(value: &str, key: &str, index: usize) -> Result<usize,
         .map_err(|_| format!("line {}: invalid {} {:?}", index + 1, key, value))
 }
 
+/// 只校验下限（#845）：上限交给使用方，设置保存不再因「值太大」拒绝。
+pub(super) fn parse_min(value: &str, key: &str, index: usize, min: u64) -> Result<u64, String> {
+    let parsed = parse_u64(value, key, index)?;
+    if parsed < min {
+        return Err(format!(
+            "line {}: {} must be at least {}, got {}",
+            index + 1,
+            key,
+            min,
+            parsed
+        ));
+    }
+    Ok(parsed)
+}
+
 /// A count with an inclusive range. The executor bounds are strict: a value
 /// outside them is a document error, not a silent clamp (#490).
 pub(super) fn parse_range(

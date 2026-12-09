@@ -4,7 +4,7 @@
 //! v1 的队列、每流并发、run 记录保留、重试、target 并发与缓存键都跟着 v1
 //! 执行器删除了；这里只留 v4 `FlowRuntime` 真正读取的四组。
 
-use super::values::{parse_bool, parse_range};
+use super::values::{parse_bool, parse_min, parse_range};
 use super::Settings;
 
 /// journal 强制事件的落盘时机（#691）。默认 `tick`：同一 tick 的强制事件
@@ -296,7 +296,7 @@ pub(super) fn parse(
     index: usize,
 ) -> Option<Result<(), String>> {
     let result: Result<(), String> = match key {
-        "flow_max_runs" => parse_range(value, key, index, 1, 64)
+        "flow_max_runs" => parse_min(value, key, index, 1)
             .map(|value| settings.flow_max_runs = Some(value as usize)),
         "flow_journal_fsync" => match JournalFsync::parse(value) {
             Some(mode) => {
@@ -309,13 +309,13 @@ pub(super) fn parse(
                 value
             )),
         },
-        "flow_journal_max_events" => parse_range(value, key, index, 0, 10_000_000)
+        "flow_journal_max_events" => parse_min(value, key, index, 0)
             .map(|value| settings.flow_journal_max_events = Some(value)),
-        "flow_journal_max_bytes" => parse_range(value, key, index, 0, 1_073_741_824)
+        "flow_journal_max_bytes" => parse_min(value, key, index, 0)
             .map(|value| settings.flow_journal_max_bytes = Some(value)),
         // 单条事件的序列化上限（#792）：节点输出（例如 1 MB 文件读回）随
         // `node.succeeded` 落 journal；默认 64 KiB，按单节点输出规模调高。
-        "flow_journal_max_event_bytes" => parse_range(value, key, index, 1, 16_777_216)
+        "flow_journal_max_event_bytes" => parse_min(value, key, index, 1)
             .map(|value| settings.flow_journal_max_event_bytes = Some(value)),
         // #798：输出 blob 投影的内联上限。0 是合法值（一律 blob），上限 1 MiB；
         // 部署档位会在这个区间内再夹一次。
@@ -368,11 +368,11 @@ pub(super) fn parse(
         },
         // #792：求值上限不再写死。步数与集合项数是计数，字节是 `$reduce`
         // 累加器的序列化体积；三者都取正数（0 会让表达式寸步难行）。
-        "flow_eval_max_ops" => parse_range(value, key, index, 1, 10_000_000)
+        "flow_eval_max_ops" => parse_min(value, key, index, 1)
             .map(|value| settings.flow_eval_max_ops = Some(value as usize)),
-        "flow_eval_max_collection_items" => parse_range(value, key, index, 1, 1_000_000)
+        "flow_eval_max_collection_items" => parse_min(value, key, index, 1)
             .map(|value| settings.flow_eval_max_collection_items = Some(value as usize)),
-        "flow_eval_max_reduce_bytes" => parse_range(value, key, index, 1, 1_073_741_824)
+        "flow_eval_max_reduce_bytes" => parse_min(value, key, index, 1)
             .map(|value| settings.flow_eval_max_reduce_bytes = Some(value as usize)),
         _ => return None,
     };

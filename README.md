@@ -393,7 +393,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 
 | 键 | 默认 | 干什么 | 改完怎么生效 |
 | --- | --- | --- | --- |
-| `flow_max_runs` | 4（1..64） | 并发**根** run 数的硬顶（子流产生的子 run 不计入）。 | 重启 daemon |
+| `flow_max_runs` | 4（≥1） | 并发**根** run 数的硬顶（子流产生的子 run 不计入）。 | 重启 daemon |
 | `flow_journal_fsync` | tick | 强制 journal 事件的落盘时机：`tick` 同一 tick 一次 commit（commit 仍在 invoke/ack 之前），`event` 每条立即 fsync。 | 重启 daemon |
 | `flow_journal_max_events` | 50000（0..10000000，0 = 不限） | 单 run 保留段的事件上限；到上限按 `flow_journal_on_exceed` 处理。 | 重启 daemon |
 | `flow_journal_max_bytes` | 67108864（0..1073741824，0 = 不限） | 单 run 保留段的字节上限，只算 journal segments、不算 blob；与事件上限先到先触发。 | 重启 daemon |
@@ -403,8 +403,8 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `flow_retention` | on | 输出保留与 prune 的总开关（#801）：`off` 时迭代边界与 run 终态都不删输出、不写 `output.pruned`（调试用，blob 会持续增长）。 | 重启 daemon |
 | `flow_retention_loop_items` | failed（all / failed / none） | 成功迭代构造（map 每项 / loop 每轮 / recursion 的 iterate 每轮与 recurse 每帧）到边界时释放 item 的 node output blob：`all` 全留、`failed` 只留有失败节点的 item、`none` 成功结算的 item 一个不留。写 `output.pruned(scope=loop_item, item=帧序号)`；失败/中止的构造不 prune。 | 重启 daemon |
 | `flow_retention_step_output` | keep（keep / drop） | run 终态之后处理 node output blob：`keep` 全留；`drop` 删除除 run 最终输出之外的所有 node blob，写 `output.pruned(scope=step)`。run 输出本身始终保留；视图清 `blob`、保留 `preview` 并标 `pruned`，被删的 blob 端点返回 404。 | 重启 daemon |
-| `flow_eval_max_ops` | 100000（1..10000000） | 一次表达式求值的步数上限，集合算子的逐项求值也计入；`submit`/`signal` 等控制动作走同一份配置。 | 重启 daemon |
-| `flow_eval_max_collection_items` | 1000（1..1000000） | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 一次最多处理的项数；`$split` 的结果项数同样受它约束。 | 重启 daemon |
+| `flow_eval_max_ops` | 100000（≥1） | 一次表达式求值的步数上限，集合算子的逐项求值也计入；`submit`/`signal` 等控制动作走同一份配置。 | 重启 daemon |
+| `flow_eval_max_collection_items` | 1000（≥1） | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 一次最多处理的项数；`$split` 的结果项数同样受它约束。 | 重启 daemon |
 | `flow_eval_max_reduce_bytes` | 1048576（1..1073741824） | `$reduce` 初始值与每轮累加值的序列化字节上限；`stream.fold` 始终用默认值。 | 重启 daemon |
 
 v4 只认上面 13 个 flow 键。v1 执行器的 19 个键（`flow_queue`、`flow_runs_per_flow`、`flow_parallel_steps`、`flow_runs_store`、`flow_runs_max`、`flow_runs_keep_days`、`flow_runs_ring`、`flow_runs_ring_bytes`、`flow_max_steps_per_run`、`flow_max_bytes_per_run`、`flow_max_run_secs`、`flow_max_eval_nodes`、`flow_max_eval_walked_bytes`、`flow_max_eval_scans`、`flow_retry_attempts`、`flow_retry_backoff_max_ms`、`flow_target_concurrency`、`flow_pause_timeout_secs`、`flow_cache_max`）已删除，不迁移；旧配置里只要还留着其中一条，daemon 启动就会明确报「已在 P4 删除」并拒绝，不会按旧语义继续运行。`flow_retention*` 三键随 #801 恢复为全局策略，v1 的流/step 级 `retention` 覆盖**没有**恢复（v4 IR 无该字段，需要另开票）。
