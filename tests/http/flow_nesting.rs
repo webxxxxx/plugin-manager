@@ -537,7 +537,7 @@ fn clearing_a_terminal_child_removes_its_blobs_but_not_the_parent() {
 /// 父 run 重启恢复时必须落 `paused(interrupted)` 等 recover，不能崩也不能假装
 /// 子 run 还在；retry 开新 child 后可以走完。
 #[test]
-fn clearing_a_deleted_child_journal_pauses_the_parent_for_recovery() {
+fn clearing_a_deleted_child_journal_blocks_retry_and_allows_recovery() {
     let mut sandbox = Sandbox::new();
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
@@ -565,8 +565,7 @@ fn clearing_a_deleted_child_journal_pauses_the_parent_for_recovery() {
     let child_run = paused["child_run"].as_str().expect("child").to_string();
     assert_eq!(child_run, format!("{run}.s.1.n16-child"));
 
-    // clear 只删已结束 run；父 run 需要着的暂停 child 必须留在 skipped，
-    // 否则父 run 的恢复会失去续跑所需的 journal。
+    // clear 只删已结束 run；父 run 需要着的暂停 child 必须留在 skipped。
     let cleared = request(&address, "DELETE", "/api/v1/runs", "", b"");
     assert_eq!(cleared.status, 200, "{}", cleared.body);
     assert_eq!(cleared.body["deleted"], json!([]), "{}", cleared.body);
@@ -577,8 +576,8 @@ fn clearing_a_deleted_child_journal_pauses_the_parent_for_recovery() {
     assert_eq!(run_record(&address, &child_run)["status"], "paused");
 
     // 模拟 child 数据被外部清掉（clear 之外的运维误删 / 旧版本行为）：停掉
-    // daemon 后删 child run 目录，再重启。恢复驱动读不回 child 时父 run 必须
-    // 落 paused(interrupted) 等裁决，不能崩，也不能把「读不到」当「还暂停」。
+    // daemon 后删 child run 文件，再重启。恢复驱动读不回 child 时父 run 必须
+    // 落 paused(interrupted) 等裁决，不能崩。
     sandbox
         .daemon
         .as_mut()
@@ -618,7 +617,13 @@ fn clearing_a_deleted_child_journal_pauses_the_parent_for_recovery() {
     let recovered = wait_for_pause(&sandbox, &address, &run, "interrupted", None);
     assert_eq!(recovered["pause_node"], "s");
     assert!(recovered.get("child_run").is_none(), "{recovered}");
+    assert_eq!(
+        recovered["children"]["s"]["run_id"],
+        json!(child_run),
+        "{recovered}"
+    );
 
+    // ADR-0055 §6：父 step 已有 child 绑定，retry 冲突；只能 fail / success。
     let retried = request(
         &address,
         "POST",
@@ -626,17 +631,116 @@ fn clearing_a_deleted_child_journal_pauses_the_parent_for_recovery() {
         "application/json",
         &body(&json!({"node": "s", "action": "retry"})),
     );
-    assert_eq!(retried.status, 202, "{}", retried.body);
-    let repaused = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
-    let new_child = repaused["child_run"]
-        .as_str()
-        .expect("new child")
-        .to_string();
-    assert_eq!(new_child, format!("{run}.s.2.n16-child"));
-    let new_wait = wait_id_of(&repaused);
-    let submitted = submit(&address, &run, &new_wait, json!({}));
-    assert_eq!(submitted.status, 202, "{}", submitted.body);
+    assert_eq!(retried.status, 409, "{}", retried.body);
+    assert_eq!(
+        retried.body["error"]["code"], "conflict",
+        "{}",
+        retried.body
+    );
+
+    let decided = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/recover"),
+        "application/json",
+        &body(&json!({"node": "s", "action": "success", "output": {"ok": true}})),
+    );
+    assert_eq!(decided.status, 202, "{}", decided.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
     assert_eq!(finished["output"], json!({"ok": true}));
-    assert_eq!(finished["nodes"]["s"]["attempts"], 2);
+    assert_eq!(finished["nodes"]["s"]["attempts"], 1);
+    assert_eq!(run_ids(&address, "n16-child"), Vec::<String>::new());
+}
+
+/// N11：嵌套 region 里的慢 provider 在飞时硬杀 daemon → 重启后
+/// `paused(interrupted)`；operator success 后继续，输出正确、已完成的 slow
+/// 只跑一次（外层 region 包装节点按暂停落点重新进入，不算重跑已完成节点）。
+#[test]
+fn a_killed_daemon_reports_a_nested_in_flight_call_as_interrupted() {
+    let (mut sandbox, address) = daemon_with_web_event_plugin(0x6a);
+    let flow = json!({
+        "ir": "flow/2.0", "id": "n11-region", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{
+            "id": "outer", "kind": "region", "mode": "sequence",
+            "body": {
+                "nodes": [{
+                    "id": "inner", "kind": "region", "mode": "sequence",
+                    "body": {
+                        "nodes": [
+                            {"id": "slow", "kind": "task", "uses": "slow@1",
+                             "out": {"ok": true}},
+                            {"id": "done", "kind": "value",
+                             "out": {"ok": {"$from": "/nodes/slow/out/ok"}}}
+                        ],
+                        "edges": [{"from": "slow", "to": "done"}]
+                    },
+                    "out": {"$from": "/nodes/done/out"}
+                }],
+                "edges": []
+            },
+            "out": {"$from": "/nodes/inner/out"}
+        }], "edges": []}
+    });
+    assert_eq!(put_definition(&address, "n11-region", &flow).status, 200);
+    let started = request(
+        &address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &body(&json!({
+            "flow": "n11-region",
+            "bindings": {"slow@1": {"provider": "demo"}},
+            "input": {}
+        })),
+    );
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    // slow 已写 node.started（窗口确定）；在 provider 睡完前硬杀。
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        "nested slow call was never dispatched",
+        Duration::from_secs(20),
+        || {
+            *last.borrow_mut() = run_record(&address, &run);
+            last.borrow()["nodes"]["slow"]["state"] == "started"
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let paused = wait_for_pause(&sandbox, &address, &run, "interrupted", None);
+    assert_eq!(paused["pause_node"], "slow");
+    assert_eq!(paused["nodes"]["slow"]["state"], "started");
+    assert_eq!(paused["nodes"]["slow"]["attempts"], 1);
+
+    // operator success：补上慢调用的结果，region 继续跑 done。
+    let decided = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/recover"),
+        "application/json",
+        &body(&json!({
+            "node": "slow",
+            "action": "success",
+            "output": {"ok": true}
+        })),
+    );
+    assert_eq!(decided.status, 202, "{}", decided.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"ok": true}));
+    assert_eq!(finished["nodes"]["slow"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["done"]["attempts"], 1);
 }

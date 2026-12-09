@@ -177,6 +177,23 @@ fn edge_on_when_port_and_join_matrix_has_exact_results() {
             target: "c",
             partial: true,
         },
+        Case {
+            name: "port + quorum(2) + when：只数 armed 边",
+            nodes: json!([
+                {"id": "a", "kind": "value", "out": {"v": 1}},
+                {"id": "b", "kind": "value", "out": {"v": 2}},
+                {"id": "x", "kind": "value", "out": {"v": 3}},
+                {"id": "c", "kind": "value", "join": {"mode": "quorum", "n": 2},
+                 "out": {"ok": true}}
+            ]),
+            edges: json!([
+                {"from": "a", "to": "c", "port": "left"},
+                {"from": "b", "to": "c", "port": "right"},
+                {"from": "x", "to": "c", "when": false}
+            ]),
+            target: "c",
+            partial: false,
+        },
     ];
     for case in cases {
         let (doc, plan) = doc(case.nodes, case.edges);
@@ -436,6 +453,23 @@ fn unknown_or_invalid_parameter_values_are_rejected_at_load() {
             }]),
             "flow.region.parallel",
         ),
+        (
+            "subflow.policy.gate 未实现",
+            json!([{"id": "s", "kind": "subflow", "flow": "ghost",
+                    "policy": {"gate": true}}]),
+            "flow.subflow.policy",
+        ),
+        (
+            "subflow.policy.stream 未实现",
+            json!([{"id": "s", "kind": "subflow", "flow": "ghost",
+                    "policy": {"stream": {"collect": {}}}}]),
+            "flow.subflow.policy",
+        ),
+        (
+            "opaque 缺 origin",
+            json!([{"id": "o", "kind": "opaque"}]),
+            "flow.schema",
+        ),
     ];
     for (name, nodes, code) in cases {
         let value = json!({
@@ -452,4 +486,71 @@ fn unknown_or_invalid_parameter_values_are_rejected_at_load() {
         };
         assert!(codes.contains(&code.to_string()), "{name}: {codes:?}");
     }
+}
+
+/// value 节点读 `/const`：常量来自文档顶层 `const`，与 `/params` 分开。
+#[test]
+fn value_reads_the_const_scope() {
+    let value = json!({
+        "ir": "flow/2.0",
+        "id": "demo",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "const": {"offset": 40},
+        "graph": {
+            "nodes": [{"id": "v", "kind": "value",
+                       "out": {"answer": {"$add": [{"$from": "/const/offset"}, 2]}}}],
+            "edges": []
+        }
+    });
+    let doc = validate::parse(value).expect("doc");
+    let plan = compile::compile(&doc).expect("plan");
+    let view = try_run(&doc, &plan, None).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!({"answer": 42})));
+    assert_eq!(view.nodes["v"].attempts, 1);
+}
+
+/// recursion 的 `out` 只读 `/result`：正向精确值；反向证明 body 节点不在
+/// out 作用域里（读 `/nodes/...` 是 eval_failed，不是静默取 Null）。
+#[test]
+fn recursion_out_reads_result_scope_not_body_nodes() {
+    fn recurse_with_out(out: Value) -> (FlowDoc, Plan) {
+        doc(
+            json!([{
+                "id": "sum",
+                "kind": "recursion",
+                "mode": "recurse",
+                "in": {"n": 2},
+                "base": {"$le": [{"$from": "/frame/input/n"}, 0]},
+                "base_out": {"$from": "/frame/input/n"},
+                "next": {"n": {"$sub": [{"$from": "/frame/input/n"}, 1]}},
+                "combine": {"$add": [
+                    {"$from": "/frame/input/n"},
+                    {"$from": "/child/out"}
+                ]},
+                "measure": {"$from": "/frame/input/n"},
+                "max_depth": 4,
+                "max_calls": 10,
+                "body": {"nodes": [
+                    {"id": "hold", "kind": "value",
+                     "out": {"n": {"$from": "/frame/input/n"}}}
+                ], "edges": []},
+                "out": out
+            }]),
+            json!([{"from": "sum", "to": "sum"}]),
+        )
+    }
+    let (doc, plan) = recurse_with_out(json!({"sum": {"$from": "/result"}}));
+    let view = try_run(&doc, &plan, None).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.output, Some(json!({"sum": 3})));
+
+    let (doc, plan) = recurse_with_out(json!({"bad": {"$from": "/nodes/hold/out/n"}}));
+    let failed = try_run(&doc, &plan, None).expect("run");
+    assert_eq!(failed.status, RunStatus::Failed);
+    let error = failed.error.expect("error");
+    assert_eq!(error.class, "eval_failed");
+    assert!(error.detail.contains("/nodes/hold"), "{}", error.detail);
 }

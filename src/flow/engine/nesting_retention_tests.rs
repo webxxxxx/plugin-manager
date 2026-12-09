@@ -155,7 +155,7 @@ fn recover_with(
 }
 
 #[test]
-fn n16_a_deleted_child_journal_lands_the_parent_in_interrupted() {
+fn n16_a_deleted_child_journal_blocks_retry_and_allows_a_decision() {
     let (child, child_plan) = doc(
         "child",
         json!([{
@@ -200,43 +200,59 @@ fn n16_a_deleted_child_journal_lands_the_parent_in_interrupted() {
     drop(child_log);
     assert!(store.remove(&child_id).expect("remove child"));
 
-    // 读不回 child：父 run 落 paused(interrupted)，不是基础设施错误，也不会
-    // 假装子 run 还在继续等。
+    // 读不回 child：父 run 落 paused(interrupted)，不是基础设施错误；child 绑定
+    // 由 `run.resumed` 记进 children，供 recover 拒绝 retry。
     let view = drive_with(&mut log, &parent, &plan, Some(&catalog));
     assert_eq!(view.status, RunStatus::Paused);
     assert_eq!(view.pause_reason, Some(PauseReason::Interrupted));
     assert_eq!(view.pause_node.as_deref(), Some("s"));
     assert!(view.child_run.is_none());
+    assert!(view.children.contains_key("s"));
     assert_eq!(view.nodes["s"].state, crate::flow::run::NodeState::Started);
 
-    // 操作员裁决 retry：开新 attempt / 新 child run，旧 child 的数据已不存在，
-    // 不会复用一条空 journal。
-    let retried = recover_with(
+    // ADR-0055 §6：已有 child 绑定的 step 不允许 retry（会重复派发）。
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut set = ProviderSet::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+    env.catalog = Some(&catalog);
+    let error = recover(
+        &mut log,
+        &parent,
+        &plan,
+        &mut set,
+        &mut env,
+        "s",
+        crate::flow::event::RecoveryAction::Retry,
+        None,
+        None,
+    )
+    .expect_err("retry conflict");
+    match error {
+        crate::flow::engine::EngineError::Rejected(rejected) => {
+            assert_eq!(rejected.class, "conflict");
+            assert!(
+                rejected.detail.contains("只允许 fail/success"),
+                "{rejected:?}"
+            );
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+
+    // 只允许 fail / success；这里用 success 给出父节点输出，run 正常收口。
+    let done = recover_with(
         &mut log,
         &parent,
         &plan,
         Some(&catalog),
         "s",
-        crate::flow::event::RecoveryAction::Retry,
-        None,
-    );
-    assert_eq!(retried.status, RunStatus::Paused);
-    assert_eq!(retried.pause_reason, Some(PauseReason::WaitInput));
-    assert_eq!(retried.child_run.as_deref(), Some("r-1.s.2.child"));
-    assert_eq!(store.list_runs(), vec!["r-1", "r-1.s.2.child"]);
-
-    let wait_id = retried.wait_id.clone().expect("parent wait");
-    let done = submit_with(
-        &mut log,
-        &parent,
-        &plan,
-        Some(&catalog),
-        &wait_id,
-        json!({}),
+        crate::flow::event::RecoveryAction::Success,
+        Some(json!({"ok": true})),
     );
     assert_eq!(done.status, RunStatus::Succeeded);
     assert_eq!(done.output, Some(json!({"ok": true})));
-    assert_eq!(done.nodes["s"].attempts, 2);
+    assert_eq!(done.nodes["s"].attempts, 1);
+    assert_eq!(store.list_runs(), vec!["r-1"]);
 }
 
 /// 内外两层 loop：`loop_items = none` 先把已经结算的内层 item 释放，外层在之后
@@ -630,4 +646,103 @@ fn n15_a_shared_digest_survives_until_every_nested_reference_is_pruned() {
             .any(|event| event.reason == "step_output" && event.node == "outer#1/inner#1/big"),
         "{events:?}"
     );
+}
+
+/// pairwise 样本：`map + subflow + prune`。map 每项起一条子流；`loop_items = none`
+/// 释放父 map 每项的 subflow 节点输出（父 run 目录），子 run 自己的输出与节点
+/// blob 不受父保留策略影响。
+#[test]
+fn a_map_of_subflows_prunes_parent_items_not_child_runs() {
+    let text = "m".repeat(BIG_CHARS);
+    let (child, _) = doc(
+        "leaf",
+        json!([{"id": "big", "kind": "value", "out": {"text": text}}]),
+        json!([]),
+    );
+    let catalog = Catalog::with("leaf", child);
+    let (parent, plan) = doc(
+        "demo",
+        json!([{
+            "id": "m",
+            "kind": "region",
+            "mode": "map",
+            "over": [1, 2, 3],
+            "body": {
+                "nodes": [{"id": "s", "kind": "subflow", "flow": "leaf",
+                           "in": {"n": {"$from": "/item"}},
+                           "out": {"text": {"$from": "/reply/text"}}}],
+                "edges": []
+            },
+            "out": {"$from": "/nodes/s/out/text"}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(
+        &dir.0,
+        retention_config(
+            8 * 1024,
+            super::super::blob_tests::policy(LoopItems::None, StepOutput::Keep),
+        ),
+    );
+    let mut log = run_log(&store, Value::Null);
+    let view = drive_with(&mut log, &parent, &plan, Some(&catalog));
+    assert_eq!(view.status, RunStatus::Succeeded);
+    // 三项 × 16 KiB 超出内联上限：run 输出按 blob 投影，但读回必须是完整数组。
+    assert!(view.output.is_none(), "map 输出应走 blob 投影");
+    assert_eq!(
+        resolved_run_output(&store, &view).expect("run output"),
+        json!([text.clone(), text.clone(), text.clone()])
+    );
+
+    // 父 map 每项的 subflow 节点输出被释放；包装节点 `m` 归 step_output 管，
+    // 仍保留自己的 blob。
+    for item in 1..=3 {
+        let node = &view.nodes[&format!("m#{item}/s")];
+        assert!(node.pruned, "m#{item}/s 应被 loop_items 释放");
+        assert!(node.blob.is_none());
+        assert_eq!(node.preview.as_deref().map(str::len), Some(8 * 1024));
+    }
+    assert!(!view.nodes["m"].pruned && view.nodes["m"].blob.is_some());
+    let files = blob_files(&store, "r-1");
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(
+        files,
+        vec![view.nodes["m"]
+            .blob
+            .clone()
+            .expect("wrapper blob")
+            .id
+            .strip_prefix("sha256:")
+            .expect("hex")
+            .to_string()]
+    );
+
+    // 子 run 独立：run 输出与 big 节点 blob 都还在，按各自目录可读回完整值。
+    let runs = store.list_runs();
+    assert_eq!(
+        runs,
+        vec![
+            "r-1".to_string(),
+            "r-1.m#1%2Fs.1.leaf".to_string(),
+            "r-1.m#2%2Fs.1.leaf".to_string(),
+            "r-1.m#3%2Fs.1.leaf".to_string(),
+        ]
+    );
+    for run in &runs[1..] {
+        let child_view = crate::flow::runlog::replay(&store, run).expect("child");
+        assert_eq!(child_view.status, RunStatus::Succeeded, "{run}");
+        assert_eq!(
+            resolved_run_output(&store, &child_view).expect("child output"),
+            json!({"text": text}),
+            "{run}"
+        );
+        let big = &child_view.nodes["big"];
+        assert!(big.blob.is_some(), "{run} 的 big 输出应保留");
+        assert_eq!(
+            resolved_node_output(&store, run, big).expect("child node"),
+            json!({"text": text}),
+            "{run}"
+        );
+    }
 }

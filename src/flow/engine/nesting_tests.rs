@@ -842,7 +842,17 @@ fn n7_mutual_recursion_over_the_depth_budget_fails() {
         "深度上限应来自声明值：{}",
         error.detail
     );
-    assert_eq!(fixture.store.list_runs().len(), 4);
+    // 组内失败只沿父链收口：父 run 没有输出、child 绑定已清空，所有已创建的
+    // 组内 run 都是 failed，没有留下 succeeded 的半截 run。
+    assert!(view.output.is_none());
+    assert!(view.children.is_empty(), "{:?}", view.children);
+    let runs = fixture.store.list_runs();
+    assert_eq!(runs.len(), 4, "{runs:?}");
+    for run in &runs {
+        let run_view = replay(&fixture.store, run);
+        assert_eq!(run_view.status, RunStatus::Failed, "{run}");
+        assert!(run_view.output.is_none(), "{run} 不应有输出");
+    }
 }
 
 #[test]

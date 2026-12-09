@@ -1114,6 +1114,46 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
     assert!(!retried_after_recovery);
 }
 
+/// pairwise 样本：一个 task 同时带 retry 与 timeout。瞬态失败重试一次后成功，
+/// 两次派发都拿到同一个 timeout deadline；证明两个 policy 不是互斥字段。
+#[test]
+fn retry_and_timeout_policies_compose_on_one_task() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "t",
+            "kind": "task",
+            "uses": "echo@1",
+            "policy": {"retry": {"attempts": 2}, "timeout_secs": 5}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(
+        &store,
+        Value::Null,
+        Some(bindings(&[("echo@1", "test:echo")])),
+    );
+    let provider = ScriptedProvider::new(
+        echo(),
+        vec![Err(transient("busy")), Ok(json!({"ok": true}))],
+    );
+    let calls = provider.calls();
+    let deadlines = provider.deadlines();
+    let mut set = ProviderSet::new();
+    set.insert(provider);
+    let mut clock = FakeClock::new(AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(view.nodes["t"].attempts, 2);
+    assert_eq!(view.nodes["t"].output, Some(json!({"ok": true})));
+    assert_eq!(calls.borrow().len(), 2);
+    assert_eq!(
+        deadlines.borrow().as_slice(),
+        [Some(AT + 5_000), Some(AT + 5_000)]
+    );
+}
+
 #[path = "nesting_tests.rs"]
 mod nesting_tests;
 

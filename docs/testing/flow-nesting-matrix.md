@@ -19,6 +19,19 @@
   = 参数存在但 v4 不执行/未定义，附依据与拒绝测试。没有“未知/待补”格。
 - 文件路径省略公共前缀：`engine/` = `src/flow/engine/`，`tests/http/` 为 HTTP
   集成；`flow_nesting` = `tests/http/flow_nesting.rs`。
+
+**实际 pairwise 样本**（全笛卡尔不可行；下面是按高风险优先实际落地的组合，
+不是只写策略声明）：
+
+| 组合 | 测试 | 断言要点 |
+|---|---|---|
+| task `retry + timeout` | `engine/tests.rs::retry_and_timeout_policies_compose_on_one_task` | 两次派发都拿同一 timeout deadline；瞬态失败重试后成功 |
+| edge `port + join(quorum) + when` | `engine/parameter_matrix_tests.rs::edge_on_when_port_and_join_matrix_has_exact_results`（第 5 个子例） | 三条入边中 1 条 when=false，quorum(2) 只数 armed 边后仍准入 |
+| `map + subflow + prune` | `engine/nesting_retention_tests.rs::a_map_of_subflows_prunes_parent_items_not_child_runs` | 父 map item 输出被 `loop_items=none` 释放；子 run blob 仍可读 |
+| `nested loop + loop_items=failed` | `engine/nesting_retention_tests.rs::n15_a_shared_digest_survives_until_every_nested_reference_is_pruned` | 同一 digest 被内外 item 引用；失败 item 保留、其余 prune 后文件仍在 |
+| 嵌套结构 × 恢复 | N1/N5/N6/N8 的暂停→重开→继续用例 | 帧前缀/child run id 不变；已完成节点 started=1 |
+| 限制 × 暂停/prune 顺序 | `engine/nesting_retention_tests.rs::n14_prune_committed_before_the_parent_settles_recovers_without_null`；`journal_limit_tests.rs::a_settled_iteration_prunes_before_the_boundary_pauses` | 先包装结算→prune→边界暂停；重开不产生 Null |
+
 - 新增文件：`engine/nesting_tests.rs`（N1–N10 引擎）、
   `engine/nesting_retention_tests.rs`（N12–N16 引擎）、
   `engine/parameter_matrix_tests.rs`（参数/边/限制表驱动）、
@@ -61,7 +74,8 @@
 |---|---|---|---|
 | `out` 字面量/数组/对象 | `expr/tests.rs::scalars_arrays_and_objects_evaluate_structurally`；`engine/scheduler_tests.rs::a_value_chain_runs_to_the_sink` | 结构化求值精确值 | 现有 |
 | `$from`（`/input`、`/nodes/x/out`） | `expr/tests.rs::from_reads_input_and_nodes_out`；`validate.rs::a_minimal_document_parses` | 指针越界报错、正常读取 | 现有 |
-| `/params`、`/const` 作用域 | `params.rs::a_supplied_value_overrides_the_default`；`validate.rs`（const 校验） | 参数解析与常量可见性 | 现有 |
+| `/params` 作用域 | `params.rs::a_supplied_value_overrides_the_default`；`params.rs::a_parameter_without_a_value_or_default_is_missing` | 参数解析、默认值与缺参拒绝 | 现有 |
+| `/const` 作用域 | `engine/parameter_matrix_tests.rs::value_reads_the_const_scope` | 文档顶层 `const` 参与求值，输出精确 `42` | 新增 |
 | `/reply` 作用域 | `expr/tests.rs::reply_is_only_visible_when_in_scope`；`engine/pause_tests.rs::human_output_mapping_reads_reply_scope` | 只在有 reply 的映射里可见 | 现有 |
 | `/item`、`/index` | `engine/scheduler_tests.rs::a_map_body_can_read_index`；`engine/nesting_tests.rs::n3_a_map_of_loops_projects_each_item` | 每项精确投影 | 现有 / 新增 |
 | `/state` | `engine/scheduler_tests.rs::a_loop_region_stops_at_until_with_state`；`engine/nesting_tests.rs::n3_a_loop_of_maps_resumes_from_the_paused_round` | 每轮 state 与帧前缀 | 现有 / 新增 |
@@ -98,9 +112,9 @@
 | `policy.timeout_secs` | `engine/scheduler_tests.rs::a_subflow_timeout_cancels_the_child` | 超时取消 child、父节点 failed | 现有 |
 | `policy.retry` | `engine/scheduler_tests.rs::a_subflow_retries_after_failure`；`engine/scheduler_tests.rs::a_subflow_retry_exhaustion_fails_the_node` | 重试成功 / 耗尽失败 | 现有 |
 | 非幂等写不能重试 | `engine/scheduler_tests.rs::a_non_idempotent_write_subflow_cannot_retry`；`loader/tests.rs::a_write_target_needs_idempotency_or_retry_zero` | 加载/运行期拒绝 | 现有 |
-| `policy.cache/gate/stream` | `validate.rs::a_subflow_cache_is_rejected`；`validate.rs::cache_and_stream_together_are_rejected_at_load` | 加载期明确拒绝（只允许 timeout/retry） | 不支持（依据：`doc.rs::SubflowNode` 注释 + validate） |
+| `policy.cache/gate/stream` | `validate.rs::a_subflow_cache_is_rejected`；`engine/parameter_matrix_tests.rs::unknown_or_invalid_parameter_values_are_rejected_at_load`（gate / stream 子例） | 加载期 issue `flow.subflow.policy`（只允许 timeout/retry） | 不支持（依据：`doc.rs::SubflowNode` 注释 + validate） |
 | 父暂停/崩溃路由 | `engine/frame_tests.rs::a_subflow_pause_propagates_to_the_parent`；`frame_tests.rs::a_subflow_pause_survives_a_parent_reopen`；`frame_tests.rs::a_nested_subflow_pause_routes_through_each_run` | 父视图 child_run/wait_id；重开复用 child | 现有 |
-| child 丢失/终态 | `engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_lands_the_parent_in_interrupted`；`tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_pauses_the_parent_for_recovery` | 读不回 child → 父 paused(interrupted)；retry 开新 child | 新增 |
+| child 丢失/终态 | `engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_blocks_retry_and_allows_a_decision`；`tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_blocks_retry_and_allows_recovery` | 读不回 child → 父 paused(interrupted)；已有 child 绑定时 retry conflict，只允许 fail/success | 新增 |
 
 ### 1.5 `recursion`
 
@@ -115,7 +129,7 @@
 | `body` 中的暂停/帧恢复 | `engine/frame_tests.rs::an_iterate_body_resumes_from_the_paused_round`；`frame_tests.rs::a_recurse_body_resumes_from_the_paused_frame` | 帧前缀、恢复不重跑 | 现有 |
 | 自环边唯一、非调度边 | `validate.rs::a_recursion_node_needs_exactly_one_self_edge`；`validate.rs::a_self_edge_must_be_a_success_edge`；`engine/nesting_tests.rs::n8_a_map_item_can_run_an_iterate_recursion` | 加载期拒绝；引擎消费自环 | 现有 / 新增 |
 | `out`（`/result`） | `engine/scheduler_tests.rs::a_recursion_node_can_feed_a_downstream_node`；`iteration_retention_tests.rs::recursion_iterate_items_failed_keeps_the_failed_round` | out 映射精确 / 与保留策略交互 | 现有 |
-| 递归 `out` 读 `/result` 而非 body 节点 | `nesting_retention_tests.rs::n14_prune_committed_before_the_parent_settles_recovers_without_null`（覆盖 `out` 缺省 = body sink 的形状） | 恢复不产生 Null | 新增 |
+| 递归 `out` 读 `/result` 而非 body 节点 | `engine/parameter_matrix_tests.rs::recursion_out_reads_result_scope_not_body_nodes` | 正向 `{"sum":3}`；反向读 `/nodes/hold` 得 eval_failed（不静默 Null） | 新增 |
 
 ### 1.6 `human` / `wait` / `opaque`
 
@@ -133,13 +147,13 @@
 | 嵌套帧里的 wait_id | `engine/frame_tests.rs::wait_and_gate_in_a_loop_body_use_frame_qualified_ids`；`engine/nesting_tests.rs::n10_a_signal_wait_inside_a_subflow_region_keeps_its_frame_id` | 帧限定 id、父 child_wait_id 路由 | 现有 / 新增 |
 | `opaque` 能加载 | `engine/scheduler_tests.rs::opaque_nodes_are_rejected_before_any_event`（同一文档成功 parse/compile 后才到执行拒绝） | 加载不丢字段 | 现有 |
 | `opaque` 不能执行 | `engine/scheduler_tests.rs::opaque_nodes_are_rejected_before_any_event` | `EngineError::Unsupported`，只写 `run.queued` | 不支持（执行器未实现，测试见左） |
-| `opaque.origin` 字段 | `validate.rs::unknown_fields_are_rejected`（未定义字段拒绝的通用门） | 形状由 `doc.rs::OpaqueOrigin` 固定 | 现有 |
+| `opaque.origin` 字段 | `engine/parameter_matrix_tests.rs::unknown_or_invalid_parameter_values_are_rejected_at_load`（opaque 缺 origin 子例） | 缺 `format/type` 在加载期 issue `flow.schema` | 新增 |
 
 ## 2. 边参数维度
 
 | 参数/取值 | 测试名（文件::名） | 断言要点 | 状态 |
 |---|---|---|---|
-| `from/to` 正常 | 所有引擎图测试；`engine/scheduler_tests.rs::a_value_chain_runs_to_the_sink` | 依赖顺序与输出 | 现有 |
+| `from/to` 正常 | `engine/scheduler_tests.rs::a_value_chain_runs_to_the_sink`；`engine/scheduler_tests.rs::a_join_all_waits_for_every_branch` | 依赖顺序与 join 汇总 | 现有 |
 | 指向缺失节点 | `validate.rs::an_edge_to_a_missing_target_is_rejected` | 加载期 issue | 现有 |
 | `on=success`（默认） | `engine/scheduler_tests.rs::a_join_all_waits_for_every_branch` | 成功源才准入 | 现有 |
 | `on=failure` | `engine/scheduler_tests.rs::a_failure_edge_runs_cleanup_but_the_run_still_fails` | 失败源触发 cleanup，run 仍 failed | 现有 |
@@ -168,7 +182,7 @@
 | stream collect/fold | `engine/tests.rs::stream_collect_replaces_the_reply_with_the_chunks`；`tests.rs::stream_fold_sums_the_chunks` | 精确聚合 | 现有 |
 | gate 批准一次 | `engine/pause_tests.rs::a_gate_pauses_before_dispatch_and_approves_once` | `t#gate`、批准后 loop 第 2 轮不再停 | 现有 |
 | timeout | `engine/tests.rs::a_call_that_returns_after_its_deadline_fails_as_timeout`；`scheduler_tests.rs::a_subflow_timeout_cancels_the_child` | 节点/child 超时路径 | 现有 |
-| cancel 级联 | `engine/pause_tests.rs::a_cancelled_parent_cancels_the_paused_child`；`run/tests.rs::cancel_settles_started_nodes_and_closes_the_wait`；`tests/http/flows.rs::a_cancelled_paused_run_is_terminal` | child 逐层 cancelled、父终态 | 现有 |
+| cancel 级联 | `engine/frame_tests.rs::a_cancelled_parent_cancels_the_paused_child`；`run/tests.rs::cancel_settles_started_nodes_and_closes_the_wait`；`tests/http/flows.rs::a_cancelled_paused_run_is_terminal` | child 逐层 cancelled、父终态 | 现有 |
 | 并发 admission/join | `engine/scheduler_tests.rs::a_parallel_region_runs_every_root`；`engine/nesting_tests.rs::n2_a_human_in_an_inner_parallel_branch_resumes_alone` | 各分支结果 / 暂停只影响对应分支已结算节点不重跑 | 现有 / 新增 |
 | `on_error` 两轴（失败边 + 节点策略） | `engine/scheduler_tests.rs::a_failure_edge_runs_cleanup_but_the_run_still_fails`；`scheduler_tests.rs::on_error_continue_tolerates_a_failure_as_partial`；`scheduler_tests.rs::quorum_needs_enough_armed_edges` | run 终态由节点 `on_error` 决定 | 现有 |
 | attempts / `node.started` 不重跑 | `engine/frame_tests.rs::a_human_in_a_loop_body_resumes_from_the_same_round`；`engine/nesting_tests.rs::n1_a_human_inside_two_sequence_regions_resumes_without_rerunning_outer_nodes`；`nesting_tests.rs::n8_a_loop_inside_a_loop_resumes_at_the_inner_round` | 已完成节点 started 次数恰 1 | 现有 / 新增 |
@@ -209,14 +223,14 @@
 | 崩溃窗口：暂停事件前/后 | `engine/frame_tests.rs::a_crash_before_the_pause_event_repauses_the_human_node`；`frame_tests.rs::a_malformed_binding_view_cannot_resume_a_paused_run` | 重放不丢暂停、坏绑定 fail closed | 现有 |
 | 操作员 manual pause → continue | `engine/pause_tests.rs::an_operator_pause_stops_before_the_next_dispatch_and_resumes`；`tests/http/flows.rs::an_operator_pause_and_continue_round_trip_over_http` | 不新派发、continue 不重跑 | 现有 |
 | journal_limit → compact/continue | `engine/journal_limit_tests.rs::compact_refuses_a_run_that_is_not_paused_at_the_journal_limit`；`journal_limit_tests.rs::a_three_level_subflow_chain_compacts_the_deepest_journal_first`；`tests/http/flows.rs::a_journal_limit_pause_compacts_over_http_and_finishes` | 最深 journal 先 compact、逐层继续 | 现有 |
-| recovery `retry` | `engine/pause_tests.rs::recover_fail_settles_the_interrupted_node`（对照）；`engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_lands_the_parent_in_interrupted` | 新 attempt / 新 child，attempts=2 | 现有 / 新增 |
+| recovery `retry` | `engine/pause_tests.rs::a_non_idempotent_in_flight_crash_waits_for_a_decision`（普通节点 retry）；`engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_blocks_retry_and_allows_a_decision`（已有 child 绑定 → conflict） | 普通节点重派、attempts 递增；child 绑定节点拒绝 retry（class=conflict） | 现有 / 新增 |
 | recovery `fail` | `engine/pause_tests.rs::recover_fail_settles_the_interrupted_node`；`run/tests.rs::recovery_decisions_settle_an_interrupted_node` | 节点 failed、run 按 on_error 收口 | 现有 |
 | recovery `success`（显式 output，含 null） | `engine/pause_tests.rs::recover_success_uses_the_operator_output`；`pause_tests.rs::recover_success_accepts_an_explicit_null_output` | 操作员输出原样结算 | 现有 |
 | 裁决前等待所有不安全节点 | `engine/pause_tests.rs::recovery_waits_until_every_unsafe_node_is_decided` | 未裁决完仍 paused | 现有 |
 | daemon 重启（暂停中） | `tests/http/flows.rs::a_killed_daemon_recovers_the_paused_run`；`tests/http/flow_samples.rs::a_killed_daemon_recovers_the_aggregate_at_the_human_gate`；`tests/http/flow_nesting.rs::a_killed_daemon_resumes_a_three_level_subflow_at_the_deepest_human` | 重启后 wait_id/child 引用不变、输出与基线一致 | 现有 / 新增 |
 | 重开 journal 的 seed/帧前缀 | `engine/frame_tests.rs::a_view_projection_keeps_the_pause_ledger`；`engine/blob_tests.rs::a_restart_seeds_the_full_blob_value_not_the_preview`；`blob_tests.rs::a_region_frame_restart_reads_the_full_blob_value` | seed 读全量、帧 id 不串 | 现有 |
 | 父 run 恢复复用同一 child | `engine/frame_tests.rs::a_subflow_pause_survives_a_parent_reopen`；`frame_tests.rs::a_nested_subflow_pause_routes_through_each_run`；`tests/http/flow_nesting.rs::a_killed_daemon_resumes_a_three_level_subflow_at_the_deepest_human` | children 映射、child run id 不变 | 现有 / 新增 |
-| 删掉 child journal 的恢复 | `engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_lands_the_parent_in_interrupted`；`tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_pauses_the_parent_for_recovery` | 父 paused(interrupted)、retry 新 child、不崩 | 新增 |
+| 删掉 child journal 的恢复 | `engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_blocks_retry_and_allows_a_decision`；`tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_blocks_retry_and_allows_recovery` | 父 paused(interrupted)；已有 child 绑定时 retry=conflict（ADR-0055），只允许 fail/success；不崩 | 新增 |
 
 ## 6. prune / blob 生命周期维度（N12–N16）
 
@@ -234,8 +248,8 @@
 | N15 全部 prune 后删除 | 同上 `n15`；`journal/tests.rs::gc_removes_a_blob_only_after_its_last_owner_is_pruned` | `step_output=drop` 后 blob 文件为空、视图全部 pruned | 新增 / 现有 |
 | N15 blob 端点 404 + preview 保留 | `tests/http/flows.rs::a_pruned_output_is_flagged_in_the_view_and_its_blob_is_a_404`；`tests/http/flows.rs::iteration_pruned_outputs_are_flagged_in_the_view_and_their_blobs_are_404` | 404、`pruned=true`、preview 仍在 | 现有 |
 | N15 `delete`/`clear` 删除 run journal+blobs | `tests/http/flows.rs::deleting_or_clearing_a_run_removes_its_blobs`；`tests/http/flows.rs::clearing_runs_deletes_terminal_ones_and_skips_active_ones`；`tests/http/flow_nesting.rs::clearing_a_terminal_child_removes_its_blobs_but_not_the_parent` | 目录消失、blob 404、活动 run 留在 skipped | 现有 / 新增 |
-| N16 父子生命周期（clear 不删活动 child） | `tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_pauses_the_parent_for_recovery`（先断言 clear 对暂停 child 进 skipped）；`engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_lands_the_parent_in_interrupted` | 活动 child 不删；读不回 child → interrupted → retry 新 child | 新增 |
-| N16 读不回 child 的裁决语义 | `engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_lands_the_parent_in_interrupted`；`blob_tests.rs::a_missing_subflow_reply_pauses_the_parent_for_recovery` | paused(interrupted)、recover retry 新 attempt、旧 child 不被改写 | 新增 / 现有 |
+| N16 父子生命周期（clear 不删活动 child） | `tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_blocks_retry_and_allows_recovery`（先断言 clear 对暂停 child 进 skipped）；`engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_blocks_retry_and_allows_a_decision` | 活动 child 不删；读不回 child → interrupted；已有 child 绑定时 retry 409 conflict，success 裁决后 run 收口 | 新增 |
+| N16 读不回 child 的裁决语义 | `engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_blocks_retry_and_allows_a_decision`；`blob_tests.rs::a_missing_subflow_reply_pauses_the_parent_for_recovery` | paused(interrupted)；已有 child 绑定 retry 冲突（class=conflict），success 输出直接结算父节点、children 不被改写 | 新增 / 现有 |
 | retention=off | `blob_tests.rs::retention_off_keeps_every_output`；`iteration_retention_tests.rs::retention_off_keeps_map_and_recursion_outputs` | 不写 prune 事件、blob 全留 | 现有 |
 | 迭代构造失败/取消不 prune | `iteration_retention_tests.rs::failed_iteration_constructs_keep_all_outputs`；`iteration_retention_tests.rs::a_cancelled_iteration_construct_keeps_its_item_outputs` | 失败现场保留供恢复 | 现有 |
 
@@ -252,8 +266,8 @@
 | N7 | 相互嵌套 + `contract.recursion` 组 | 现有 `scheduler_tests.rs::subflow_recursion_runs_a_base_case`、`subflow_recursion_shares_the_depth_budget`、`the_profile_depth_cap_applies_to_cross_flow_groups`；新增 `nesting_tests.rs::n7_mutual_recursion_through_regions_returns_the_base_value`、`nesting_tests.rs::n7_mutual_recursion_over_the_depth_budget_fails`、`parameter_matrix_tests.rs::a_pause_inside_a_cross_flow_recursion_group_is_rejected_at_admission` | 结构 + 恢复边界 | A→B→A region 内互调输出 `{"v":0}`、4 条 run；越界 class=`limit`/`max_depth=2`；组内暂停加载期拒绝 |
 | N8 | 内外循环（loop 内 region(loop)；map 内 recursion） | 新增 `nesting_tests.rs::n8_a_loop_inside_a_loop_resumes_at_the_inner_round`、`nesting_tests.rs::n8_a_map_item_can_run_an_iterate_recursion`；帧前缀既有 `frame_tests.rs::an_iterate_body_resumes_from_the_paused_round` | 结构 + 恢复 | 内层 `outer#2/inner#2/ask`；外层 `{"n":2,"inner":30}`；map→iterate `[1,2,3]` 帧 id 精确 |
 | N9 | 内外并发（parallel 内 subflow 再 parallel；map 每项起 subflow） | 现有 `frame_tests.rs::a_subflow_inside_a_map_body_gets_one_child_per_item`；新增 `nesting_tests.rs::n9_a_map_starts_one_subflow_per_item`、`nesting_tests.rs::n9_a_parallel_region_of_subflows_joins_each_reply`、`nesting_tests.rs::n5_a_subflow_region_human_pauses_only_its_parallel_branch`（暂停只影响对应分支）、`tests/http/flow_nesting.rs::a_parallel_region_of_subflows_joins_each_reply` | 结构 + 结果 + 分支暂停 | 每项 child run id `r-1.m#N%2Fs.1.leaf`；每分支 reply 精确；child 各 attempts=1 |
-| N10 | 嵌套内 wait/human（depth≥2、subflow 内 region、loop body） | 现有 `frame_tests.rs::wait_and_gate_in_a_loop_body_use_frame_qualified_ids`、`pause_tests.rs::a_human_in_a_sequence_region_can_pause_and_resume`；新增 `nesting_tests.rs::n10_a_signal_wait_inside_a_subflow_region_keeps_its_frame_id`、`tests/http/flow_nesting.rs::a_deep_human_inside_nested_regions_resumes_over_http`、`tests/http/flow_nesting.rs::a_wait_inside_a_subflow_region_survives_a_restart` | 恢复 | 帧限定 wait_id；深度 2 human 输出 `{"ok":true,"n":2}`；wait 重启后 signal/wait_id 不变 |
-| N11 | 嵌套内崩溃/断点恢复 | 现有 `tests/http/flows.rs::a_killed_daemon_recovers_the_paused_run`、`tests/http/flow_samples.rs::a_killed_daemon_recovers_the_aggregate_at_the_human_gate`、`flow_samples.rs::a_killed_daemon_reports_an_in_flight_call_as_interrupted`；新增 `tests/http/flow_nesting.rs::a_killed_daemon_resumes_a_three_level_subflow_at_the_deepest_human`、`tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_pauses_the_parent_for_recovery`；引擎重开见 N1/N2/N5/N6/N8 | 恢复 | 暂停/运行中硬杀 → 重启后 paused 状态与 wait_id 一致；已完成 attempts=1；缺 child 落 interrupted |
+| N10 | 嵌套内 wait/human（depth≥2、subflow 内 region、loop body） | 现有 `frame_tests.rs::wait_and_gate_in_a_loop_body_use_frame_qualified_ids`、`pause_tests.rs::a_human_in_a_sequence_region_can_pause_and_resume`；新增 `nesting_tests.rs::n10_a_signal_wait_inside_a_subflow_region_keeps_its_frame_id`、`frame_tests.rs::a_human_timeout_inside_two_regions_fails_the_nested_node`、`frame_tests.rs::a_human_timeout_inside_two_regions_cancels_the_run`、`frame_tests.rs::a_duration_wait_inside_two_regions_resumes_after_the_deadline`、`tests/http/flow_nesting.rs::a_deep_human_inside_nested_regions_resumes_over_http`、`tests/http/flow_nesting.rs::a_wait_inside_a_subflow_region_survives_a_restart` | 恢复 | 帧限定 wait_id；超时 fail/cancel 与 wait(duration) 的 deadline/状态；深度 2 human 输出精确；wait 重启后 signal/wait_id 不变 |
+| N11 | 嵌套内崩溃/断点恢复 | 现有 `tests/http/flows.rs::a_killed_daemon_recovers_the_paused_run`、`tests/http/flow_samples.rs::a_killed_daemon_recovers_the_aggregate_at_the_human_gate`、`flow_samples.rs::a_killed_daemon_reports_an_in_flight_call_as_interrupted`；新增 `tests/http/flow_nesting.rs::a_killed_daemon_resumes_a_three_level_subflow_at_the_deepest_human`、`tests/http/flow_nesting.rs::a_killed_daemon_reports_a_nested_in_flight_call_as_interrupted`（嵌套 region 内慢调用）、`tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_blocks_retry_and_allows_recovery`；引擎重开见 N1/N2/N5/N6/N8 | 恢复 | 暂停/运行中硬杀 → 重启后 paused 状态与 wait_id 一致；已完成 attempts=1；嵌套 in-flight 落 interrupted 且 recover success 后输出精确；缺 child 落 interrupted |
 
 ## 8. 跨 flow 递归组与深度上限边界
 
@@ -277,28 +291,35 @@
 
 | 维度 | 行数 | 现有 | 新增 | 不支持 |
 |---|---:|---:|---:|---:|
-| 节点参数（1.1–1.6） | 75 | 65 | 16 | 6 |
+| 节点参数（1.1–1.6） | 76 | 64 | 18 | 6 |
 | 边参数 | 17 | 15 | 6 | 0 |
 | 运行语义 | 15 | 15 | 3 | 0 |
 | 限制 | 15 | 14 | 4 | 0 |
 | 恢复 | 16 | 15 | 5 | 0 |
 | prune/blob | 16 | 13 | 13 | 0 |
 | 嵌套结构 | 11 | 10（有现有测试引用） | 11（有新增测试） | 0 |
+| pairwise 样本（§0） | 6 | 0 | 6 | 0 |
 
 统计方法：前六个维度按“状态”列子串计数，`现有 / 新增` 同格的行在两列各计
 一次，因此现有+新增可能大于行数；“不支持”按行计。嵌套结构按“现有测试列 /
-新增测试列是否出现测试名”计数。新增测试函数共 35 条：
+新增测试列是否出现测试名”计数。新增测试函数共 43 条：
 
 - `src/flow/engine/nesting_tests.rs`：16 条（N1–N10 引擎）；
-- `src/flow/engine/parameter_matrix_tests.rs`：7 条（边/limit/不支持/非法取值/
-  subflow 版本/跨 flow 组暂停拒绝/region.max）；
-- `src/flow/engine/nesting_retention_tests.rs`：5 条（N12–N16 引擎）；
-- `tests/http/flow_nesting.rs`：7 条（深度 human、三层 subflow 硬杀、并发子流、
-  嵌套 wait 重启、参数端到端、N15/N16 生命周期）。
+- `src/flow/engine/parameter_matrix_tests.rs`：9 条（边/limit/不支持/非法取值/
+  subflow 版本/跨 flow 组暂停拒绝/region.max/const/recursion out）；
+- `src/flow/engine/nesting_retention_tests.rs`：6 条（N12–N16 引擎 + map/subflow/prune pairwise）；
+- `tests/http/flow_nesting.rs`：8 条（深度 human、三层 subflow 硬杀、嵌套
+  in-flight 硬杀、并发子流、嵌套 wait 重启、参数端到端、N15/N16 生命周期）；
+- `src/flow/engine/frame_tests.rs`：3 条（N10 嵌套 human timeout fail/cancel、
+  wait duration）；
+- `src/flow/engine/tests.rs`：1 条（task retry+timeout pairwise）。
 
-**暴露并修复的 bug**：`drive` 在父 run 暂停于子 run、且子 run 的 journal 已被
+**暴露并修复的 bug**：父 run 暂停在子 run 上、且子 run 的 journal 已被
 `flow.runs.clear` / 外部删除时，原来把 `JournalError::NotFound` 当成基础设施错误
-抛出；现按 ADR-0055“读不回 child”落 `paused(interrupted)`，由操作员
-`flow.runs.recover` 裁决（`engine/nesting_retention_tests.rs::n16_*` 与
-`tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_pauses_the_parent_for_recovery`
-覆盖）。只改了 `drive` 的这一条分支，未改其它 flow 语义。
+抛出。现按 ADR-0055“读不回 child”在 `limit::advance_child_or_interrupt` 里只打开
+一次 child journal：`NotFound` 落 `paused(interrupted)` 并把 child 绑定记进
+`children`；`recover --retry` 对已有 child 绑定的父节点返回 conflict（HTTP 409），
+只允许 `fail` / `success` 裁决。由
+`engine/nesting_retention_tests.rs::n16_a_deleted_child_journal_blocks_retry_and_allows_a_decision`
+与 `tests/http/flow_nesting.rs::clearing_a_deleted_child_journal_blocks_retry_and_allows_recovery`
+覆盖。
