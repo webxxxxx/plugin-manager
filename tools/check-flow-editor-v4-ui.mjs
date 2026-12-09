@@ -648,13 +648,14 @@ function run() {
     state.doc.setNodeField(nodes.left.id, "join", "all");
     state.selectEdge(0);
     assert.ok(state.render().inspector.includes('data-action="edge-when"'), "edge when editor");
+    // #867：when 只要 textarea，不再有上面的「（不设置）/引用」下拉框。
     assert.ok(
-      state.render().inspector.includes("/nodes/" + state.edges()[0].from + "/out"),
-      "edge when offers upstream output"
+      !state.render().inspector.includes("edge-when-field"),
+      "edge when must not offer a pointer dropdown"
     );
     assert.ok(
       !state.render().inspector.includes('value="/input"'),
-      "edge when excludes non-upstream input"
+      "edge when must not offer non-upstream input"
     );
     state.setEdgeField(0, "on", "string", "failure");
     const joinIssues = state.validate().filter(function (issue) {

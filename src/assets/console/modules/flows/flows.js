@@ -562,7 +562,7 @@ function flowRow(flow) {
     run: function () { openFlowDocument(flow.id); }
   }));
   buttons.appendChild(rowActionButton({
-    icon: 'play', label: '起一个 run', title: '用这份定义起一个新的 run',
+    icon: 'play', label: '执行一次', title: '用这份定义执行一次',
     run: function () { openRunDialog(flow.id); }
   }));
   // 只对最新一条 run 给暂停/恢复/继续（#831）：运行中能暂停；paused 按
@@ -1293,7 +1293,7 @@ function openRunDialog(flowId) {
     return;
   }
   const dialog = openDialog({
-    title: '起一个 run',
+    title: '执行一次',
     hint: 'input 是 JSON 文本；params 按 contract.params 生成表单；bindings 必须为每条 uses 显式选 provider。',
     className: 'run-start-dialog',
     width: '720px'
@@ -1333,7 +1333,7 @@ function openRunDialog(flowId) {
   dialog.body.appendChild(error);
 
   const cancel = button('取消', 'ghost', function () { dialog.close(); });
-  const submit = button('起 run', '', function () {
+  const submit = button('执行', '', function () {
     submitRun({ dialog: dialog, flowSelect: flowSelect, inputArea: inputArea, paramsBox: paramsBox, bindingsBox: bindingsBox, error: error, submit: submit, cancel: cancel });
   });
   dialog.actions.appendChild(cancel);
