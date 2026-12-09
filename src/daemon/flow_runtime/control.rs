@@ -28,3 +28,29 @@ pub(in crate::daemon) struct ControlWaiter {
     pub(in crate::daemon) done: Option<ReplySink>,
     pub(in crate::daemon) cancel: CancelToken,
 }
+
+/// 控制动作被运行时拒绝的原因；HTTP/CLI 按它投影状态码。
+#[derive(Debug, PartialEq, Eq)]
+pub enum ControlError {
+    /// 没有这条 run。
+    UnknownRun(String),
+    /// 有 journal，但当前没有线程在推进它。
+    NotActive(String),
+    /// run 已经结束；控制动作没有意义。
+    Finished(String),
+    /// run 不在暂停态（还在跑或还没开始）。
+    NotPaused(String),
+    /// run 不在运行态（排队或已暂停），不能暂停。
+    NotRunning(String),
+    /// run 不是操作员暂停（manual），`flow.runs.continue` 没有对象。
+    NotManualPaused(String),
+    /// run 不是 `paused(journal_limit)`，没有可 compact 的 journal。
+    NotJournalLimit(String),
+    ChildBound(String),
+    /// `wait_id` 不对：重复提交或过期令牌。
+    StaleWait(String),
+    /// 运行中的 run 不能删除。
+    Busy(String),
+    /// 读写 journal 本身失败。
+    Io(String),
+}
