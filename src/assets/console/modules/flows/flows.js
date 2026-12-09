@@ -2254,62 +2254,149 @@ function retryNodeButton(run, nodeId) {
   return retry;
 }
 
+// ---- 节点表：按逻辑节点聚合循环/区域的执行轮次（#830） --------------------
+//
+// 事件 id 是帧限定的：`loop#100/step`（嵌套再叠 `parent/<node>#<frame>`）。
+// 平铺会让 100 轮递归变成 100 行；这里折叠成逻辑节点一行，执行次数按帧号
+// 排序，每次执行是一个带状态色的数字按钮，点开看该次输出。
+
+function logicalNodeId(id) {
+  const last = String(id).split('/').pop();
+  return last.replace(/#\d+$/, '');
+}
+
+function nodeRunOrder(id) {
+  const frames = String(id).match(/#\d+/g);
+  return frames ? Number(frames[frames.length - 1].slice(1)) : 0;
+}
+
+function groupNodeRuns(nodes) {
+  const groups = new Map();
+  Object.keys(nodes).forEach(function (id) {
+    const logical = logicalNodeId(id);
+    const entries = groups.get(logical) || [];
+    entries.push({ id: id, node: nodes[id] });
+    groups.set(logical, entries);
+  });
+  groups.forEach(function (entries) {
+    entries.sort(function (left, right) {
+      const byOrder = nodeRunOrder(left.id) - nodeRunOrder(right.id);
+      return byOrder !== 0 ? byOrder : left.id.localeCompare(right.id);
+    });
+  });
+  return groups;
+}
+
+// 组内汇总：任一 failed → 失败；有 started → 运行中；全部成功（含 skipped）→ 成功。
+function nodeGroupState(entries) {
+  let state = 'succeeded';
+  entries.forEach(function (entry) {
+    const current = entry.node.state;
+    if (current === 'failed') state = 'failed';
+    else if (current === 'started' && state !== 'failed') state = 'started';
+    else if (current === 'skipped' && state === 'succeeded') state = 'skipped';
+  });
+  return state;
+}
+
+function nodeRunClass(state) {
+  if (state === 'succeeded') return 'ok';
+  if (state === 'failed') return 'bad';
+  if (state === 'started') return 'run';
+  return 'muted';
+}
+
+function nodeRunButton(run, entry, ordinal) {
+  const state = entry.node.state;
+  const button = flowEl('button', 'run-node-run ' + nodeRunClass(state), String(ordinal));
+  button.type = 'button';
+  button.title = '第 ' + ordinal + ' 次执行：' + (NODE_STATE_TEXT[state] || state)
+    + ((entry.node.attempts || 0) > 1 ? '（' + entry.node.attempts + ' 次尝试）' : '');
+  button.onclick = function () { openNodeRunDialog(run, entry, ordinal); };
+  return button;
+}
+
 function runNodes(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '节点'));
   const nodes = run.nodes || {};
-  const ids = Object.keys(nodes).sort();
-  if (!ids.length) {
+  const groups = groupNodeRuns(nodes);
+  if (!groups.size) {
     section.appendChild(flowEl('p', 'run-empty', '还没有节点事件。'));
     return section;
   }
+  const wrap = flowEl('div', 'run-nodes-wrap');
   const table = flowEl('table', 'run-nodes');
   const head = flowEl('thead');
   const headRow = flowEl('tr');
-  ['节点', '状态', '尝试', '输出 / 错误'].forEach(function (label) {
+  ['节点', '状态', '执行次数（点击看输出）'].forEach(function (label) {
     headRow.appendChild(flowEl('th', null, label));
   });
   head.appendChild(headRow);
   table.appendChild(head);
   const body = flowEl('tbody');
-  ids.forEach(function (id) {
-    const node = nodes[id] || {};
+  groups.forEach(function (entries, logical) {
     const row = flowEl('tr');
-    row.appendChild(flowEl('td', 'run-node-id', id));
+    row.appendChild(flowEl('td', 'run-node-id', logical));
     const stateCell = flowEl('td');
-    stateCell.appendChild(nodeStateTag(node));
-    if (node.state === 'failed' && run.status === 'failed') {
-      stateCell.appendChild(retryNodeButton(run, id));
-    }
-    row.appendChild(stateCell);
-    row.appendChild(flowEl('td', 'run-node-attempts', String(node.attempts || 0)));
-    const outputCell = flowEl('td');
-    if (node.error) {
-      outputCell.appendChild(flowEl('div', 'preview bad', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
-    } else if (node.pruned) {
-      // 输出保留策略（#801）：完整 blob 已删，只剩审计用的 preview；不再给
-      // 「查看完整输出」，否则只会打到 404。
-      outputCell.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
-      if (node.preview) {
-        outputCell.appendChild(clampedPreview(node.preview, {
-          button: '查看保留的输出',
-          title: '保留的输出'
-        }));
+    stateCell.appendChild(nodeStateTag({ state: nodeGroupState(entries) }));
+    // 失败节点重试（#829）：只有顶层节点（事件 id 就是节点 id）且该次失败。
+    entries.forEach(function (entry) {
+      if (entry.node.state === 'failed' && run.status === 'failed' && entry.id === logical) {
+        stateCell.appendChild(retryNodeButton(run, entry.id));
       }
-    } else if (node.blob) {
-      outputCell.appendChild(clampedPreview(node.preview || '', { noButton: true }));
-      outputCell.appendChild(fullOutputButton(run, node.blob));
-    } else if (node.output !== undefined && node.output !== null) {
-      outputCell.appendChild(clampedPreview(JSON.stringify(node.output, null, 2)));
-    } else {
-      outputCell.textContent = '--';
-    }
-    row.appendChild(outputCell);
+    });
+    row.appendChild(stateCell);
+    const runsCell = flowEl('td', 'run-node-runs');
+    entries.forEach(function (entry, index) {
+      runsCell.appendChild(nodeRunButton(run, entry, index + 1));
+    });
+    row.appendChild(runsCell);
     body.appendChild(row);
   });
   table.appendChild(body);
-  section.appendChild(table);
+  wrap.appendChild(table);
+  section.appendChild(wrap);
+  // 最多露 5 行：渲染后按实际行高设上限，超出在表内滚动。
+  const first = body.querySelector('tr');
+  if (first) wrap.style.maxHeight = (first.offsetHeight * 5) + 'px';
   return section;
+}
+
+// 单次执行的输出弹框：错误/保留策略/blob/preview 与原来节点表里的展示一致，
+// 但只在点数字时打开（#830）。
+function openNodeRunDialog(run, entry, ordinal) {
+  const node = entry.node || {};
+  const dialog = openDialog({
+    title: logicalNodeId(entry.id) + ' · 第 ' + ordinal + ' 次执行',
+    hint: '事件 id：' + entry.id,
+    className: 'run-dialog',
+    width: '900px'
+  });
+  const meta = flowEl('dl', 'run-meta');
+  metaField(meta, '状态', NODE_STATE_TEXT[node.state] || node.state);
+  metaField(meta, '尝试', String(node.attempts || 0));
+  dialog.body.appendChild(meta);
+  if (node.error) {
+    dialog.body.appendChild(flowEl('div', 'preview bad', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
+  } else if (node.pruned) {
+    dialog.body.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
+    if (node.preview) {
+      dialog.body.appendChild(clampedPreview(node.preview, {
+        button: '查看保留的输出',
+        title: '保留的输出'
+      }));
+    }
+  } else if (node.blob) {
+    dialog.body.appendChild(clampedPreview(node.preview || '', { noButton: true }));
+    dialog.body.appendChild(fullOutputButton(run, node.blob));
+  } else if (node.output !== undefined && node.output !== null) {
+    dialog.body.appendChild(clampedPreview(JSON.stringify(node.output, null, 2)));
+  } else {
+    dialog.body.appendChild(flowEl('p', 'run-empty', '还没有输出。'));
+  }
+  mountOutputClamps(dialog.body);
+  dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
 }
 
 function failureCounts(run) {

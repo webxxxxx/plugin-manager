@@ -3859,7 +3859,7 @@ const CHECKS = [
     id: "run-output-preview-is-clamped-to-five-lines",
     run(page) {
       // 输出只露 5 行，溢出才补「查看完整输出」；blob 的完整读取按钮保留。
-      const nodes = functionBody(page, "runNodes");
+      const nodes = functionBody(page, "openNodeRunDialog");
       for (const needle of [
         "clampedPreview(node.preview",
         "clampedPreview(JSON.stringify(node.output",
@@ -3923,8 +3923,8 @@ const CHECKS = [
       // 失败节点行有重试入口（#829）：同一 run 从该节点继续。
       const nodes = functionBody(page, "runNodes");
       for (const needle of [
-        "node.state === 'failed' && run.status === 'failed'",
-        "retryNodeButton(run, id)",
+        "entry.node.state === 'failed' && run.status === 'failed'",
+        "retryNodeButton(run, entry.id)",
       ]) {
         if (!nodes.includes(needle)) throw new Error("失败节点行没有重试入口: " + needle);
       }
@@ -3935,7 +3935,44 @@ const CHECKS = [
       return "失败节点行有重试入口，确认后从该节点继续同一条 run";
     },
     mutate(page) {
-      return page.replace("      stateCell.appendChild(retryNodeButton(run, id));\n", "");
+      return page.replace("      stateCell.appendChild(retryNodeButton(run, entry.id));\n", "");
+    },
+  },
+  {
+    id: "loop-runs-collapse-into-one-row",
+    run(page) {
+      // 循环/区域轮次折叠成逻辑节点一行（#830）：事件 id 的帧前缀去掉，
+      // 执行次数按帧号排序成数字按钮，点开才看输出。
+      const nodes = functionBody(page, "runNodes");
+      for (const needle of [
+        "groupNodeRuns(nodes)",
+        "nodeRunButton(run, entry",
+      ]) {
+        if (!nodes.includes(needle)) throw new Error("节点表没有折叠循环轮次: " + needle);
+      }
+      const button = functionBody(page, "nodeRunButton");
+      if (!button.includes("openNodeRunDialog(")) {
+        throw new Error("执行次数按钮没有打开单次输出");
+      }
+      if (nodes.includes("JSON.stringify(node.output")) {
+        throw new Error("节点表又把输出平铺回单元格");
+      }
+      const logical = functionBody(page, "logicalNodeId");
+      if (!logical.includes("split('/').pop()") || !logical.includes("replace(/#\\d+$/")) {
+        throw new Error("logicalNodeId 没有去掉帧前缀");
+      }
+      const group = functionBody(page, "groupNodeRuns");
+      if (!group.includes("nodeRunOrder")) {
+        throw new Error("groupNodeRuns 没有按帧号排序");
+      }
+      const wrap = cssRule(page, ".run-nodes-wrap");
+      if (!wrap || !/overflow-y:\s*auto/.test(wrap)) {
+        throw new Error("节点表容器没有内部滚动");
+      }
+      return "循环/区域轮次按逻辑节点聚合，次数按钮带状态色，点开看输出";
+    },
+    mutate(page) {
+      return page.replace("  const groups = groupNodeRuns(nodes);", "  const groups = new Map();");
     },
   },
   {
@@ -3970,11 +4007,16 @@ const CHECKS = [
         if (!detail.includes(needle)) throw new Error("the run detail lost its " + needle);
       }
       const nodes = functionBody(page, "runNodes");
-      for (const needle of ["nodeStateTag(node)", "node.error.detail", "node.output", "JSON.stringify(node.output"]) {
+      for (const needle of [
+        "groupNodeRuns(nodes)",
+        "nodeStateTag({ state: nodeGroupState(entries) })",
+        "nodeRunButton(run, entry",
+      ]) {
         if (!nodes.includes(needle)) throw new Error("the node table lost " + needle);
       }
-      if (!/flowEl\('div', 'preview bad'/.test(nodes)) {
-        throw new Error("节点错误必须经 flowEl 当文本渲染，不能拼进 HTML");
+      const record = functionBody(page, "openNodeRunDialog");
+      for (const needle of ["node.error.detail", "flowEl('div', 'preview bad'"]) {
+        if (!record.includes(needle)) throw new Error("the node output dialog lost " + needle);
       }
       const result = functionBody(page, "runResult");
       for (const needle of ["run.error", "run.output", "clampedPreview("]) {
@@ -3984,15 +4026,15 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "outputCell.appendChild(flowEl('div', 'preview bad',",
-        "outputCell.appendChild(flowEl('div', 'preview',",
+        "nodeStateTag({ state: nodeGroupState(entries) })",
+        "nodeStateTag({ state: 'succeeded' })",
       );
     },
   },
   {
     id: "run-blob-output-shows-preview",
     run(page) {
-      const nodes = functionBody(page, "runNodes");
+      const nodes = functionBody(page, "openNodeRunDialog");
       for (const needle of ["node.blob", "node.preview", "fullOutputButton(run, node.blob)"]) {
         if (!nodes.includes(needle)) throw new Error("节点输出没有走 blob 投影：" + needle);
       }
@@ -4013,9 +4055,9 @@ const CHECKS = [
   {
     id: "pruned-output-shows-retention-notice",
     run(page) {
-      const nodes = functionBody(page, "runNodes");
+      const nodes = functionBody(page, "openNodeRunDialog");
       if (!nodes.includes("node.pruned")) {
-        throw new Error("节点表没有处理被 prune 的输出（node.pruned）");
+        throw new Error("节点详情没有处理被 prune 的输出（node.pruned）");
       }
       if (!nodes.includes("输出已按保留策略删除")) {
         throw new Error("被 prune 的节点没有显示「输出已按保留策略删除」");
