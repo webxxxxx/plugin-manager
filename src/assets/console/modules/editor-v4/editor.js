@@ -940,11 +940,6 @@
         if (!whenParsed.ok) return;
         state().setEdgeMapping(Number(target.getAttribute('data-edge')), 'when', whenParsed.value);
         refresh();
-      } else if (action === 'edge-when-field') {
-        if (target.value && target.value !== global.FlowV4View.EDGE_UNSET) {
-          state().setEdgeMapping(Number(target.getAttribute('data-edge')), 'when', { $from: target.value });
-          refresh();
-        }
       }
     });
 

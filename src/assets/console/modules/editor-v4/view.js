@@ -1447,12 +1447,8 @@
       '" data-key="port" data-type="string" value="' +
       attr(edge.port || '') +
       '"></label>' +
+      // when 只要 textarea（#867）：上面那个「（不设置）/引用」下拉框已去掉。
       '<div class="fv4-field fv4-field-complex"><span>when 表达式</span>' +
-      '<select data-action="edge-when-field" data-edge="' +
-      index +
-      '" data-type="string">' +
-      options([global.FlowV4View.EDGE_UNSET].concat(availablePointers(state, target || { id: edge.to }, 'when')), '') +
-      '</select>' +
       '<textarea class="fv4-json" rows="3" data-action="edge-when" data-edge="' +
       index +
       '" data-type="json" placeholder=\'{&quot;$from&quot;: &quot;/nodes/a/out&quot;} 或 {&quot;$eq&quot;: [...]}\'>' +
