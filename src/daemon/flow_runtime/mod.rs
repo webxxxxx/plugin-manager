@@ -1189,6 +1189,8 @@ fn lock(view: &Mutex<RunView>) -> std::sync::MutexGuard<'_, RunView> {
 }
 
 #[cfg(test)]
+mod edge_tests;
+#[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
 mod tests;

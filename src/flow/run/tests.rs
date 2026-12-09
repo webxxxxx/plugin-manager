@@ -773,3 +773,53 @@ fn output_pruned_with_a_different_blob_is_rejected() {
         Err(ProjectionError::Node { .. })
     ));
 }
+
+fn paused_run(reason: PauseReason, deadline: Option<u64>, signal: Option<&str>) -> RunView {
+    let events = vec![
+        queued(),
+        event(2, EventKind::RunStarted),
+        event(
+            3,
+            EventKind::RunPaused(RunPaused {
+                reason,
+                node: Some("nap".into()),
+                wait_id: Some("w-1".into()),
+                form: None,
+                deadline_ms: deadline,
+                signal: signal.map(str::to_string),
+                signal_schema: None,
+                child_run: None,
+                child_wait_id: None,
+                journal_limit: None,
+            }),
+        ),
+    ];
+    project(&events).expect("view")
+}
+
+#[test]
+fn a_timer_wait_is_reported_as_running() {
+    let view = paused_run(PauseReason::Wait, Some(5_000), None);
+    assert_eq!(view.status, RunStatus::Paused, "journal 里仍是暂停");
+
+    let wire = view.wire();
+    assert_eq!(wire.status, RunStatus::Running, "定时等待不该报成暂停");
+    assert_eq!(wire.pause_reason, None);
+    assert_eq!(wire.pause_node, None);
+    assert_eq!(wire.wait_id, None);
+    assert_eq!(wire.deadline_ms, Some(5_000), "计时要留给界面");
+
+    let mut row = view.clone();
+    row.trim_for_list();
+    assert_eq!(row.status, RunStatus::Running);
+    assert_eq!(row.pause_reason, None);
+}
+
+#[test]
+fn a_signal_wait_stays_paused_on_the_wire() {
+    let view = paused_run(PauseReason::Wait, Some(5_000), Some("ready"));
+    let wire = view.wire();
+    assert_eq!(wire.status, RunStatus::Paused, "等信号仍要人处理");
+    assert_eq!(wire.pause_reason, Some(PauseReason::Wait));
+    assert_eq!(wire.signal.as_deref(), Some("ready"));
+}
