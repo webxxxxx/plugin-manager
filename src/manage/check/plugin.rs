@@ -122,11 +122,14 @@ pub(crate) fn replace_plan(free: u64, old: Option<u64>, new: u64) -> ReplacePlan
 }
 
 /// Hooks run with the installer's privileges: a desktop build (the default
-/// feature set) allows them, an embedded build (`--no-default-features`) only
-/// with the explicit opt-in. `opt_in_hooks` is that escape hatch, so `false`
-/// does not mean "refuse" on desktop.
+/// feature set, `hooks`) allows them, an embedded build (`--no-default-features`,
+/// or the lean `http`-only build OpenWrt ships) only with the explicit opt-in.
+/// `opt_in_hooks` is that escape hatch, so `false` does not mean "refuse" on
+/// desktop. The gate sits on its own feature on purpose: `http` is needed for
+/// the console and MCP on embedded targets, so keying on it would have allowed
+/// hooks by default exactly where they must be opt-in (#43).
 pub(crate) fn hooks_allowed(opt_in_hooks: bool) -> bool {
-    opt_in_hooks || cfg!(feature = "http")
+    opt_in_hooks || cfg!(feature = "hooks")
 }
 
 /// Reject a hook package before any install side effect (such as stopping the
@@ -371,9 +374,9 @@ mod tests {
     }
 
     #[test]
-    fn hooks_are_allowed_by_default_only_with_the_http_feature() {
+    fn hooks_are_allowed_by_default_only_with_the_hooks_feature() {
         assert!(hooks_allowed(true));
-        assert_eq!(hooks_allowed(false), cfg!(feature = "http"));
+        assert_eq!(hooks_allowed(false), cfg!(feature = "hooks"));
     }
 
     #[test]

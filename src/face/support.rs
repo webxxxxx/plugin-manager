@@ -385,6 +385,9 @@ pub(crate) fn decode(value: &str) -> String {
 }
 
 /// `/content` 与 `/blobs` 都只读 journal 目录；store 的构造收在这里（#863）。
+/// 只有 `flow` feature 有 journal；lean / http-only 构建不编这段（#43 的
+/// OpenWrt 包就是 http-only，缺这个门禁会让整个构建编不过）。
+#[cfg(feature = "flow")]
 pub fn run_journal_store(
     config: &crate::platform::config::Config,
 ) -> crate::flow::journal::JournalStore {
