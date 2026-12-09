@@ -1,0 +1,642 @@
+//! #819：嵌套 / 恢复 / prune 的 HTTP 集成用例（真实 daemon）。
+//!
+//! 每个等待点都盯 journal 投影出来的可观察状态（`status` / `pause_reason` /
+//! `wait_id` / 节点 `state` / attempts），不用 sleep 撞时序；硬杀 daemon 用
+//! `Sandbox::daemon.kill()` 走 journal + 文档快照恢复。
+#![cfg(feature = "flow")]
+
+use super::*;
+
+fn body(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).expect("json body")
+}
+
+fn put_definition(address: &str, id: &str, definition: &Value) -> Response {
+    request(
+        address,
+        "PUT",
+        &format!("/api/v1/flows/{id}/definition"),
+        "application/json",
+        &body(definition),
+    )
+}
+
+fn start_run(address: &str, flow: &str, input: Value) -> Response {
+    request(
+        address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &body(&json!({"flow": flow, "bindings": {}, "input": input})),
+    )
+}
+
+fn run_record(address: &str, run: &str) -> Value {
+    request(address, "GET", &format!("/api/v1/runs/{run}"), "", b"").body
+}
+
+fn run_ids(address: &str, flow: &str) -> Vec<String> {
+    request(
+        address,
+        "GET",
+        &format!("/api/v1/runs?flow={flow}&limit=50"),
+        "",
+        b"",
+    )
+    .body
+    .as_array()
+    .expect("runs")
+    .iter()
+    .map(|row| row["run_id"].as_str().expect("run id").to_string())
+    .collect()
+}
+
+fn wait_for_status(sandbox: &Sandbox, address: &str, run: &str, want: &str) -> Value {
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("run {run} never reached {want}"),
+        Duration::from_secs(60),
+        || {
+            *last.borrow_mut() = run_record(address, run);
+            last.borrow()["status"] == want
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    last.into_inner()
+}
+
+fn wait_for_pause(
+    sandbox: &Sandbox,
+    address: &str,
+    run: &str,
+    reason: &str,
+    signal: Option<&str>,
+) -> Value {
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("run {run} never paused with {reason}"),
+        Duration::from_secs(60),
+        || {
+            *last.borrow_mut() = run_record(address, run);
+            let record = last.borrow();
+            record["status"] == "paused"
+                && record["pause_reason"] == reason
+                && signal.is_none_or(|signal| record["signal"] == signal)
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+    last.into_inner()
+}
+
+fn wait_id_of(record: &Value) -> String {
+    record["wait_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("paused run has no wait_id: {record}"))
+        .to_string()
+}
+
+fn submit(address: &str, run: &str, wait_id: &str, values: Value) -> Response {
+    request(
+        address,
+        "POST",
+        &format!("/api/v1/runs/{run}/submit"),
+        "application/json",
+        &body(&json!({"wait_id": wait_id, "values": values})),
+    )
+}
+
+fn signal(address: &str, run: &str, wait_id: &str, payload: Value) -> Response {
+    request(
+        address,
+        "POST",
+        &format!("/api/v1/runs/{run}/signal"),
+        "application/json",
+        &body(&json!({"wait_id": wait_id, "payload": payload})),
+    )
+}
+
+fn blob_url(run: &str, digest: &str) -> String {
+    format!("/api/v1/runs/{run}/blobs/{digest}")
+}
+
+fn kill_and_restart(sandbox: &mut Sandbox) {
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+    sandbox.start_daemon();
+}
+
+fn human_flow(id: &str) -> Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "outer", "kind": "region", "mode": "sequence", "body": {
+                    "nodes": [
+                        {"id": "pre", "kind": "value", "out": {"n": 2}},
+                        {"id": "inner", "kind": "region", "mode": "sequence", "body": {
+                            "nodes": [
+                                {"id": "ask", "kind": "human", "form": {"schema": {
+                                    "type": "object",
+                                    "required": ["ok"],
+                                    "additionalProperties": false,
+                                    "properties": {"ok": {"type": "boolean"}}
+                                }}},
+                                {"id": "done", "kind": "value", "out": {
+                                    "ok": {"$from": "/nodes/ask/out/ok"},
+                                    "n": {"$from": "/nodes/pre/out/n"}
+                                }}
+                            ],
+                            "edges": [{"from": "ask", "to": "done"}]
+                        }, "out": {"$from": "/nodes/done/out"}}
+                    ],
+                    "edges": [{"from": "pre", "to": "inner"}]
+                }, "out": {"$from": "/nodes/inner/out"}}
+            ],
+            "edges": []
+        }
+    })
+}
+
+#[test]
+fn a_deep_human_inside_nested_regions_resumes_over_http() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "deep", &human_flow("deep")).status,
+        200
+    );
+    let started = start_run(&address, "deep", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    let paused = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    assert_eq!(paused["pause_node"], "ask");
+    assert_eq!(paused["wait_id"], "ask#1");
+    let wait_id = wait_id_of(&paused);
+    let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"ok": true, "n": 2}));
+    // 已完成节点只跑一次；外层/内层 region 包装节点在暂停前还没结算，
+    // 恢复后会重新进入（ADR-0062 的暂停落点），这不是重跑已完成节点。
+    for node in ["pre", "ask", "done"] {
+        assert_eq!(finished["nodes"][node]["attempts"], 1, "{node}");
+    }
+    assert_eq!(finished["nodes"]["outer"]["attempts"], 2);
+    assert_eq!(finished["nodes"]["inner"]["attempts"], 2);
+}
+
+#[test]
+fn a_killed_daemon_resumes_a_three_level_subflow_at_the_deepest_human() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let end = json!({
+        "ir": "flow/2.0", "id": "end", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{"id": "ask", "kind": "human", "form": {"schema": {
+            "type": "object", "required": ["ok"],
+            "additionalProperties": false,
+            "properties": {"ok": {"type": "boolean"}}
+        }}}], "edges": []}
+    });
+    let mid = json!({
+        "ir": "flow/2.0", "id": "mid", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{"id": "s2", "kind": "subflow", "flow": "end",
+                             "out": {"ok": {"$from": "/reply/ok"}}}], "edges": []}
+    });
+    let root = json!({
+        "ir": "flow/2.0", "id": "root", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{"id": "s1", "kind": "subflow", "flow": "mid",
+                             "out": {"ok": {"$from": "/reply/ok"}}}], "edges": []}
+    });
+    for (id, definition) in [("end", end), ("mid", mid), ("root", root)] {
+        assert_eq!(
+            put_definition(&address, id, &definition).status,
+            200,
+            "{id}"
+        );
+    }
+    let started = start_run(&address, "root", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    let paused = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let wait_id = wait_id_of(&paused);
+    let mid_run = paused["child_run"].as_str().expect("mid run").to_string();
+    assert_eq!(mid_run, format!("{run}.s1.1.mid"));
+    let mid_record = run_record(&address, &mid_run);
+    let end_run = mid_record["child_run"]
+        .as_str()
+        .expect("end run")
+        .to_string();
+    assert_eq!(end_run, format!("{mid_run}.s2.1.end"));
+
+    kill_and_restart(&mut sandbox);
+    let address = sandbox.wait_for_http();
+    let recovered = request_when_ready(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
+    assert_eq!(recovered.status, 200, "{}", recovered.body);
+    assert_eq!(recovered.body["status"], "paused");
+    assert_eq!(recovered.body["wait_id"], json!(wait_id));
+    assert_eq!(recovered.body["child_run"], json!(mid_run));
+
+    let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"ok": true}));
+    assert_eq!(finished["nodes"]["s1"]["attempts"], 1);
+    // 逐层恢复：每层 only one attempt，没有重复派发/新开 child run。
+    assert_eq!(run_ids(&address, "root"), vec![run.clone()]);
+    assert_eq!(run_ids(&address, "mid"), vec![mid_run.clone()]);
+    assert_eq!(run_ids(&address, "end"), vec![end_run.clone()]);
+    assert_eq!(run_record(&address, &mid_run)["nodes"]["s2"]["attempts"], 1);
+    assert_eq!(
+        run_record(&address, &end_run)["nodes"]["ask"]["attempts"],
+        1
+    );
+}
+
+#[test]
+fn a_parallel_region_of_subflows_joins_each_reply() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let fan = json!({
+        "ir": "flow/2.0", "id": "fan", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{
+            "id": "q", "kind": "region", "mode": "parallel",
+            "body": {
+                "nodes": [
+                    {"id": "x", "kind": "value", "out": {"v": {"$from": "/input/base"}}},
+                    {"id": "y", "kind": "value",
+                     "out": {"v": {"$add": [{"$from": "/input/base"}, 1]}}}
+                ],
+                "edges": []
+            }
+        }], "edges": []}
+    });
+    let root = json!({
+        "ir": "flow/2.0", "id": "fanroot", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{
+            "id": "p", "kind": "region", "mode": "parallel",
+            "body": {
+                "nodes": [
+                    {"id": "left", "kind": "subflow", "flow": "fan",
+                     "in": {"base": 10}, "out": {"pair": {"$from": "/reply"}}},
+                    {"id": "right", "kind": "subflow", "flow": "fan",
+                     "in": {"base": 20}, "out": {"pair": {"$from": "/reply"}}}
+                ],
+                "edges": []
+            }
+        }], "edges": []}
+    });
+    assert_eq!(put_definition(&address, "fan", &fan).status, 200);
+    assert_eq!(put_definition(&address, "fanroot", &root).status, 200);
+    let started = start_run(&address, "fanroot", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(
+        finished["output"],
+        json!({
+            "left": {"pair": {"x": {"v": 10}, "y": {"v": 11}}},
+            "right": {"pair": {"x": {"v": 20}, "y": {"v": 21}}}
+        })
+    );
+    assert_eq!(finished["nodes"]["p"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["left"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["right"]["attempts"], 1);
+    assert_eq!(run_ids(&address, "fan").len(), 2);
+}
+
+#[test]
+fn a_wait_inside_a_subflow_region_survives_a_restart() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let end = json!({
+        "ir": "flow/2.0", "id": "wait-end", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{
+            "id": "box", "kind": "region", "mode": "sequence",
+            "body": {
+                "nodes": [
+                    {"id": "w", "kind": "wait", "for": {"signal": "go"}},
+                    {"id": "done", "kind": "value",
+                     "out": {"payload": {"$from": "/nodes/w/out"}, "box": true}}
+                ],
+                "edges": [{"from": "w", "to": "done"}]
+            },
+            "out": {"$from": "/nodes/done/out"}
+        }], "edges": []}
+    });
+    let root = json!({
+        "ir": "flow/2.0", "id": "wait-root", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{"id": "s", "kind": "subflow", "flow": "wait-end",
+                             "out": {"r": {"$from": "/reply"}}}], "edges": []}
+    });
+    assert_eq!(put_definition(&address, "wait-end", &end).status, 200);
+    assert_eq!(put_definition(&address, "wait-root", &root).status, 200);
+    let started = start_run(&address, "wait-root", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+
+    let paused = wait_for_pause(&sandbox, &address, &run, "wait", Some("go"));
+    let wait_id = wait_id_of(&paused);
+    let child_run = paused["child_run"].as_str().expect("child").to_string();
+    assert_eq!(paused["pause_node"], "s");
+
+    kill_and_restart(&mut sandbox);
+    let address = sandbox.wait_for_http();
+    let recovered = request_when_ready(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
+    assert_eq!(recovered.status, 200, "{}", recovered.body);
+    assert_eq!(recovered.body["status"], "paused");
+    assert_eq!(recovered.body["pause_reason"], "wait");
+    assert_eq!(recovered.body["signal"], "go");
+    assert_eq!(recovered.body["wait_id"], json!(wait_id));
+    assert_eq!(recovered.body["child_run"], json!(child_run));
+
+    let signalled = signal(&address, &run, &wait_id, json!({"amount": 7}));
+    assert_eq!(signalled.status, 202, "{}", signalled.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(
+        finished["output"],
+        json!({"r": {"payload": {"amount": 7}, "box": true}})
+    );
+    let child = run_record(&address, &child_run);
+    assert_eq!(child["nodes"]["w"]["attempts"], 1);
+    assert_eq!(child["nodes"]["done"]["attempts"], 1);
+}
+
+/// 节点/边参数端到端：parallel region 内两条边带 port、join=quorum(1)、
+/// 汇合后再走 human；断言精确聚合值与每节点 attempt。
+#[test]
+fn a_port_join_and_human_flow_runs_end_to_end() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let flow = json!({
+        "ir": "flow/2.0", "id": "params", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [
+            {"id": "p", "kind": "region", "mode": "parallel", "body": {
+                "nodes": [
+                    {"id": "left", "kind": "value", "out": {"v": 1}},
+                    {"id": "right", "kind": "value", "out": {"v": 2}},
+                    {"id": "joined", "kind": "value",
+                     "join": {"mode": "quorum", "n": 1},
+                     "out": {"sum": {"$add": [
+                         {"$from": "/nodes/left/out/v"},
+                         {"$from": "/nodes/right/out/v"}
+                     ]}}}
+                ],
+                "edges": [
+                    {"from": "left", "to": "joined", "port": "a"},
+                    {"from": "right", "to": "joined", "port": "b"}
+                ]
+            }},
+            {"id": "ask", "kind": "human", "form": {"schema": {
+                "type": "object", "required": ["ok"],
+                "additionalProperties": false,
+                "properties": {"ok": {"type": "boolean"}}
+            }}},
+            {"id": "done", "kind": "value", "out": {
+                "ok": {"$from": "/nodes/ask/out/ok"},
+                "sum": {"$from": "/nodes/p/out/sum"}
+            }}
+        ], "edges": [
+            {"from": "p", "to": "ask"},
+            {"from": "ask", "to": "done"}
+        ]}
+    });
+    assert_eq!(put_definition(&address, "params", &flow).status, 200);
+    let started = start_run(&address, "params", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let paused = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let wait_id = wait_id_of(&paused);
+    // parallel body 的默认输出是 root → 输出 的对象；joined 是 body sink。
+    let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"ok": true, "sum": 3}));
+    assert_eq!(finished["nodes"]["joined"]["attempts"], 1);
+    assert_eq!(finished["nodes"]["ask"]["attempts"], 1);
+}
+
+/// N15：父 run 暂停在下游 human、子 run 已终态时 clear 只删子 run 的
+/// journal + blob；父 run 自己的输出副本仍可读，继续后结果正确。
+#[test]
+fn clearing_a_terminal_child_removes_its_blobs_but_not_the_parent() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let child = json!({
+        "ir": "flow/2.0", "id": "big-child", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{"id": "big", "kind": "value",
+                             "out": {"text": "x".repeat(16 * 1024)}}], "edges": []}
+    });
+    let parent = json!({
+        "ir": "flow/2.0", "id": "big-parent", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [
+            {"id": "s", "kind": "subflow", "flow": "big-child",
+             "out": {"text": {"$from": "/reply/text"}}},
+            {"id": "ask", "kind": "human", "form": {"schema": {
+                "type": "object", "required": ["ok"],
+                "additionalProperties": false,
+                "properties": {"ok": {"type": "boolean"}}
+            }}},
+            {"id": "done", "kind": "value", "out": {
+                "ok": {"$from": "/nodes/ask/out/ok"},
+                "len": {"$len": {"$from": "/nodes/s/out/text"}}
+            }}
+        ], "edges": [
+            {"from": "s", "to": "ask"},
+            {"from": "ask", "to": "done"}
+        ]}
+    });
+    assert_eq!(put_definition(&address, "big-child", &child).status, 200);
+    assert_eq!(put_definition(&address, "big-parent", &parent).status, 200);
+    let started = start_run(&address, "big-parent", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let paused = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let wait_id = wait_id_of(&paused);
+    let child_run = run_ids(&address, "big-child");
+    assert_eq!(child_run.len(), 1);
+    let child_run = child_run[0].clone();
+    let child_record = run_record(&address, &child_run);
+    let digest = child_record["blob"]["id"]
+        .as_str()
+        .expect("child blob")
+        .strip_prefix("sha256:")
+        .expect("hex")
+        .to_string();
+    assert_eq!(
+        request(&address, "GET", &blob_url(&child_run, &digest), "", b"").status,
+        200
+    );
+
+    // clear 只删终态 run：子 run 被删，暂停的父 run 留在 skipped。
+    let cleared = request(&address, "DELETE", "/api/v1/runs", "", b"");
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert_eq!(
+        cleared.body["deleted"],
+        json!([child_run]),
+        "{}",
+        cleared.body
+    );
+    assert_eq!(cleared.body["skipped"], json!([run]), "{}", cleared.body);
+    assert_eq!(
+        request(
+            &address,
+            "GET",
+            &format!("/api/v1/runs/{child_run}"),
+            "",
+            b""
+        )
+        .status,
+        404
+    );
+    assert_eq!(
+        request(&address, "GET", &blob_url(&child_run, &digest), "", b"").status,
+        404
+    );
+    let still = run_record(&address, &run);
+    assert_eq!(still["status"], "paused");
+
+    let submitted = submit(&address, &run, &wait_id, json!({"ok": true}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"ok": true, "len": 16384}));
+}
+
+/// N16：子 run 已终态但父 run 还没结算 subflow 节点时 clear 删掉了子 journal。
+/// 父 run 重启恢复时必须落 `paused(interrupted)` 等 recover，不能崩也不能假装
+/// 子 run 还在；retry 开新 child 后可以走完。
+#[test]
+fn clearing_a_deleted_child_journal_pauses_the_parent_for_recovery() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let child = json!({
+        "ir": "flow/2.0", "id": "n16-child", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{
+            "id": "ask", "kind": "human",
+            "form": {"schema": {"type": "object", "properties": {}}},
+            "out": {"ok": true}
+        }], "edges": []}
+    });
+    let parent = json!({
+        "ir": "flow/2.0", "id": "n16-parent", "version": "1.0.0",
+        "contract": {}, "interface": {},
+        "graph": {"nodes": [{"id": "s", "kind": "subflow", "flow": "n16-child",
+                             "out": {"ok": {"$from": "/reply/ok"}}}], "edges": []}
+    });
+    assert_eq!(put_definition(&address, "n16-child", &child).status, 200);
+    assert_eq!(put_definition(&address, "n16-parent", &parent).status, 200);
+    let started = start_run(&address, "n16-parent", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let paused = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let child_run = paused["child_run"].as_str().expect("child").to_string();
+    assert_eq!(child_run, format!("{run}.s.1.n16-child"));
+
+    // clear 只删已结束 run；父 run 需要着的暂停 child 必须留在 skipped，
+    // 否则父 run 的恢复会失去续跑所需的 journal。
+    let cleared = request(&address, "DELETE", "/api/v1/runs", "", b"");
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert_eq!(cleared.body["deleted"], json!([]), "{}", cleared.body);
+    let skipped = cleared.body["skipped"].as_array().expect("skipped");
+    assert!(skipped.contains(&json!(run)), "{}", cleared.body);
+    assert!(skipped.contains(&json!(child_run)), "{}", cleared.body);
+    assert_eq!(run_record(&address, &run)["status"], "paused");
+    assert_eq!(run_record(&address, &child_run)["status"], "paused");
+
+    // 模拟 child 数据被外部清掉（clear 之外的运维误删 / 旧版本行为）：停掉
+    // daemon 后删 child run 目录，再重启。恢复驱动读不回 child 时父 run 必须
+    // 落 paused(interrupted) 等裁决，不能崩，也不能把「读不到」当「还暂停」。
+    sandbox
+        .daemon
+        .as_mut()
+        .expect("daemon")
+        .kill()
+        .expect("kill daemon");
+    if let Some(mut child) = sandbox.daemon.take() {
+        let _ = child.wait();
+    }
+    let runs_dir = sandbox.data.join("flow-runs-v4");
+    assert!(
+        runs_dir.join(format!("{child_run}.journal.meta")).is_file(),
+        "{}",
+        runs_dir.display()
+    );
+    let prefix = format!("{child_run}.");
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(&runs_dir).expect("runs dir") {
+        let path = entry.expect("entry").path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if name == child_run || name.starts_with(&prefix) {
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path).expect("remove child dir");
+            } else {
+                std::fs::remove_file(&path).expect("remove child file");
+            }
+            removed += 1;
+        }
+    }
+    assert!(removed >= 2, "child journal files removed: {removed}");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let recovered = wait_for_pause(&sandbox, &address, &run, "interrupted", None);
+    assert_eq!(recovered["pause_node"], "s");
+    assert!(recovered.get("child_run").is_none(), "{recovered}");
+
+    let retried = request(
+        &address,
+        "POST",
+        &format!("/api/v1/runs/{run}/recover"),
+        "application/json",
+        &body(&json!({"node": "s", "action": "retry"})),
+    );
+    assert_eq!(retried.status, 202, "{}", retried.body);
+    let repaused = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let new_child = repaused["child_run"]
+        .as_str()
+        .expect("new child")
+        .to_string();
+    assert_eq!(new_child, format!("{run}.s.2.n16-child"));
+    let new_wait = wait_id_of(&repaused);
+    let submitted = submit(&address, &run, &new_wait, json!({}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(finished["output"], json!({"ok": true}));
+    assert_eq!(finished["nodes"]["s"]["attempts"], 2);
+}

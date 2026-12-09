@@ -144,6 +144,10 @@ daemon，比纯 `Limits` 单测更接近用户报的「设置过小崩溃」。
 > `[profile.test] debug = 0` 试过：cargo 的 test profile 本来就不带 debuginfo（输出 `[unoptimized]`），
 > 二进制仍是 3.3 MB，串行/并行耗时没有可测变化，因此不保留该配置。
 
+flow 的节点参数、边、限制、恢复、prune/blob 与嵌套结构测试矩阵见
+[testing/flow-nesting-matrix.md](testing/flow-nesting-matrix.md)（#819）；每个参数格子都标了
+现有/新增/不支持与对应测试名。
+
 
 ```sh
 # L1 + L4（摘要输出：每个 target 一行，失败才打印尾部）
@@ -154,6 +158,8 @@ node tools/check.mjs full                   # 单测 8 线程，然后跑 integr
 node tools/check.mjs no-default             # 只编 --no-default-features 的 bin，警告预算 0
 node tools/check.mjs features               # 编译矩阵：default / lean / http / flow（Windows 另加 gui）
 node tools/check.mjs test flow::             # flow 定义/编译/引擎/journal/触发器单测（#726）
+# flow 参数 / 边 / 限制 / 恢复 / prune-blob / 嵌套的完整测试矩阵：#819
+# 见 docs/testing/flow-nesting-matrix.md（每个维度逐项给测试名、断言与覆盖状态）
 node tools/check.mjs --selftest             # target 发现 + 空目录 + feature 矩阵的注入测试
 node tools/check.mjs fmt                    # rustfmt --check 全仓（CI guardrails 同款）
 python3 tools/check_workflows.py --selftest # 工作流 YAML 门的注入测试：坏 YAML 必须红

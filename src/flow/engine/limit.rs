@@ -19,7 +19,7 @@ use super::{
 use crate::flow::compile::Plan;
 use crate::flow::doc::FlowDoc;
 use crate::flow::event::{EventKind, NodeFailed, NodeSucceeded, RunPaused};
-use crate::flow::journal::{Boundary, LimitHit};
+use crate::flow::journal::{Boundary, Error as JournalError, LimitHit};
 use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
 use crate::flow::runlog::RunLog;
 
@@ -270,4 +270,53 @@ fn require_journal_limit(view: &RunView) -> Result<(), EngineError> {
             view.run_id, view.status
         ),
     }))
+}
+
+/// 父 run 暂停在子 run 上时的推进入口。
+///
+/// 子 run 的 journal 读不回来（`flow.runs.clear` 删掉了已经终态的子 run，父 run
+/// 还没结算 subflow 节点，或运维误删）：不能再接上子 run，也不能把「读不到」
+/// 当成「子 run 还在」。按 ADR-0055「读不回 child」落 `paused(interrupted)`，
+/// 由操作员 `flow.runs.recover` 裁决；`retry` 会开新 attempt / 新 child，旧
+/// child 的数据已经不在了。child journal 仍在时走普通的 [`advance_child`]。
+///
+/// 只把 `NotFound` 归到这里；其它 journal 读取错误仍然 fail closed（基础设施
+/// 错误不能被伪装成可裁决的暂停）。
+pub(super) fn advance_child<R: CapabilityRouter>(
+    log: &mut RunLog,
+    doc: &FlowDoc,
+    router: &mut R,
+    env: &mut Drive<'_>,
+) -> Result<bool, EngineError> {
+    let Some(child_run) = log.view().child_run.clone() else {
+        return super::advance_child(log, doc, router, env);
+    };
+    if !matches!(log.store().read(&child_run), Err(JournalError::NotFound(_))) {
+        return super::advance_child(log, doc, router, env);
+    }
+    let node = log
+        .view()
+        .pause_node
+        .clone()
+        .ok_or_else(|| EngineError::Invalid("父 run 暂停没有 node".into()))?;
+    let now = env.clock.now_ms();
+    log.append(EventKind::RunResumed, now)
+        .map_err(EngineError::Log)?;
+    log.commit().map_err(EngineError::Log)?;
+    log.append(
+        EventKind::RunPaused(RunPaused {
+            reason: PauseReason::Interrupted,
+            node: Some(node),
+            wait_id: None,
+            form: None,
+            deadline_ms: None,
+            signal: None,
+            child_run: None,
+            child_wait_id: None,
+            journal_limit: None,
+        }),
+        now,
+    )?;
+    log.commit()?;
+    Ok(false)
 }

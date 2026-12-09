@@ -1113,3 +1113,12 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
     );
     assert!(!retried_after_recovery);
 }
+
+#[path = "nesting_tests.rs"]
+mod nesting_tests;
+
+#[path = "nesting_retention_tests.rs"]
+mod nesting_retention_tests;
+
+#[path = "parameter_matrix_tests.rs"]
+mod parameter_matrix_tests;

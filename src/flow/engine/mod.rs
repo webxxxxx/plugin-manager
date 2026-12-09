@@ -342,7 +342,7 @@ pub fn drive<R: CapabilityRouter>(
     let resolved = resolved_bindings(log, doc, router)?;
     let prepared = prepare(doc, &resolved, env.catalog)?;
     if log.view().status == RunStatus::Paused && log.view().child_run.is_some() {
-        if !advance_child(log, doc, router, env)? {
+        if !limit::advance_child(log, doc, router, env)? {
             return Ok(log.view().clone());
         }
         return execute(log, doc, plan, router, env, resolved, prepared);
