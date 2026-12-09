@@ -3906,7 +3906,7 @@ const CHECKS = [
       } catch (error) {
         multiple = error.message;
       }
-      if (!multiple.includes("先手动起 run 选 provider")) {
+      if (!multiple.includes("先手动执行一次选 provider")) {
         throw new Error("multiple providers are not refused with a manual-run hint");
       }
       let missing = "";
@@ -3915,7 +3915,7 @@ const CHECKS = [
       } catch (error) {
         missing = error.message;
       }
-      if (!missing.includes("先手动起 run 选 provider")) {
+      if (!missing.includes("先手动执行一次选 provider")) {
         throw new Error("a missing capability catalog is not refused with a manual-run hint");
       }
       const gather = functionBody(page, "gatherBindings");
@@ -3928,7 +3928,7 @@ const CHECKS = [
       if (!functionBody(page, "triggerFlowNow").includes("gatherBindings(definition, result[1])")) {
         throw new Error("立即触发 does not derive bindings from the definition");
       }
-      return "bindings 从 uses 推导：唯一 provider 预填、多/null 拒绝并提示先手动起 run，无外部调用传 {}";
+      return "bindings 从 uses 推导：唯一 provider 预填、多/null 拒绝并提示先手动执行一次，无外部调用传 {}";
     },
     mutate(page) {
       return page.replace(
