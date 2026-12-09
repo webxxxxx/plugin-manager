@@ -85,8 +85,6 @@
 .fv4-node:hover .fv4-box { stroke:#b9caf3; }
 .fv4-node.fv4-selected .fv4-box { stroke:var(--brand); stroke-width:2.2; }
 .fv4-node.fv4-has-issue .fv4-box { stroke:#e3b4b4; }
-.fv4-node.fv4-failed .fv4-box { stroke:var(--danger); stroke-width:2.6; }
-.fv4-node.fv4-active .fv4-box { stroke:#e0a100; stroke-width:2.2; }
 .fv4-node-kind { fill:var(--muted); font-size:10.5px; font-weight:600; }
 .fv4-node-id { fill:var(--text); font-family:var(--mono); font-size:13px; font-weight:650; }
 .fv4-node-sub { fill:var(--faint); font-family:var(--mono); font-size:10.5px; }

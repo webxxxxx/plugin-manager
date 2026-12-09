@@ -3717,15 +3717,25 @@ const CHECKS = [
         'data-role="map-draft"',
         "fv4-map-btn ok",
         "fv4-map-btn danger",
-        'title="引用 ',
+        "draft.pointer ? '引用 '",
+        "默认引用 /input",
       ]) {
         if (!draft.includes(needle)) throw new Error("草稿行没有复用改名行: " + needle);
       }
-      if (cssRule(page, ".fv4-map-draft")) throw new Error("草稿行还留着 36px 的旧样式");
+      const row = cssRule(page, ".fv4-map-item.fv4-map-key-edit");
+      if (!row || !/grid-template-columns:20px minmax\(0,1fr\) 20px 20px/.test(row)) {
+        throw new Error("草稿行没有复用改名行的一行网格");
+      }
       if (cssRule(page, ".fv4-map-draft-src")) throw new Error("来源提示还占第二行");
     },
     mutate(page) {
-      return page.replace("fv4-map-key-edit fv4-map-draft", "fv4-map-draft");
+      // 同时注入坏输入：草稿行不再复用改名行 + 网格退回旧的 26px 两行。
+      return page
+        .replace(
+          "grid-template-columns:20px minmax(0,1fr) 20px 20px;",
+          "grid-template-columns:minmax(0,1fr) 26px 26px;",
+        )
+        .replace("draft.pointer ? '引用 '", "draft.pointer || '引用 '");
     },
   },
   {
