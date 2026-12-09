@@ -164,6 +164,10 @@
 | `max_runs` | 4（配置） | 每 run 2.8–3.4 MB | **保留**；限制理由是 CPU/延迟，不是内存 |
 | 并行 step / 调用数 / loop items / cache / 事件缓冲 | — | v4 无消费方 | 从 §23.3 删除或改写成 v4 维度 |
 
+> 2026-12-09 落地（#814）：投影按 `VIEW_INLINE_BUDGET_BYTES`（512 KiB）把超出的
+> 内联输出转 blob + preview，`flow.runs.list` 改为摘要投影（不含输出）。
+> `output_inline_bytes` 因此保持现值，不需要降。
+
 ## 7. 未测与限制
 
 - 只测 Windows x86_64 release；WSL/Linux 未跑（本机没有可用的 Linux release 二进制）。

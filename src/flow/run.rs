@@ -117,6 +117,14 @@ pub struct NodeView {
 /// 文本，二次转义最坏翻倍，256 KiB 预算仍余量充足。
 pub const VIEW_PREVIEW_BUDGET_BYTES: usize = 256 * 1024;
 
+/// 单条 run 视图里内联输出的总预算：本机管理帧（1 MiB）的一半。
+///
+/// 内联输出和 preview 一起装进 `LOCAL_FRAME_MAX`（1 MiB，见
+/// `crate::wire::message::ipc`）：preview 预算 256 KiB，信封、节点表与错误还要
+/// 留余量，内联输出因此砍到 512 KiB。投影（`RunLog::append`）在写事件时就按
+/// 这个预算决定内联还是转 blob，所以视图从构造上就有界，不靠读端裁剪。
+pub const VIEW_INLINE_BUDGET_BYTES: usize = 512 * 1024;
+
 /// 由事件序列物化出来的 run 视图。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunView {
@@ -271,6 +279,20 @@ impl RunView {
                 used += preview.len();
                 node.preview = Some(preview);
             }
+        }
+    }
+
+    /// 列表投影：只留状态与 blob 引用，去掉输出与 preview。
+    ///
+    /// `flow.runs.list` 是 roster（状态、时间、触发来源），不是详情；一页几十条
+    /// 完整视图会把本机管理帧撑破。完整输出仍可从 `flow.runs.get` 或 blob
+    /// 端点读取，所以 `blob` 引用保留。
+    pub fn trim_for_list(&mut self) {
+        self.output = None;
+        self.preview = None;
+        for node in self.nodes.values_mut() {
+            node.output = None;
+            node.preview = None;
         }
     }
 }
