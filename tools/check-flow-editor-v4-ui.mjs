@@ -1363,19 +1363,31 @@ function run() {
       false,
       "the form does not mirror the dialog's rename row"
     );
+    assert.ok(
+      both.inspector.includes('data-role="map-key-name"'),
+      "the form key is always a text box (#889)"
+    );
     editState.cancelKeyEdit();
-    // 关掉弹框后，属性表单里的字段名也能点开改名（#879）。
+    // #889：属性表单的字段名是常驻文本框，回车/失焦提交；被拒时标红并还原。
     editState.closeMapDialog();
+    const formRow = editState.render().inspector;
+    assert.ok(formRow.includes('data-action="map-key-name"'), "the form key commits from its text box");
+    assert.ok(formRow.includes(">表达式<"), "the mode box shows short Chinese labels");
+    assert.equal(editState.renameMapKey(editNode.id, "in", "url2", ""), false, "empty name is rejected");
+    assert.ok(editState.error, "a rejected form rename reports an error");
     assert.ok(
-      editState.render().inspector.includes('data-action="map-key-edit"'),
-      "the form key is clickable"
+      editState.render().inspector.includes("fv4-flagged"),
+      "a rejected form rename flags the row"
     );
-    editState.editMapKey(editNode.id, "in", "url2");
+    assert.equal(editState.renameMapKey(editNode.id, "in", "url2", "url3"), true, "valid name renames");
+    assert.equal(editState.doc.node(editNode.id).in.url3.$from, "/input/url");
+    assert.equal(editState.doc.node(editNode.id).in.url2, undefined, "the old key is gone");
+    const formRenamed = editState.render().inspector;
+    assert.ok(formRenamed.includes('value="url3"'), "the text box shows the new name");
     assert.ok(
-      editState.render().inspector.includes('data-role="map-key-edit"'),
-      "the form row renames in place"
+      formRenamed.indexOf('data-key="url3"') < formRenamed.indexOf('data-key="other"'),
+      "the form keeps the row in place"
     );
-    editState.cancelKeyEdit();
     // 文档里还没有的 schema 字段点一下按名字预填「新增字段」草稿。
     editState.openMapDialog(editNode.id, "in");
     editState.editMapKey(editNode.id, "in", "timeout");

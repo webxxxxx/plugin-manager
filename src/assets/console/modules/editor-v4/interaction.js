@@ -430,21 +430,13 @@
     return this;
   };
 
-  /// 行内改字段名（#879）：属性表单与弹框共用一份状态，但**只在一个表面**
-  /// 渲染编辑行（#880）——两边同时渲染会让提交读到背后那份旧名字的输入框。
-  /// `surface` 不传时按「弹框正开着这个节点/字段」推断。文档里还没有的推导
-  /// 字段没有可改的东西，改成预填名字的「新增字段」草稿。
-  FlowV4EditorState.prototype.editMapKey = function (nodeId, section, key, surface) {
+  /// 弹框里点字段行改名（#879）：文档里已有的字段进编辑行；推导出来的字段
+  /// 没有可改的东西，改成预填名字的「新增字段」草稿。属性表单的字段名是常驻
+  /// 文本框（#889），不共用这份编辑状态。
+  FlowV4EditorState.prototype.editMapKey = function (nodeId, section, key) {
     var node = this.doc.node(nodeId);
     if (!node) return this;
     var mapping = isObject(node[section]) ? node[section] : {};
-    var dialog = this.mapDialog;
-    var where =
-      surface === 'dialog' || surface === 'form'
-        ? surface
-        : dialog && dialog.node === nodeId && dialog.section === section
-          ? 'dialog'
-          : 'form';
     this.mapDraft = null;
     if (mapping[key] === undefined) {
       this.beginMapField('');
@@ -452,7 +444,7 @@
       this.setMessage('字段 ' + key + ' 还没设置：确认后按这个名字新增');
       return this;
     }
-    this.keyEdit = { node: nodeId, section: section, from: key, name: key, surface: where };
+    this.keyEdit = { node: nodeId, section: section, from: key, name: key };
     this.setMessage('改字段名：' + key);
     return this;
   };
@@ -482,6 +474,23 @@
     var renamed = String(typed === undefined || typed === null ? '' : typed).trim();
     this.keyEdit = null;
     this.setMessage('字段已改名为 ' + renamed);
+    return true;
+  };
+
+  /// 属性表单里的字段名文本框（#889）：回车或失焦提交。被拒（空名/`$` 开头/
+  /// 重名）时把这一行标红并说明原因，重绘后输入框回到文档里的旧名字。
+  FlowV4EditorState.prototype.renameMapKey = function (nodeId, section, from, name) {
+    try {
+      this.doc.renameMappingKey(nodeId, section, from, name);
+    } catch (error) {
+      this.highlightField = section + '/' + from;
+      this.setMessage(String(error && error.message ? error.message : error), true);
+      return false;
+    }
+    var renamed = String(name === undefined || name === null ? '' : name).trim();
+    this.highlightField = '';
+    // 只改了首尾空格时文档没动，别再报一句「已改名」。
+    if (renamed !== from) this.setMessage('字段已改名为 ' + renamed);
     return true;
   };
 

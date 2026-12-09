@@ -358,6 +358,20 @@
     return true;
   }
 
+  /// 提交属性表单里的字段名文本框（#889）：改名成功或失败都重绘——失败的
+  /// 那次重绘把输入框还原成文档里的旧名字，并让这一行标红。
+  function commitMapKeyName(input) {
+    if (!input) return false;
+    var ok = state().renameMapKey(
+      input.getAttribute('data-node'),
+      input.getAttribute('data-section'),
+      input.getAttribute('data-key'),
+      input.value
+    );
+    refresh();
+    return ok;
+  }
+
   /// 用真实 DOM 坐标画参数映射连线与断线按钮；resize 时重绘。
   function drawMapWires() {
     var dialog = $('fv4MapDialog');
@@ -1012,6 +1026,9 @@
           target.value
         );
         refresh();
+      } else if (action === 'map-key-name') {
+        // 字段名常驻文本框（#889）：回车或失焦提交，走与弹框改名同一条模型路径。
+        commitMapKeyName(target);
       } else if (action === 'map-value') {
         var mapParsed = parseJsonField(target, target.getAttribute('data-mode') || 'expression');
         if (!mapParsed.ok) return;
@@ -1369,6 +1386,24 @@
         event.preventDefault();
         state().cancelMapField();
         render();
+        return;
+      }
+      var keyName =
+        event.target && event.target.matches
+          ? event.target.matches('input[data-role="map-key-name"]')
+          : false;
+      if (keyName && event.key === 'Enter') {
+        // 回车只负责离开输入框：change 由失焦（或回车本身）派发一次，别在这里
+        // 再提交一遍——旧元素还带着旧 data-key，二次改名会报「字段不存在」。
+        event.preventDefault();
+        event.target.blur();
+        return;
+      }
+      if (keyName && event.key === 'Escape') {
+        // 放弃这次输入：还原成文档里的旧名字再离开，不写文档。
+        event.preventDefault();
+        event.target.value = event.target.getAttribute('data-key');
+        event.target.blur();
         return;
       }
       var keyInput =
