@@ -3339,4 +3339,6 @@ mod pause_tests;
 mod frame_tests;
 
 #[cfg(test)]
+mod recursion_tests;
+#[cfg(test)]
 mod scheduler_tests;
