@@ -103,7 +103,14 @@ impl Face for ApiFace {
                 done.complete(self.flow_events());
             }
             Endpoint::RunEvents => {
+                #[cfg(feature = "flow")]
                 done.complete(self.run_events(&request, &matched));
+                #[cfg(not(feature = "flow"))]
+                done.complete(Exchange::Stream(Box::new(AssetStream::error(
+                    404,
+                    "not_found",
+                    "this build has no orchestration",
+                ))));
             }
             Endpoint::Login => {
                 done.complete(Exchange::Response(self.login(&request)));

@@ -21,9 +21,12 @@ use std::sync::Arc;
 
 use crate::platform::limits::{self, Derived, Limits, ResourceReport};
 use crate::platform::paths::Paths;
+#[cfg(any(feature = "http", feature = "flow"))]
 use crate::platform::profile::DeploymentCaps;
 use crate::platform::resources::{self, Machine, ProbePaths, ResourceProfile};
-use crate::platform::settings::{self, FlowSettings, Settings};
+#[cfg(any(feature = "http", feature = "flow"))]
+use crate::platform::settings::FlowSettings;
+use crate::platform::settings::{self, Settings};
 
 /// Everything the composition root derives from one `svcd.conf`: the parsed
 /// document, the file it came from, the directory set, the limits and the
@@ -45,8 +48,10 @@ pub struct Config {
     /// Bytes, shape and rewrites behind `limits`.
     pub resources: Arc<ResourceReport>,
     /// 部署档与档位上限：加载期检查、运行期预算都读这一份（#727）。
+    #[cfg(any(feature = "http", feature = "flow"))]
     pub deployment: DeploymentCaps,
     /// 按部署档夹取后的 flow 配置；`settings.flow()` 是 operator 写的原值。
+    #[cfg(any(feature = "http", feature = "flow"))]
     pub flow: FlowSettings,
     /// Migration messages for removed path keys and variables. The
     /// composition root logs them after the log sink exists.
@@ -138,13 +143,19 @@ impl Config {
             deployment,
             flow,
         } = limits::derive_with(&settings, resources);
+        // lean 构建既没有 http 也没有 flow，这两个派生值没有任何 reader，不存进
+        // `Config`（见结构体字段上的 cfg）。
+        #[cfg(not(any(feature = "http", feature = "flow")))]
+        let _ = (deployment, flow);
         Config {
             paths: Arc::new(paths),
             settings: Arc::new(settings),
             settings_path,
             limits: Arc::new(limits),
             resources: Arc::new(report),
+            #[cfg(any(feature = "http", feature = "flow"))]
             deployment,
+            #[cfg(any(feature = "http", feature = "flow"))]
             flow,
             warnings: Vec::new(),
             env,

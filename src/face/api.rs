@@ -37,6 +37,8 @@ mod config;
 mod disk;
 mod dispatch;
 mod flow;
+#[cfg(not(feature = "flow"))]
+mod flow_absent;
 mod installs;
 mod logs;
 mod mcp;

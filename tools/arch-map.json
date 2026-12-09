@@ -464,6 +464,7 @@
     "src/face/api/disk.rs": "face",
     "src/face/api/dispatch.rs": "face",
     "src/face/api/flow.rs": "face",
+    "src/face/api/flow_absent.rs": "face",
     "src/face/api/installs.rs": "face",
     "src/face/api/logs.rs": "face",
     "src/face/api/mcp.rs": "face",
