@@ -143,7 +143,11 @@
 .fv4-schema-add input { flex:1 1 auto; min-width:0; width:auto; }
 .fv4-schema-extra { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:11.5px; }
 .fv4-schema-row input[type="checkbox"], .fv4-schema-extra input { width:auto; }
-.fv4-map-key { grid-column:1 / -1; font-family:var(--mono); font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.fv4-map-key { grid-column:1 / -1; border:0; background:none; padding:2px 0; text-align:left; font-family:var(--mono); font-size:11.5px; color:inherit; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:text; }
+.fv4-map-key:hover { color:var(--brand); }
+/* 改名行（#879）：第一行名字输入，第二行两个按钮。 */
+.fv4-map-row.fv4-map-key-edit { grid-template-columns:minmax(0,1fr) 26px 26px; }
+.fv4-map-key-edit .fv4-map-key-input { grid-column:1 / -1; min-height:30px; }
 .fv4-map-add { display:flex; gap:6px; align-items:center; }
 .fv4-map-add input { flex:1 1 auto; min-width:0; }
 .fv4-mini { padding:0 8px; height:24px; font-size:12px; }
@@ -257,7 +261,11 @@
 .fv4-map-item.fv4-mapped { border-color:#b9caf3; }
 .fv4-map-item.fv4-map-over { border-color:var(--brand); background:var(--brand-soft); box-shadow:inset 0 0 0 1px rgba(37,99,235,.18); }
 .fv4-map-item.fv4-map-dragging { opacity:.55; }
-.fv4-map-item-target { grid-template-columns:20px minmax(0,1fr) auto; }
+.fv4-map-item-target { grid-template-columns:20px minmax(0,1fr) auto 22px; }
+.fv4-map-item-target.fv4-map-no-delete { grid-template-columns:20px minmax(0,1fr) auto; }
+.fv4-map-item.fv4-map-key-edit { grid-template-columns:minmax(0,1fr) 26px 26px; }
+.fv4-map-remove { display:flex; align-items:center; justify-content:center; width:20px; height:20px; padding:0; border:1px solid #e3e9f2; border-radius:6px; background:#fff; color:var(--muted); font:inherit; font-size:12px; line-height:1; cursor:pointer; }
+.fv4-map-remove:hover { border-color:var(--danger); color:var(--danger); }
 .fv4-map-icon { display:flex; align-items:center; justify-content:center; width:20px; height:20px; color:var(--muted); }
 .fv4-map-icon svg { width:13px; height:13px; }
 .fv4-map-icon[data-kind="nodes"] { color:var(--brand); }

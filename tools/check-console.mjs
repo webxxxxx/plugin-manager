@@ -3645,6 +3645,41 @@ const CHECKS = [
     },
   },
   {
+    id: "mapping-fields-rename-in-place-and-delete-on-purpose",
+    run(page) {
+      // #879：字段能点开改名（表单与弹框同一状态）、删除只走删除按钮，
+      // 断线只清引用不删字段。
+      const bind = functionBody(page, "bind");
+      for (const needle of [
+        'data-role="map-key-edit"',
+        "commitKeyEdit()",
+        "state().editMapKey(",
+        "state().cancelKeyEdit()",
+      ]) {
+        if (!bind.includes(needle)) throw new Error("字段改名没有接线: " + needle);
+      }
+      const controls = functionBody(page, "mapKeyEditControls");
+      for (const needle of ['data-role="map-key-edit"', 'data-action="map-key-commit"', 'data-action="map-key-cancel"']) {
+        if (!controls.includes(needle)) throw new Error("改名行缺了 " + needle);
+      }
+      const target = functionBody(page, "mapTargetRow");
+      if (!target.includes('data-action="map-remove"')) throw new Error("弹框字段行没有删除按钮");
+      const formRow = functionBody(page, "mappingRows");
+      if (!formRow.includes('data-action="map-key-edit"')) throw new Error("表单字段名不能点开改名");
+      // 断线只清引用：原型方法不是 function 声明，直接查整页那一行。
+      if (!page.includes("this.doc.setNodePath(dialog.node, [dialog.section, key], '');")) {
+        throw new Error("断开连线还在删字段");
+      }
+      return "字段可改名（含 out 指针搬移）、可单独删除，断线只清引用";
+    },
+    mutate(page) {
+      return page.replace(
+        "this.doc.setNodePath(dialog.node, [dialog.section, key], '');",
+        "this.doc.setNodePath(dialog.node, [dialog.section, key], undefined);",
+      );
+    },
+  },
+  {
     id: "map-dialog-rows-do-not-restyle-the-form-rows",
     run(page) {
       // #878：弹框行与属性表单的字段行各用一套类名；表单行第二行放模式/值/
