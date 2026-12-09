@@ -293,6 +293,15 @@
     }
   }
 
+  /// 收起表达式补全面板（#866）：点面板外、输入框失焦、整页重绘都走这里。
+  function hideExprSuggest() {
+    var box = $('fv4ExprSuggest');
+    if (!box) return;
+    box.hidden = true;
+    box.innerHTML = '';
+    if (EDITOR) EDITOR.exprTarget = null;
+  }
+
   /// 用真实 DOM 坐标画参数映射连线与断线按钮；resize 时重绘。
   function drawMapWires() {
     var dialog = $('fv4MapDialog');
@@ -349,6 +358,7 @@
 
   function render() {
     if (!EDITOR) return;
+    hideExprSuggest();
     canvasRectCache = null;
     // 整页重绘已经覆盖所有待画的局部，同时丢掉还在排队的合并请求。
     clearPaint();
@@ -522,8 +532,9 @@
         }
         return;
       }
-      if (!$('fv4ExprSuggest') || $('fv4ExprSuggest').hidden) {
-        // 点空白处收起补全。
+      var suggestBox = $('fv4ExprSuggest');
+      if (suggestBox && !suggestBox.hidden && !event.target.closest('.fv4-expr-suggest')) {
+        hideExprSuggest();
       }
       var mobileButton = event.target.closest('[data-mobile]');
       if (mobileButton) {
@@ -1196,14 +1207,25 @@
       setPane('fv4Catalog', viewOf().catalog(state()));
     });
 
+    document.addEventListener('focusout', function (event) {
+      var target = event.target;
+      if (!target || !target.matches || !target.matches('input,textarea')) return;
+      var next = event.relatedTarget;
+      if (next && next.closest && next.closest('.fv4-expr-suggest')) return;
+      global.setTimeout(hideExprSuggest, 120);
+    });
+
     document.addEventListener('keydown', function (event) {
-      if (!EDITOR || !EDITOR.state || $('fv4Editor').classList.contains('hidden')) return;
+      // 补全面板可能飘在编辑器关掉之后，Esc 先收它（#866）。
       if (event.key === 'Escape') {
-        var suggest = $('fv4ExprSuggest');
-        if (suggest && !suggest.hidden) {
-          suggest.hidden = true;
+        var openSuggest = $('fv4ExprSuggest');
+        if (openSuggest && !openSuggest.hidden) {
+          hideExprSuggest();
           return;
         }
+      }
+      if (!EDITOR || !EDITOR.state || $('fv4Editor').classList.contains('hidden')) return;
+      if (event.key === 'Escape') {
         var helpPanel = $('fv4ExprHelp');
         if (helpPanel && !helpPanel.hidden) {
           helpPanel.hidden = true;
