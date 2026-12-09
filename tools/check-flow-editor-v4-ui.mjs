@@ -1332,9 +1332,12 @@ function run() {
     assert.equal(JSON.stringify(editState.doc.node(editNode.id).in.url2), JSON.stringify({ $from: "/input/url" }));
     assert.equal(editState.doc.node(editNode.id).in.url, undefined, "the old key is gone");
     assert.equal(editState.keyEdit, null, "editing closes");
+    const renamedDialog = editState.render().mapDialog;
+    assert.ok(renamedDialog.includes('data-key="url2"'), "the dialog shows the new name");
+    // #881：原位换名——改名后的行仍排在原来那个邻居前面，不跳到末尾。
     assert.ok(
-      editState.render().mapDialog.includes('data-key="url2"'),
-      "the dialog shows the new name"
+      renamedDialog.indexOf('data-key="url2"') < renamedDialog.indexOf('data-key="other"'),
+      "rename keeps the row in place"
     );
     // #880：改名只在发起的那一面渲染输入框——两边同时渲染时，提交会读到
     // 背后表单里的同名旧值（DOM 里 #fv4Inspector 在 #fv4MapDialog 之前）。

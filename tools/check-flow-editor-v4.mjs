@@ -593,10 +593,12 @@ async function run() {
   mapDoc.addNode("value", { id: "consumer", out: { copy: { $from: "/nodes/producer/out/bonus" } } });
   mapDoc.setDocPath(["interface", "capability", "entry"], "producer");
   mapDoc.renameMappingKey("producer", "out", "bonus", "bounty");
+  // #881：原名占原位——`{a,b,c}` 中的 b 改名后键序还是 a、新名、c。
+  assert.deepEqual(plain(mapDoc.node("producer").out), { bounty: "x", other: "y" }, "rename keeps the position");
   assert.deepEqual(
-    plain(mapDoc.node("producer").out),
-    { other: "y", bounty: "x" },
-    "rename moves the field"
+    Object.keys(plain(mapDoc.node("producer").out)),
+    ["bounty", "other"],
+    "rename does not move the key to the end"
   );
   assert.equal(
     JSON.stringify(mapDoc.node("consumer").out.copy),

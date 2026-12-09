@@ -379,8 +379,14 @@
     if (next.charAt(0) === '$') throw new Error('字段名不能以 $ 开头');
     if (next === from) return node;
     if (mapping[next] !== undefined) throw new Error('字段 ' + next + ' 已存在');
-    mapping[next] = mapping[from];
-    delete mapping[from];
+    // 原位换名（#881）：`delete + 赋值` 会把键排到末尾，表单与弹框里的行顺序
+    // 会跟着跳；按原键序重建，只有名字变、位置不变。
+    var rebuilt = {};
+    Object.keys(mapping).forEach(function (key) {
+      if (key === from) rebuilt[next] = mapping[from];
+      else rebuilt[key] = mapping[key];
+    });
+    node[section] = rebuilt;
     this.dirty = true;
     if (section === 'out') {
       var oldPrefix = '/nodes/' + id + '/out/' + from;
