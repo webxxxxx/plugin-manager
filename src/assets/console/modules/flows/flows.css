@@ -78,7 +78,8 @@
 .run-nodes { width:100%; border-collapse:collapse; }
 /* 节点表按逻辑节点聚合后的滚动容器与执行次数按钮（#830）。 */
 .run-nodes-wrap { overflow-y:auto; }
-.run-node-runs { display:flex; flex-wrap:wrap; gap:4px; }
+.run-node-runs { display:flex; flex-wrap:wrap; gap:4px; align-items:center; min-height:22px; }
+.run-nodes td.run-node-runs { vertical-align:middle; }
 .run-node-run { min-width:24px; height:22px; padding:0 6px; border:1px solid var(--line); border-radius:7px; background:#fbfcfe; color:#41506a; font-family:var(--mono); font-size:11px; cursor:pointer; }
 .run-node-run.ok { border-color:#cddfd1; background:#f2fbf4; color:#2f6b3d; }
 .run-node-run.bad { border-color:#f0cfcf; background:var(--danger-soft); color:#8f2f2f; }
@@ -90,7 +91,7 @@
 .run-node-retry svg { width:14px; height:14px; }
 .run-nodes th, .run-nodes td { padding:5px 8px; border-bottom:1px solid var(--line-soft); text-align:left; vertical-align:top; font-size:12px; }
 .run-nodes th { color:var(--faint); font-size:11px; font-weight:600; }
-.run-node-id { font-family:var(--mono); font-size:11.5px; overflow-wrap:anywhere; }
+.run-node-id { font-family:var(--mono); font-size:11.5px; white-space:nowrap; max-width:220px; overflow:hidden; text-overflow:ellipsis; }
 .run-node-attempts { color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .preview { margin-top:6px; padding:6px 9px; border:1px solid var(--line-soft); border-radius:8px; background:#fafbfe; font-family:var(--mono); font-size:11.5px; color:#41506a; white-space:pre-wrap; overflow-wrap:anywhere; }
 /* 详情页输出只露 5 行；溢出时由 mountOutputClamps 补「查看完整输出」（#825）。
