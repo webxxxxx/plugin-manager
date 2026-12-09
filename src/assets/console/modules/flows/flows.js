@@ -2320,9 +2320,9 @@ function fullOutputButton(run, blob) {
 
 // 详情页输出只露 5 行（#825）：限高由 CSS 做，挂载后测量真实溢出，
 // 溢出才补「查看完整输出」按钮；单行超长折行同样算没显示全。
-// 大输出只把前 4000 字符放进 DOM：完整文本留在元素的 JS 属性里，点
-// 「查看完整输出」再展示（#838）。CSS 的 5 行裁剪仍是第二道保险。
-const CLAMP_PREVIEW_CHARS = 4000;
+// 大输出只把前 500 字符放进 DOM：完整文本留在元素的 JS 属性里，点
+// 「查看完整输出」再展示（#838/#839）。CSS 的 5 行裁剪仍是第二道保险。
+const CLAMP_PREVIEW_CHARS = 500;
 
 function clampedPreview(text, options) {
   const settings = options || {};

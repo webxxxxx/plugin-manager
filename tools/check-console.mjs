@@ -3896,6 +3896,9 @@ const CHECKS = [
     run(page) {
       // 大输出只把前 4000 字符放进 DOM，完整文本留在 JS 属性里（#838）。
       const preview = functionBody(page, "clampedPreview");
+      if (!page.includes("const CLAMP_PREVIEW_CHARS = 500;")) {
+        throw new Error("预览截断阈值不是 500 字符");
+      }
       for (const needle of [
         "CLAMP_PREVIEW_CHARS",
         "slice(0, CLAMP_PREVIEW_CHARS)",
