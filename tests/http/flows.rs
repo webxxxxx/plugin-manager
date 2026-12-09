@@ -1623,6 +1623,40 @@ fn a_corrupt_definition_can_still_be_deleted() {
     assert_eq!(definition(&address, "broken").status, 404);
 }
 
+/// 定义文件已经不存在时 DELETE 是 404，且不能顺手清掉同 id 的孤儿 run。
+#[test]
+fn a_missing_definition_does_not_delete_its_orphan_runs() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "hello", &task_flow("hello"), None).status,
+        200
+    );
+    let started = start_run(&address, "hello", svcd("services@0"));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &run, "succeeded");
+
+    fs::remove_file(sandbox.data.join("flows").join("hello.json"))
+        .expect("remove definition outside the API");
+    let missing = request(&address, "DELETE", "/api/v1/flows/hello", "", b"");
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        200
+    );
+    assert!(
+        sandbox
+            .data
+            .join("run")
+            .join("flow")
+            .join(format!("{run}.journal.meta"))
+            .is_file(),
+        "孤儿 run 的 journal 不该被 404 顺手删掉"
+    );
+}
+
 /// 有未结束的 run 时删除定义被拒绝：定义与 run 都不动；取消后再删成功。
 #[test]
 fn deleting_a_definition_with_an_unfinished_run_is_refused() {
