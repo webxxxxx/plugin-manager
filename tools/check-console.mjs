@@ -4197,9 +4197,10 @@ const CHECKS = [
       if (nodes.indexOf("source.pruned") > nodes.indexOf("source.blob")) {
         throw new Error("pruned 分支必须排在 blob 分支之前");
       }
+      // #868：run 输出区不再显示「保留策略删除」汇总提示。
       const result = functionBody(page, "runResult");
-      if (!result.includes("run.pruned") || !result.includes("输出已按保留策略删除")) {
-        throw new Error("运行详情没有显示保留策略提示");
+      if (result.includes("保留策略")) {
+        throw new Error("运行详情又出现了保留策略汇总提示");
       }
       return "被 prune 的输出显示保留策略提示与 preview，不再提供完整输出按钮";
     },

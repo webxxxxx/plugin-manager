@@ -2779,9 +2779,6 @@ function runResult(run) {
   if (!run.error && !run.blob && !run.preview) {
     section.appendChild(flowEl('p', 'run-empty', 'run 还没有输出。'));
   }
-  if (run.pruned) {
-    section.appendChild(flowEl('p', 'run-note', '部分节点的输出已按保留策略删除（只保留 preview）；run 最终输出不受影响。'));
-  }
   if (run.partial) {
     const counts = failureCounts(run);
     section.appendChild(flowEl('p', 'run-note', '部分成功：' + counts.failed + ' 个步骤失败、' + counts.skipped + ' 个跳过。'));
