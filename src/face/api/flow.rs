@@ -337,11 +337,7 @@ impl ApiFace {
     /// `{"kind":"blob","digest":"..."}`，前端再走 `/blobs/{digest}`——复用现有
     /// 静态文件服务，不另造媒体端点。`node` 缺省时取 run 的最终输出。
     pub(super) fn flow_run_content(&self, call: &ApiCall<'_>) -> Response {
-        use crate::flow::journal::{JournalConfig, JournalStore};
-        let store = JournalStore::new(
-            &self.config.paths.flow_runs_dir(),
-            JournalConfig::from_flow(&self.config.flow),
-        );
+        let store = support::run_journal_store(&self.config);
         let run = call.param("id");
         let node = support::query_value(call.query(), "node");
         let view = match crate::flow::runlog::replay(&store, &run) {
@@ -356,7 +352,15 @@ impl ApiFace {
             None => (view.output.clone(), view.blob.clone()),
         };
         if let Some(blob) = blob {
-            return Response::json(200, &json!({"kind": "blob", "digest": blob.id}));
+            // 弹框要显示字节数（#863）：blob 大小只有读 metadata 才知道。
+            let bytes = store
+                .blob_file(&run, &blob.id)
+                .map(|(_, metadata)| metadata.len())
+                .unwrap_or(0);
+            return Response::json(
+                200,
+                &json!({"kind": "blob", "digest": blob.id, "bytes": bytes}),
+            );
         }
         match output {
             Some(value) => Response::json(200, &json!({"kind": "json", "value": value})),
@@ -372,11 +376,8 @@ impl ApiFace {
     /// 响应走 `SendFile` 流式发送（blob 可能很大，face 不整块读进内存）；
     /// 打不开文件时才回错误响应。
     pub(super) fn flow_run_blob(&self, call: &ApiCall<'_>) -> Exchange {
-        use crate::flow::journal::{Error as JournalError, JournalConfig, JournalStore};
-        let store = JournalStore::new(
-            &self.config.paths.flow_runs_dir(),
-            JournalConfig::from_flow(&self.config.flow),
-        );
+        use crate::flow::journal::Error as JournalError;
+        let store = support::run_journal_store(&self.config);
         match store.blob_file(&call.param("id"), &call.param("digest")) {
             Ok((path, metadata)) => {
                 Exchange::Stream(Box::new(AssetStream::json_blob(&path, &metadata)))

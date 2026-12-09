@@ -3893,16 +3893,17 @@ const CHECKS = [
     id: "run-output-preview-is-clamped-to-five-lines",
     run(page) {
       // 输出只露 5 行，溢出才补「查看完整输出」；blob 的完整读取按钮保留。
-      const nodes = functionBody(page, "nodeOutputCell");
+      // 输出级联收在 appendOutputBlocks 里（#863）。
+      const nodes = functionBody(page, "appendOutputBlocks");
       for (const needle of [
-        "clampedPreview(node.preview",
-        "node.truncated",
+        "clampedPreview(source.preview",
+        "source.truncated",
       ]) {
         if (!nodes.includes(needle)) throw new Error("a node output is not clamped: " + needle);
       }
       const result = functionBody(page, "runResult");
-      for (const needle of ["clampedPreview(run.preview", "run.truncated"]) {
-        if (!result.includes(needle)) throw new Error("the run output is not clamped: " + needle);
+      if (!result.includes("appendOutputBlocks(section, run, run")) {
+        throw new Error("the run output is not clamped");
       }
       const detail = functionBody(page, "renderRunDetail");
       if (!detail.includes("mountOutputClamps(body)")) {
@@ -3929,12 +3930,14 @@ const CHECKS = [
     id: "large-previews-are-truncated-before-render",
     run(page) {
       // 后端只给 500 字符预览 + truncated 标记；前端按需走 content 接口（#840）。
-      const output = functionBody(page, "nodeOutputCell");
-      for (const needle of ["node.preview", "node.truncated", "fullNodeContentButton(run, nodeId)"]) {
-        if (!output.includes(needle)) throw new Error("nodeOutputCell lost " + needle);
+      // 输出级联收在 appendOutputBlocks 里（#863），页面与 run 输出共用它。
+      const output = functionBody(page, "appendOutputBlocks");
+      for (const needle of ["source.preview", "source.truncated", "fullNodeContentButton(run, nodeId)"]) {
+        if (!output.includes(needle)) throw new Error("appendOutputBlocks lost " + needle);
       }
       const result = functionBody(page, "runResult");
-      for (const needle of ["run.preview", "run.truncated", "fullNodeContentButton(run, null)"]) {
+      // run.preview / run.truncated 在共享级联里读（source.*），这里只查接线。
+      for (const needle of ["appendOutputBlocks(section, run, run"]) {
         if (!result.includes(needle)) throw new Error("runResult lost " + needle);
       }
       const open = functionBody(page, "openFullNodeContent");
@@ -3954,7 +3957,8 @@ const CHECKS = [
       return "后端 500 字符预览 + truncated，前端按需 content 接口，媒体 URL 渲染";
     },
     mutate(page) {
-      return page.replace("    if (node.truncated) cell.appendChild(fullNodeContentButton(run, nodeId));\n", "");
+      // 把共享级联里的 truncated 按钮去掉，页面必须红。
+      return page.replace("    if (source.truncated) container.appendChild(fullNodeContentButton(run, nodeId));\n", "");
     },
   },
   {
@@ -4026,8 +4030,8 @@ const CHECKS = [
       if (!button.includes("openNodeRunDialog(")) {
         throw new Error("执行次数按钮没有打开单次输出");
       }
-      const output = functionBody(page, "nodeOutputCell");
-      if (!output.includes("node.error") || !output.includes("clampedPreview(")) {
+      const output = functionBody(page, "appendOutputBlocks");
+      if (!output.includes("source.error") || !output.includes("clampedPreview(")) {
         throw new Error("普通节点没有保持内联输出");
       }
       const logical = functionBody(page, "logicalNodeId");
@@ -4105,15 +4109,15 @@ const CHECKS = [
         if (!nodes.includes(needle)) throw new Error("the node table lost " + needle);
       }
       const record = functionBody(page, "openNodeRunDialog");
-      for (const needle of ["node.error.detail", "flowEl('div', 'preview bad'"]) {
-        if (!record.includes(needle)) throw new Error("the node output dialog lost " + needle);
+      if (!record.includes("appendOutputBlocks(dialog.body")) {
+        throw new Error("the node output dialog lost its shared output blocks");
       }
-      const output = functionBody(page, "nodeOutputCell");
-      for (const needle of ["node.error.detail", "flowEl('div', 'preview bad'"]) {
+      const output = functionBody(page, "appendOutputBlocks");
+      for (const needle of ["source.error.detail", "flowEl('div', 'preview bad'"]) {
         if (!output.includes(needle)) throw new Error("the inline node output lost " + needle);
       }
       const result = functionBody(page, "runResult");
-      for (const needle of ["run.error", "run.output", "clampedPreview("]) {
+      for (const needle of ["run.error", "appendOutputBlocks(section, run, run"]) {
         if (!result.includes(needle)) throw new Error("the run result lost " + needle);
       }
       return "the run detail projects nodes, per-node errors, the final output and the run error";
@@ -4128,13 +4132,13 @@ const CHECKS = [
   {
     id: "run-blob-output-shows-preview",
     run(page) {
-      const nodes = functionBody(page, "nodeOutputCell");
-      for (const needle of ["node.blob", "node.preview", "fullOutputButton(run, node.blob)"]) {
-        if (!nodes.includes(needle)) throw new Error("节点输出没有走 blob 投影：" + needle);
+      const nodes = functionBody(page, "appendOutputBlocks");
+      for (const needle of ["source.blob", "source.preview", "fullOutputButton(run, source.blob)"]) {
+        if (!nodes.includes(needle)) throw new Error("共享输出级联没有走 blob 投影：" + needle);
       }
       const result = functionBody(page, "runResult");
-      for (const needle of ["run.blob", "run.preview", "fullOutputButton(run, run.blob)"]) {
-        if (!result.includes(needle)) throw new Error("run 输出没有走 blob 投影：" + needle);
+      for (const needle of ["appendOutputBlocks(section, run, run"]) {
+        if (!result.includes(needle)) throw new Error("run 输出没有走共享级联：" + needle);
       }
       const open = functionBody(page, "openFullOutput");
       for (const needle of ["/blobs/", "blobDigest(blob)", "encodeURIComponent(digest)"]) {
@@ -4143,19 +4147,35 @@ const CHECKS = [
       return "blob 投影只显示 preview，完整输出按需从 run 的 /blobs 端点读取";
     },
     mutate(page) {
-      return page.replace("fullOutputButton(run, node.blob)", "fullOutputButton(run, null)");
+      return page.replace("fullOutputButton(run, source.blob)", "fullOutputButton(run, null)");
+    },
+  },
+  {
+    // #840 / #863：blob 里的图片/视频也要能渲染，不能一律塞进 <pre>。
+    id: "blob-media-still-renders",
+    run(page) {
+      const open = functionBody(page, "openFullOutput");
+      for (const needle of ["mediaKindOf(value)", "openContentValue(", "blob.bytes"]) {
+        if (!open.includes(needle)) throw new Error("openFullOutput lost " + needle);
+      }
+      if (!page.includes("openFullOutput(run, { id: payload.digest, bytes: payload.bytes")) {
+        throw new Error("content 的 blob 分支没把 bytes 传下去");
+      }
+    },
+    mutate(page) {
+      return page.replace("if (mediaKindOf(value)) {", "if (false) {");
     },
   },
   {
     id: "pruned-output-shows-retention-notice",
     run(page) {
-      const nodes = functionBody(page, "nodeOutputCell");
-      for (const needle of ["node.pruned", "输出已按保留策略删除"]) {
+      const nodes = functionBody(page, "appendOutputBlocks");
+      for (const needle of ["source.pruned", "输出已按保留策略删除"]) {
         if (!nodes.includes(needle)) throw new Error("内联输出没有处理保留策略: " + needle);
       }
       // prune 分支必须排在 blob 分支之前，否则会先画「查看完整输出」按钮，
       // 点下去只能打到 404（文件已删，#801）。
-      if (nodes.indexOf("node.pruned") > nodes.indexOf("node.blob")) {
+      if (nodes.indexOf("source.pruned") > nodes.indexOf("source.blob")) {
         throw new Error("pruned 分支必须排在 blob 分支之前");
       }
       const result = functionBody(page, "runResult");

@@ -384,6 +384,17 @@ pub(crate) fn decode(value: &str) -> String {
     http::percent_decode(value, true)
 }
 
+/// `/content` 与 `/blobs` 都只读 journal 目录；store 的构造收在这里（#863）。
+pub fn run_journal_store(
+    config: &crate::platform::config::Config,
+) -> crate::flow::journal::JournalStore {
+    use crate::flow::journal::{JournalConfig, JournalStore};
+    JournalStore::new(
+        &config.paths.flow_runs_dir(),
+        JournalConfig::from_flow(&config.flow),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

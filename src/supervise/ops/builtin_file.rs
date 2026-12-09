@@ -174,12 +174,11 @@ fn read(roots: &[PathBuf], arguments: &Value) -> Result<Value, Failure> {
     let at_end = offset.saturating_add(bytes.len() as u64) >= metadata.len();
     let text = match String::from_utf8(bytes) {
         Ok(text) => text,
-        // 只有「窗口没到文件尾」才可能是截断了一个字符，回退到有效前缀。
-        Err(error) if !at_end => {
+        // 只有「窗口没到文件尾」且错误出现在窗口末尾（截断了字符）时才回退；
+        // 窗口中间的真非法字节仍必须报错（#844 / #863）。
+        Err(error) if !at_end && error.utf8_error().error_len().is_none() => {
+            let valid = error.utf8_error().valid_up_to();
             let bytes = error.into_bytes();
-            let valid = std::str::from_utf8(&bytes)
-                .map(|_| bytes.len())
-                .unwrap_or_else(|error| error.valid_up_to());
             if valid == 0 {
                 return Err(failure("file is not valid UTF-8"));
             }
@@ -427,6 +426,28 @@ mod tests {
         )
         .expect("rest");
         assert_eq!(rest["text"], json!("好世界"));
+    }
+
+    #[test]
+    fn read_rejects_invalid_utf8_inside_the_window() {
+        let dir = TempDir::new();
+        let root = root(&dir);
+        write(
+            std::slice::from_ref(&root),
+            &json!({"path": "bad.txt", "text": "abcdef"}),
+        )
+        .expect("write");
+        // 把第 3 个字节换成 0xFF：坏字节在窗口中间，不是被窗口截断的字符。
+        let path = root.join("bad.txt");
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes[2] = 0xFF;
+        std::fs::write(&path, &bytes).expect("rewrite");
+        let error = read(
+            std::slice::from_ref(&root),
+            &json!({"path": "bad.txt", "offset": 0, "limit": 4}),
+        )
+        .expect_err("真非法字节必须报错");
+        assert!(error.detail.contains("not valid UTF-8"), "{}", error.detail);
     }
 
     #[test]

@@ -2352,6 +2352,12 @@ function openFullOutput(run, blob) {
   const digest = blobDigest(blob);
   if (!digest) return;
   api('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/blobs/' + encodeURIComponent(digest)).then(function (value) {
+    // blob 里的值可能是图片/视频 URL（#840）：大输出走 blob 以后也要能渲染，
+    // 不能一律塞进 <pre>。
+    if (mediaKindOf(value)) {
+      openContentValue('完整输出', value);
+      return;
+    }
     const dialog = openDialog({
       title: '完整输出',
       hint: (blob.bytes || 0) + ' 字节（完整值只按需读取，列表里只保留 preview）。',
@@ -2418,7 +2424,7 @@ function openFullNodeContent(run, nodeId) {
       return;
     }
     if (payload.kind === 'blob') {
-      openFullOutput(run, { id: payload.digest });
+      openFullOutput(run, { id: payload.digest, bytes: payload.bytes || 0 });
       return;
     }
     openContentValue(nodeId ? '节点 ' + nodeId + ' 输出' : 'run 输出', payload.value);
@@ -2564,25 +2570,36 @@ function isLoopGroup(entries, logical) {
 }
 
 // 普通节点的输出单元格：错误/保留策略/blob/内联输出，与 #825/#829 一致。
-function nodeOutputCell(run, nodeId, node) {
-  const cell = flowEl('td');
-  if (node.error) {
-    cell.appendChild(flowEl('div', 'preview bad', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
-  } else if (node.pruned) {
-    cell.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
-    if (node.preview) {
-      cell.appendChild(clampedPreview(node.preview, {
+// 输出块（#840 / #863）：错误 / 保留策略 / blob / preview 一条级联。节点表、
+// 单次执行弹框与 run 输出共用它，免得同一套判断写三遍。
+function appendOutputBlocks(container, run, source, options) {
+  const settings = options || {};
+  const nodeId = settings.nodeId || null;
+  if (source.error) {
+    container.appendChild(flowEl('div', 'preview bad', (source.error.class ? source.error.class + '：' : '') + (source.error.detail || '')));
+  } else if (source.pruned) {
+    container.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
+    if (source.preview) {
+      container.appendChild(clampedPreview(source.preview, {
         button: '查看保留的输出',
         title: '保留的输出'
       }));
     }
-  } else if (node.blob) {
-    cell.appendChild(clampedPreview(node.preview || '', { noButton: true }));
-    cell.appendChild(fullOutputButton(run, node.blob));
-  } else if (node.preview) {
+  } else if (source.blob) {
+    container.appendChild(clampedPreview(source.preview || '', { noButton: true }));
+    container.appendChild(fullOutputButton(run, source.blob));
+  } else if (source.preview) {
     // 后端只给前 500 字符预览（#840）；truncated 时按钮按需取完整内容。
-    cell.appendChild(clampedPreview(node.preview, node.truncated ? { noButton: true } : undefined));
-    if (node.truncated) cell.appendChild(fullNodeContentButton(run, nodeId));
+    container.appendChild(clampedPreview(source.preview, source.truncated ? { noButton: true } : undefined));
+    if (source.truncated) container.appendChild(fullNodeContentButton(run, nodeId));
+  }
+  return container;
+}
+
+function nodeOutputCell(run, nodeId, node) {
+  const cell = flowEl('td');
+  if (node.error || node.pruned || node.blob || node.preview) {
+    appendOutputBlocks(cell, run, node, { nodeId: nodeId });
   } else {
     cell.textContent = '--';
   }
@@ -2666,23 +2683,8 @@ function openNodeRunDialog(run, entry, ordinal) {
   metaField(meta, '状态', NODE_STATE_TEXT[node.state] || node.state);
   metaField(meta, '尝试', String(node.attempts || 0));
   dialog.body.appendChild(meta);
-  if (node.error) {
-    dialog.body.appendChild(flowEl('div', 'preview bad', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
-  } else if (node.pruned) {
-    dialog.body.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
-    if (node.preview) {
-      dialog.body.appendChild(clampedPreview(node.preview, {
-        button: '查看保留的输出',
-        title: '保留的输出'
-      }));
-    }
-  } else if (node.blob) {
-    dialog.body.appendChild(clampedPreview(node.preview || '', { noButton: true }));
-    dialog.body.appendChild(fullOutputButton(run, node.blob));
-  } else if (node.preview) {
-    dialog.body.appendChild(clampedPreview(node.preview, node.truncated ? { noButton: true } : undefined));
-    if (node.truncated) dialog.body.appendChild(fullNodeContentButton(run, entry.id));
-  } else {
+  appendOutputBlocks(dialog.body, run, node, { nodeId: entry.id });
+  if (!node.error && !node.pruned && !node.blob && !node.preview) {
     dialog.body.appendChild(flowEl('p', 'run-empty', '还没有输出。'));
   }
   mountOutputClamps(dialog.body);
@@ -2703,17 +2705,9 @@ function failureCounts(run) {
 function runResult(run) {
   const section = flowEl('section', 'run-section');
   section.appendChild(flowEl('h3', 'run-section-title', '输出'));
-  if (run.blob) {
-    section.appendChild(clampedPreview(run.preview || '', { noButton: true }));
-    section.appendChild(fullOutputButton(run, run.blob));
-  } else if (run.preview) {
-    section.appendChild(clampedPreview(run.preview, run.truncated ? { noButton: true } : undefined));
-    if (run.truncated) section.appendChild(fullNodeContentButton(run, null));
-  }
-  if (run.error) {
-    section.appendChild(flowEl('div', 'preview bad', (run.error.class ? run.error.class + '：' : '') + (run.error.detail || '')));
-  }
-  if (!run.blob && (run.output === undefined || run.output === null) && !run.error) {
+  appendOutputBlocks(section, run, run, { nodeId: null });
+  // `wire()` 恒清空 output（#840），空态只能看 preview/blob/error 三个投影字段。
+  if (!run.error && !run.blob && !run.preview) {
     section.appendChild(flowEl('p', 'run-empty', 'run 还没有输出。'));
   }
   if (run.pruned) {

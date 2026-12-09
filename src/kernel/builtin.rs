@@ -232,7 +232,11 @@ impl Service {
                     "properties": {
                         "path": {"type": "string"},
                         "offset": {"type": "integer", "minimum": 0},
-                        "limit": {"type": "integer"}
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "0（缺省）读到文件尾；>0 只读这么多字节"
+                        }
                     },
                     "required": ["path"]
                 }),
@@ -458,7 +462,11 @@ mod tests {
                 "properties": {
                     "path": {"type": "string"},
                     "offset": {"type": "integer", "minimum": 0},
-                    "limit": {"type": "integer"}
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "0（缺省）读到文件尾；>0 只读这么多字节"
+                    }
                 },
                 "required": ["path"]
             }))

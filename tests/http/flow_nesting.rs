@@ -7,14 +7,7 @@
 
 use super::*;
 
-fn view_output(view: &Value) -> Value {
-    if let Some(preview) = view["preview"].as_str() {
-        if let Ok(value) = serde_json::from_str(preview) {
-            return value;
-        }
-    }
-    view["output"].clone()
-}
+use super::support::view_output;
 
 fn body(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).expect("json body")

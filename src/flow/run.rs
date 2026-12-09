@@ -352,17 +352,12 @@ impl RunView {
         for node in view.nodes.values_mut() {
             wire_node(node);
         }
-        if let Some(output) = view.output.take() {
-            let text = serde_json::to_string(&output).unwrap_or_default();
-            view.truncated = text.chars().count() > WIRE_PREVIEW_CHARS;
-            view.preview = Some(truncate_chars(&text, WIRE_PREVIEW_CHARS));
-        } else if let Some(preview) = view.preview.take() {
-            view.truncated = preview.chars().count() > WIRE_PREVIEW_CHARS;
-            view.preview = Some(truncate_chars(&preview, WIRE_PREVIEW_CHARS));
-        }
-        if view.blob.is_some() {
-            view.truncated = true;
-        }
+        clamp_preview(
+            &mut view.output,
+            &mut view.preview,
+            view.blob.as_ref(),
+            &mut view.truncated,
+        );
         view.settle_timer_wait();
         view
     }
@@ -376,16 +371,32 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 fn wire_node(node: &mut NodeView) {
-    if let Some(output) = node.output.take() {
-        let text = serde_json::to_string(&output).unwrap_or_default();
-        node.truncated = text.chars().count() > WIRE_PREVIEW_CHARS;
-        node.preview = Some(truncate_chars(&text, WIRE_PREVIEW_CHARS));
-    } else if let Some(preview) = node.preview.take() {
-        node.truncated = preview.chars().count() > WIRE_PREVIEW_CHARS;
-        node.preview = Some(truncate_chars(&preview, WIRE_PREVIEW_CHARS));
+    clamp_preview(
+        &mut node.output,
+        &mut node.preview,
+        node.blob.as_ref(),
+        &mut node.truncated,
+    );
+}
+
+/// 大输出只留前 [`WIRE_PREVIEW_CHARS`] 个字符并标 `truncated`：run 视图与
+/// 节点视图共用（#840 / #863）。内存视图保持不变，引擎 seed 仍要完整 output。
+fn clamp_preview(
+    output: &mut Option<Value>,
+    preview: &mut Option<String>,
+    blob: Option<&BlobRef>,
+    truncated: &mut bool,
+) {
+    if let Some(value) = output.take() {
+        let text = serde_json::to_string(&value).unwrap_or_default();
+        *truncated = text.chars().count() > WIRE_PREVIEW_CHARS;
+        *preview = Some(truncate_chars(&text, WIRE_PREVIEW_CHARS));
+    } else if let Some(text) = preview.take() {
+        *truncated = text.chars().count() > WIRE_PREVIEW_CHARS;
+        *preview = Some(truncate_chars(&text, WIRE_PREVIEW_CHARS));
     }
-    if node.blob.is_some() {
-        node.truncated = true;
+    if blob.is_some() {
+        *truncated = true;
     }
 }
 

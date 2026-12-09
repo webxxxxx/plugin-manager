@@ -589,27 +589,27 @@ impl FlowRuntime {
     }
 
     /// active 优先；已结束的从 journal 重放。
-    pub fn view(&self, run: &str) -> Option<RunView> {
+    /// 活跃 run 取内存视图，其它从 journal 重放；都按本机管理帧预算裁 preview。
+    fn projected(&self, run: &str) -> Option<RunView> {
         let mut view = match self.runs.get(run) {
             Some(active) => lock(&active.view).clone(),
             None => crate::flow::runlog::replay(&self.journal, run).ok()?,
         };
         // 本机管理帧预算：节点 preview 合计不能把整份视图推出 1 MiB。
         view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
+        Some(view)
+    }
+
+    pub fn view(&self, run: &str) -> Option<RunView> {
         // 控制台视图只带 500 字符预览 + truncated 标记（#840）；完整输出走
         // `/api/v1/runs/{id}/content`。
-        Some(view.wire())
+        Some(self.projected(run)?.wire())
     }
 
     /// 测试用：不瘦身的完整投影（#840 之后 `view()` 只给控制台视图）。
     #[cfg(test)]
     pub fn raw_view(&self, run: &str) -> Option<RunView> {
-        let mut view = match self.runs.get(run) {
-            Some(active) => lock(&active.view).clone(),
-            None => crate::flow::runlog::replay(&self.journal, run).ok()?,
-        };
-        view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
-        Some(view)
+        self.projected(run)
     }
 
     /// `flow.runs.input`：起跑时留下的完整输入（`run.queued` 的原样投影）。
