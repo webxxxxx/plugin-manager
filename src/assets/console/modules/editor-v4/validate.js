@@ -83,7 +83,11 @@
   function nodeRoots(doc, catalog) {
     var properties = {};
     eachNode(doc.graph, function (node) {
-      properties[node.id] = { type: 'object', properties: { out: outputSchemaOf(node, catalog) } };
+      properties[node.id] = {
+        type: 'object',
+        // 节点暴露 /out 与 /error（失败边/守卫读错误信息）。
+        properties: { out: outputSchemaOf(node, catalog), error: {} }
+      };
     });
     return { type: 'object', properties: properties };
   }
@@ -95,8 +99,10 @@
       const: constSchemas(doc),
       nodes: nodeRoots(doc, catalog)
     };
-    if (extra && extra.reply !== undefined) roots.reply = extra.reply;
-    if (extra && extra.frame !== undefined) roots.frame = extra.frame;
+    // 额外根的可见性由调用方决定；undefined 表示「不在此作用域」。
+    ['reply', 'item', 'index', 'state', 'frame', 'result', 'child'].forEach(function (name) {
+      if (extra && extra[name] !== undefined) roots[name] = extra[name];
+    });
     return {
       roots: roots,
       nodeIds: allNodeIds(doc),
@@ -264,8 +270,13 @@
     var node = options.node;
     var row = node && node.kind === 'task' ? catalog[node.uses] : null;
     var expected = field.expressionSchema || null;
-    var extra = { path: at };
-    if (options.frame !== undefined) extra.frame = options.frame;
+    var extra = {
+      path: at,
+      frame: options.frame,
+      state: options.state,
+      item: options.item,
+      index: options.index
+    };
     if (!expected && field.key === 'in') expected = row ? row.inputSchema || null : null;
     if (field.key === 'out') {
       if (node && node.kind === 'task') {
@@ -274,6 +285,31 @@
       } else if (node && node.kind === 'human') {
         // human 的 out 引用 /reply/<field>，reply 形状就是 form.schema。
         extra.reply = node.form && node.form.schema ? node.form.schema : { type: 'object', properties: {} };
+      } else if (node && node.kind === 'subflow') {
+        // 子 run 的 reply 形状由子流契约决定，静态校验按 any 放行。
+        extra.reply = { type: 'object', properties: {} };
+      } else if (node && node.kind === 'recursion') {
+        // recursion 的最终结果只在这里可见（引擎的 /result）。
+        extra.result = { type: 'object', properties: {} };
+      }
+    }
+    if (node && node.kind === 'recursion') {
+      // base/until/next 等控制映射在进入这一轮之后求值，能看到本节点的 frame；
+      // `in` 仍是外层 frame。combine 额外能读 /child/out。
+      if (['base', 'base_out', 'measure', 'until', 'next', 'combine'].indexOf(field.key) >= 0) {
+        extra.frame = recursionFrameSchema(node);
+      }
+      if (field.key === 'combine') {
+        extra.child = { type: 'object', properties: { out: {} } };
+      }
+    }
+    if (node && node.kind === 'region') {
+      if (node.mode === 'loop' && ['until', 'next', 'out'].indexOf(field.key) >= 0) {
+        extra.state = regionStateSchema(node);
+      }
+      if (node.mode === 'map' && field.key === 'out') {
+        extra.item = {};
+        extra.index = { type: 'integer' };
       }
     }
     var context = contextFor(options.doc, catalog, extra);
@@ -284,12 +320,35 @@
 
   // ---- 图与节点 ----------------------------------------------------------
 
+  /// loop region 的 `/state`：首轮状态是 `region.state` 的字面量形状（引擎首轮
+  /// 直接把它当状态，不做求值）。
+  function regionStateSchema(node) {
+    var properties = {};
+    if (isObject(node.state)) {
+      Object.keys(node.state).forEach(function (key) {
+        properties[key] = literalSchema(node.state[key]);
+      });
+    }
+    return { type: 'object', properties: properties };
+  }
+
   /// recursion body 里的 /frame/input 来自 in 的初值与 next 的键；初值能给出
   /// 具体类型，next 才出现的键按 any 处理。
+  /// recursion body 里的 /frame/input 来自 in 的初值与 next 的键；初值能给出
+  /// 具体类型，next 才出现的键按 any 处理。表达式初值不猜类型（按 any）。
+  function frameValueSchema(value) {
+    if (isObject(value) && Object.keys(value).some(function (key) {
+      return key.charAt(0) === '$';
+    })) {
+      return {};
+    }
+    return literalSchema(value);
+  }
+
   function recursionFrameSchema(node) {
     var properties = {};
     Object.keys(isObject(node.in) ? node.in : {}).forEach(function (key) {
-      properties[key] = literalSchema(node.in[key]);
+      properties[key] = frameValueSchema(node.in[key]);
     });
     Object.keys(isObject(node.next) ? node.next : {}).forEach(function (key) {
       if (properties[key] === undefined) properties[key] = {};
@@ -297,7 +356,10 @@
     return {
       type: 'object',
       properties: {
-        input: { type: 'object', properties: properties }
+        input: { type: 'object', properties: properties },
+        depth: { type: 'integer' },
+        output: {},
+        measure: {}
       }
     };
   }
@@ -306,6 +368,14 @@
     // 进入 recursion 的 body 时建立 frame 作用域；region body 沿用外层 frame。
     if (options.node && options.node.kind === 'recursion') {
       options = Object.assign({}, options, { frame: recursionFrameSchema(options.node) });
+    }
+    // region body 的额外求值作用域：loop 看 /state，map 看 /item、/index。
+    if (options.node && options.node.kind === 'region') {
+      if (options.node.mode === 'map') {
+        options = Object.assign({}, options, { item: {}, index: { type: 'integer' } });
+      } else if (options.node.mode === 'loop') {
+        options = Object.assign({}, options, { state: regionStateSchema(options.node) });
+      }
     }
     if (!isObject(graph)) {
       issues.push(issue(path, 'flow.graph', 'graph 必须是对象'));
@@ -410,7 +480,11 @@
         ids: options.ids,
         scope: options.scope,
         node: node,
-        frame: options.frame
+        frame: options.frame,
+        // 外层 region body 的 /state、/item、/index（嵌套时逐层继承）。
+        state: options.state,
+        item: options.item,
+        index: options.index
       };
       fieldIssues(node, field, at, issues, fieldOptions);
     });
@@ -560,9 +634,13 @@
       if (typeof edge.when === 'boolean') {
         // 布尔常量合法。
       } else if (isObject(edge.when)) {
-        var context = contextFor(options.doc || { contract: {}, graph: { nodes: [] } }, options.catalog || {}, {
-          path: at + '/when'
-        });
+        // self-edge 的 when 在这一轮 frame 里求值；普通边用所在图的 frame。
+        var whenExtra = { path: at + '/when' };
+        if (options.frame !== undefined) whenExtra.frame = options.frame;
+        if (edge.from === edge.to && byId[edge.to] && byId[edge.to].kind === 'recursion') {
+          whenExtra.frame = recursionFrameSchema(byId[edge.to]);
+        }
+        var context = contextFor(options.doc || { contract: {}, graph: { nodes: [] } }, options.catalog || {}, whenExtra);
         var inferred = mapping().infer(edge.when, context);
         inferred.issues.forEach(function (item) {
           issues.push(item);

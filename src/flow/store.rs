@@ -6,7 +6,7 @@
 //! 不迁移——旧文件只会以「无效」出现在 roster 里，编辑者能看到问题并重写。
 //!
 //! 校验口径与 daemon 一致：单文档结构 + 部署档上限 + 跨 flow 递归组检查，
-//! 也就是 [`loader::validate_with_catalog`] 这一条路径，不在控制面另开一套。
+//! 也就是 [`loader::validate_with_capabilities`] 这一条路径，不在控制面另开一套。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,7 +19,7 @@ use std::time::UNIX_EPOCH;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::catalog::{Catalog, FlowCatalog};
+use super::catalog::{CapabilityCatalog, Catalog, FlowCatalog};
 use super::doc::{FlowDoc, Trigger};
 use super::loader;
 use super::validate::{self, Issue};
@@ -51,7 +51,7 @@ impl FlowStore {
     }
 
     /// roster 行。坏文件也列出来（`valid = false` + issues），编辑器能打开修。
-    pub fn list(&self, caps: &DeploymentCaps) -> Vec<Entry> {
+    pub fn list(&self, caps: &DeploymentCaps, capabilities: &dyn CapabilityCatalog) -> Vec<Entry> {
         let catalog = self.catalog();
         let mut entries = Vec::new();
         let Ok(dir) = fs::read_dir(&self.dir) else {
@@ -75,7 +75,7 @@ impl FlowStore {
             let Ok(bytes) = fs::read(&path) else {
                 continue;
             };
-            entries.push(entry_from(&id, &path, &bytes, &catalog, caps));
+            entries.push(entry_from(&id, &path, &bytes, &catalog, caps, capabilities));
         }
         entries.sort_by(|a, b| a.id.cmp(&b.id));
         entries
@@ -117,6 +117,7 @@ impl FlowStore {
         value: &Value,
         expected: Option<&str>,
         caps: &DeploymentCaps,
+        capabilities: &dyn CapabilityCatalog,
     ) -> Result<Stored, StoreError> {
         valid_id_or_error(id)?;
         let doc = validate::parse(value.clone()).map_err(|issues| StoreError::Invalid {
@@ -131,7 +132,7 @@ impl FlowStore {
         }
         let mut catalog = self.catalog();
         catalog.insert(doc.clone());
-        let issues = loader::validate_with_catalog(&doc, &catalog, caps);
+        let issues = loader::validate_with_capabilities(&doc, &catalog, capabilities, caps);
         if !issues.is_empty() {
             return Err(StoreError::Invalid {
                 id: id.to_string(),
@@ -381,6 +382,7 @@ fn entry_from(
     bytes: &[u8],
     catalog: &Catalog,
     caps: &DeploymentCaps,
+    capabilities: &dyn CapabilityCatalog,
 ) -> Entry {
     let value = serde_json::from_slice::<Value>(bytes);
     let parsed = value.map_err(|error| {
@@ -393,7 +395,7 @@ fn entry_from(
     let (doc, issues) = match parsed {
         Ok(value) => match validate::parse(value) {
             Ok(doc) => {
-                let issues = loader::validate_with_catalog(&doc, catalog, caps);
+                let issues = loader::validate_with_capabilities(&doc, catalog, capabilities, caps);
                 (Some(doc), issues)
             }
             Err(issues) => (None, issues),
@@ -541,11 +543,15 @@ mod tests {
         DeploymentCaps::unbounded()
     }
 
+    fn no_caps() -> crate::flow::catalog::NoCapabilities {
+        crate::flow::catalog::NoCapabilities
+    }
+
     #[test]
     fn a_written_flow_reads_back_with_a_revision() {
         let (_dir, store) = store();
         let written = store
-            .write("alpha", &doc("alpha"), None, &unbounded())
+            .write("alpha", &doc("alpha"), None, &unbounded(), &no_caps())
             .expect("write");
         assert_eq!(written.revision.len(), 64);
         assert_eq!(written.doc.expect("parsed").id, "alpha");
@@ -555,7 +561,7 @@ mod tests {
         assert_eq!(read.revision, written.revision);
         assert!(read.updated_at > 0);
 
-        let roster = store.list(&unbounded());
+        let roster = store.list(&unbounded(), &no_caps());
         assert_eq!(roster.len(), 1);
         assert_eq!(roster[0].id, "alpha");
         assert!(roster[0].valid, "{:?}", roster[0].issues);
@@ -572,10 +578,12 @@ mod tests {
             "version": "1",
             "steps": [{"id": "s", "target": "svc.cap"}]
         });
-        let error = store.write("old", &v1, None, &unbounded()).expect_err("v1");
+        let error = store
+            .write("old", &v1, None, &unbounded(), &no_caps())
+            .expect_err("v1");
         assert!(matches!(error, StoreError::Invalid { .. }), "{error}");
         assert!(matches!(store.read("old"), Err(StoreError::NotFound(_))));
-        assert!(store.list(&unbounded()).is_empty());
+        assert!(store.list(&unbounded(), &no_caps()).is_empty());
     }
 
     #[test]
@@ -588,7 +596,7 @@ mod tests {
             Caps::table(DeploymentProfile::Edge),
         );
         let error = store
-            .write("wide", &value, None, &edge)
+            .write("wide", &value, None, &edge, &no_caps())
             .expect_err("over cap");
         match error {
             StoreError::Invalid { issues, .. } => assert!(
@@ -605,14 +613,20 @@ mod tests {
     fn a_stale_revision_is_a_conflict_and_a_matching_one_replaces() {
         let (_dir, store) = store();
         let first = store
-            .write("a", &doc("a"), None, &unbounded())
+            .write("a", &doc("a"), None, &unbounded(), &no_caps())
             .expect("write");
         let error = store
-            .write("a", &doc("a"), Some("deadbeef"), &unbounded())
+            .write("a", &doc("a"), Some("deadbeef"), &unbounded(), &no_caps())
             .expect_err("stale");
         assert!(matches!(error, StoreError::Conflict { .. }), "{error}");
         let second = store
-            .write("a", &doc("a"), Some(&first.revision), &unbounded())
+            .write(
+                "a",
+                &doc("a"),
+                Some(&first.revision),
+                &unbounded(),
+                &no_caps(),
+            )
             .expect("replace");
         assert_eq!(second.revision, first.revision, "内容相同则版本相同");
     }
@@ -621,10 +635,10 @@ mod tests {
     fn replacing_a_flow_without_a_revision_is_refused() {
         let (_dir, store) = store();
         store
-            .write("a", &doc("a"), None, &unbounded())
+            .write("a", &doc("a"), None, &unbounded(), &no_caps())
             .expect("write");
         let error = store
-            .write("a", &doc("a"), None, &unbounded())
+            .write("a", &doc("a"), None, &unbounded(), &no_caps())
             .expect_err("缺令牌");
         assert!(
             matches!(error, StoreError::RevisionRequired { .. }),
@@ -636,7 +650,13 @@ mod tests {
     fn a_document_whose_id_differs_from_its_file_is_rejected() {
         let (_dir, store) = store();
         let error = store
-            .write("file-name", &doc("doc-name"), None, &unbounded())
+            .write(
+                "file-name",
+                &doc("doc-name"),
+                None,
+                &unbounded(),
+                &no_caps(),
+            )
             .expect_err("mismatch");
         assert!(matches!(error, StoreError::IdMismatch { .. }), "{error}");
     }
@@ -645,7 +665,9 @@ mod tests {
     fn a_path_like_id_never_reaches_the_filesystem() {
         let (dir, store) = store();
         for id in ["../escape", "a/b", "", ".hidden", "space id"] {
-            let error = store.write(id, &doc(id), None, &unbounded()).expect_err(id);
+            let error = store
+                .write(id, &doc(id), None, &unbounded(), &no_caps())
+                .expect_err(id);
             assert!(matches!(error, StoreError::InvalidId(_)), "{id}: {error}");
         }
         assert_eq!(fs::read_dir(dir.path()).expect("dir").count(), 0);
@@ -655,7 +677,7 @@ mod tests {
     fn deleting_removes_the_file_and_a_second_delete_is_not_found() {
         let (_dir, store) = store();
         store
-            .write("gone", &doc("gone"), None, &unbounded())
+            .write("gone", &doc("gone"), None, &unbounded(), &no_caps())
             .expect("write");
         store.delete("gone").expect("delete");
         assert!(matches!(store.read("gone"), Err(StoreError::NotFound(_))));
@@ -666,7 +688,7 @@ mod tests {
     fn a_broken_file_stays_on_the_roster_for_repair() {
         let (dir, store) = store();
         fs::write(dir.path().join("broken.json"), b"{not json").expect("write");
-        let roster = store.list(&unbounded());
+        let roster = store.list(&unbounded(), &no_caps());
         assert_eq!(roster.len(), 1);
         assert!(!roster[0].valid);
         assert!(roster[0]
@@ -688,7 +710,7 @@ mod tests {
             serde_json::to_vec(&json!({"id": "legacy", "steps": []})).expect("json"),
         )
         .expect("write");
-        let roster = store.list(&unbounded());
+        let roster = store.list(&unbounded(), &no_caps());
         assert_eq!(roster.len(), 1);
         assert!(!roster[0].valid);
         assert!(roster[0].issues.iter().any(|issue| issue.code == "flow.ir"));
@@ -709,15 +731,15 @@ mod tests {
             }
         });
         let error = store
-            .write("parent", &parent, None, &unbounded())
+            .write("parent", &parent, None, &unbounded(), &no_caps())
             .expect_err("missing child");
         assert!(matches!(error, StoreError::Invalid { .. }), "{error}");
 
         store
-            .write("child", &doc("child"), None, &unbounded())
+            .write("child", &doc("child"), None, &unbounded(), &no_caps())
             .expect("child");
         store
-            .write("parent", &parent, None, &unbounded())
+            .write("parent", &parent, None, &unbounded(), &no_caps())
             .expect("parent after child");
         assert_eq!(store.catalog().len(), 2);
         assert_eq!(
@@ -734,10 +756,14 @@ mod tests {
         let (_dir, store) = store();
         for id in ["charlie", "alpha", "bravo"] {
             store
-                .write(id, &doc(id), None, &unbounded())
+                .write(id, &doc(id), None, &unbounded(), &no_caps())
                 .expect("write");
         }
-        let ids: Vec<String> = store.list(&unbounded()).into_iter().map(|e| e.id).collect();
+        let ids: Vec<String> = store
+            .list(&unbounded(), &no_caps())
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
         assert_eq!(ids, ["alpha", "bravo", "charlie"]);
     }
 }

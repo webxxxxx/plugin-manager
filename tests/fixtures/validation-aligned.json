@@ -1,0 +1,388 @@
+[
+  {
+    "name": "valid-aggregate",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-valid",
+      "version": "1.0.0",
+      "contract": {
+        "input": {
+          "type": "object",
+          "properties": { "n": { "type": "number" }, "path": { "type": "string" } }
+        },
+        "params": { "label": { "schema": { "type": "string" } } }
+      },
+      "interface": {},
+      "const": { "suffix": ".txt" },
+      "graph": {
+        "nodes": [
+          {
+            "id": "io",
+            "kind": "region",
+            "mode": "parallel",
+            "body": {
+              "nodes": [
+                {
+                  "id": "numbers",
+                  "kind": "recursion",
+                  "mode": "iterate",
+                  "max": 10,
+                  "in": {
+                    "offset": 0,
+                    "path": {
+                      "$if": [
+                        { "$exists": "/input/path" },
+                        { "$from": "/input/path" },
+                        { "$concat": ["read", { "$from": "/const/suffix" }] }
+                      ]
+                    }
+                  },
+                  "until": { "$from": "/nodes/read/out/eof" },
+                  "next": {
+                    "offset": { "$from": "/nodes/read/out/next" },
+                    "path": { "$from": "/nodes/read/out/path" }
+                  },
+                  "body": {
+                    "nodes": [
+                      {
+                        "id": "read",
+                        "kind": "task",
+                        "uses": "file.read@1",
+                        "in": {
+                          "path": { "$from": "/frame/input/path" },
+                          "offset": { "$from": "/frame/input/offset" }
+                        },
+                        "policy": { "cache": { "ttl_ms": 1000 } }
+                      }
+                    ],
+                    "edges": []
+                  }
+                }
+              ],
+              "edges": [{ "from": "numbers", "to": "numbers" }]
+            }
+          },
+          {
+            "id": "total",
+            "kind": "value",
+            "out": {
+              "sum": { "$add": [{ "$from": "/nodes/io/out/total" }, 1] },
+              "label": { "$default": [{ "$from": "/params/label" }, "n/a"] }
+            }
+          }
+        ],
+        "edges": [{ "from": "io", "to": "total" }]
+      }
+    },
+    "expect": []
+  },
+  {
+    "name": "valid-scopes",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-scopes",
+      "version": "1.0.0",
+      "contract": { "input": { "type": "object", "properties": { "n": { "type": "number" } } } },
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "loop",
+            "kind": "region",
+            "mode": "loop",
+            "state": { "i": 0 },
+            "until": { "$ge": [{ "$from": "/state/i" }, 3] },
+            "next": { "i": { "$add": [{ "$from": "/state/i" }, 1] } },
+            "out": { "$from": "/state/i" },
+            "body": {
+              "nodes": [{ "id": "tick", "kind": "value", "out": { "j": { "$from": "/state/i" } } }],
+              "edges": []
+            }
+          },
+          {
+            "id": "mapped",
+            "kind": "region",
+            "mode": "map",
+            "over": [1, 2],
+            "out": { "first": { "$from": "/item" }, "idx": { "$from": "/index" } },
+            "body": {
+              "nodes": [{ "id": "each", "kind": "value", "out": { "x": { "$from": "/item" } } }],
+              "edges": []
+            }
+          },
+          {
+            "id": "rec",
+            "kind": "recursion",
+            "mode": "recurse",
+            "in": { "n": 2 },
+            "max_depth": 4,
+            "base": { "$le": [{ "$from": "/frame/input/n" }, 0] },
+            "base_out": { "$from": "/frame/input/n" },
+            "next": { "n": { "$sub": [{ "$from": "/frame/input/n" }, 1] } },
+            "combine": { "$add": [{ "$from": "/frame/input/n" }, { "$from": "/child/out" }] },
+            "measure": { "$from": "/frame/input/n" },
+            "out": { "result": { "$from": "/result" } },
+            "body": {
+              "nodes": [{ "id": "leaf", "kind": "value", "out": { "n": { "$from": "/frame/input/n" } } }],
+              "edges": []
+            }
+          },
+          {
+            "id": "read",
+            "kind": "task",
+            "uses": "file.read@1",
+            "in": { "path": { "$from": "/nodes/rec/error/code" } }
+          }
+        ],
+        "edges": [{ "from": "rec", "to": "rec" }]
+      }
+    },
+    "expect": []
+  },
+  {
+    "name": "state-outside-loop",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-state-scope",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          { "id": "v", "kind": "value", "out": { "x": { "$from": "/state/x" } } }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.mapping.pointer @/graph/nodes/v/out/x/$from"]
+  },
+  {
+    "name": "child-outside-combine",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-child-scope",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "read",
+            "kind": "task",
+            "uses": "file.read@1",
+            "in": { "path": { "$from": "/child/out" } }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.mapping.pointer @/graph/nodes/read/in/path/$from"]
+  },
+  {
+    "name": "dangling-node-pointer",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-dangling",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "fetch",
+            "kind": "task",
+            "uses": "file.read@1",
+            "in": { "url": { "$from": "/nodes/ghost/out/x" } }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": [
+      "flow.mapping.pointer @/graph/nodes/fetch/in/url/$from",
+      "flow.pointer @/graph/nodes/fetch"
+    ]
+  },
+  {
+    "name": "duplicate-id",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-duplicate",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          { "id": "dup", "kind": "value", "out": {} },
+          { "id": "dup", "kind": "value", "out": {} }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.node.duplicate @/graph/nodes/dup"]
+  },
+  {
+    "name": "unknown-operator",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-unknown-operator",
+      "version": "1.0.0",
+      "contract": { "input": { "type": "object", "properties": { "url": { "type": "string" } } } },
+      "interface": {},
+      "graph": {
+        "nodes": [
+          { "id": "fetch", "kind": "task", "uses": "file.read@1", "in": { "url": { "$nope": 1 } } }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.mapping.operator @/graph/nodes/fetch/in/url"]
+  },
+  {
+    "name": "non-single-key-operator",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-multi-key",
+      "version": "1.0.0",
+      "contract": { "input": { "type": "object", "properties": { "url": { "type": "string" } } } },
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "fetch",
+            "kind": "task",
+            "uses": "file.read@1",
+            "in": { "url": { "$from": "/input/url", "extra": 1 } }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.mapping.operator @/graph/nodes/fetch/in/url"]
+  },
+  {
+    "name": "type-mismatch-until",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-type-mismatch",
+      "version": "1.0.0",
+      "contract": { "input": { "type": "object", "properties": { "n": { "type": "number" } } } },
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "loop",
+            "kind": "region",
+            "mode": "loop",
+            "until": { "$from": "/input/n" },
+            "body": { "nodes": [{ "id": "step", "kind": "value", "out": {} }], "edges": [] }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.mapping.type @/graph/nodes/loop/until"]
+  },
+  {
+    "name": "empty-port",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-empty-port",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          { "id": "a", "kind": "value", "out": {} },
+          { "id": "b", "kind": "value", "out": {} }
+        ],
+        "edges": [{ "from": "a", "to": "b", "port": "" }]
+      }
+    },
+    "expect": ["flow.edge.port @/graph/edges"]
+  },
+  {
+    "name": "cache-and-stream",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-cache-stream",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "fetch",
+            "kind": "task",
+            "uses": "file.read@1",
+            "policy": { "cache": { "ttl_ms": 100 }, "stream": { "mode": "collect" } }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.policy.cache_stream @/graph/nodes/fetch/policy"]
+  },
+  {
+    "name": "reply-outside-output-mapping",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-reply-scope",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "fetch",
+            "kind": "task",
+            "uses": "file.read@1",
+            "in": { "url": { "$from": "/reply/title" } }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.mapping.pointer @/graph/nodes/fetch/in/url/$from"]
+  },
+  {
+    "name": "frame-outside-recursion",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-frame-scope",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "fetch",
+            "kind": "task",
+            "uses": "file.read@1",
+            "out": { "url": { "$from": "/frame/input/n" } }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.mapping.pointer @/graph/nodes/fetch/out/url/$from"]
+  },
+  {
+    "name": "when-not-boolean",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-when",
+      "version": "1.0.0",
+      "contract": { "input": { "type": "object", "properties": { "n": { "type": "number" } } } },
+      "interface": {},
+      "graph": {
+        "nodes": [
+          { "id": "a", "kind": "value", "out": {} },
+          { "id": "b", "kind": "value", "out": {} }
+        ],
+        "edges": [{ "from": "a", "to": "b", "when": { "$from": "/input/n" } }]
+      }
+    },
+    "expect": ["flow.edge.when @/graph/edges/when"]
+  }
+]

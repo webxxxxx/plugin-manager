@@ -732,6 +732,20 @@ function openV4Editor(input, options) {
     options.revision
   );
   options.run = run;
+  // 在线校验 transport（#873）：后端是权威，编辑器在 debounce 后用它替换本地
+  // 问题列表；请求失败时编辑器自己退回本地规则并注明「离线：本地规则」。
+  if (!options.validate) {
+    options.validate = function (doc) {
+      return api('/api/v1/flows/validate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(doc)
+      }).then(function (result) {
+        if (result && Array.isArray(result.issues)) return result.issues;
+        return Array.isArray(result) ? result : [];
+      });
+    };
+  }
   if (typeof window.openFlowV4Editor !== 'function') {
     toast('flow/2.0 编辑器没有加载', 'err');
     return null;

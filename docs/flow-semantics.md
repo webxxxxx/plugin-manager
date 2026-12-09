@@ -32,6 +32,27 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 `flow validate` 与 HTTP `POST /api/v1/flows/validate` 都只做这三步；`flow upsert` 通过后
 原子替换文件并让调度器重扫。
 
+### 2.1 校验规则两端同源与离线回退（#873）
+
+编辑器保存前会在本地跑同一套映射规则（`src/assets/console/modules/editor-v4/mapping.js`）。
+后端是权威：daemon 用 registry 投影出的能力目录（`/api/v1/flows/targets` 同一份数据）
+经 `loader::validate_with_capabilities` 执行 `src/flow/validate/` 里的规则，两侧的
+`code` 与 `path` 完全相同（映射问题用 `flow.mapping.*`，节点引用可见性沿用
+`flow.pointer`）。没有能力目录的路径（单测、CLI）退化为只查文档自声明 schema 能覆盖
+的部分。
+
+- 在线：文档内容指纹变化后 debounce 400 ms 调 `POST /api/v1/flows/validate`，用后端
+  返回的 `issues` 替换本地问题列表（`validationSource = "remote"`）；过期响应按递增
+  `seq` + 指纹丢弃。
+- 离线：请求失败时保留本地结果，并在问题面板标注「离线：本地规则」
+  （`validationSource = "offline"`）；没有注入 transport 的宿主（单测、无 daemon）
+  直接用本地规则（`"local"`）。
+- 保存路径仍先看当前问题列表，有 issue 时不发 PUT。
+- 本地校验器**不删除**：它是离线回退，不是第二套权威。
+- 两端用共享夹具 `tests/fixtures/validation-aligned.json` 双向断言同一组
+  `code @path`（排序后比较）；Rust `flow::validate::mapping::tests` 与
+  `tools/check-flow-editor-v4.mjs` 各读一次，任何一侧单独改规则都会红。
+
 ## 3. run 状态
 
 | 状态 | 终态 | 含义 |

@@ -22,7 +22,7 @@ pub struct Plan {
 }
 
 pub fn compile(doc: &FlowDoc) -> Result<Plan, Vec<Issue>> {
-    let issues = validate::validate(doc);
+    let issues = validate::validate(doc, &super::catalog::NoCapabilities);
     if !issues.is_empty() {
         return Err(issues);
     }

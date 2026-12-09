@@ -163,6 +163,9 @@
     this.issues = [];
     this.remoteIssues = [];
     this.remoteFor = '';
+    // 校验结果来源：'local'（离线规则）/ 'remote'（后端新鲜结果）/ 'offline'
+    // （刚刚请求失败，继续用本地规则并在面板里注明）。#873
+    this.validationSource = 'local';
     this.run = { status: 'idle', events: [], activeNode: null, failedNode: null, pause: null };
     this.message = '';
     this.error = false;
@@ -562,6 +565,7 @@
     this.issues = [];
     this.remoteIssues = [];
     this.remoteFor = '';
+    this.validationSource = 'local';
     this.message = '已展开子流 ' + flow;
     return this;
   };
@@ -1178,19 +1182,43 @@
     var local = validateOf().local(this.doc, { catalog: this.catalog });
     // 后端校验是权威：同一份内容的后端结果直接替代本地提示；文档改过
     // 之后 fingerprint 不匹配，回到本地即时校验，直到下一次后端校验。
-    var remoteFresh = this.remoteFor && this.remoteFor === this.doc.contentText();
+    // 请求失败（offline）同样用本地结果，面板另有来源提示。
+    var remoteFresh =
+      this.validationSource === 'remote' &&
+      this.remoteFor &&
+      this.remoteFor === this.doc.contentText();
     this.issues = remoteFresh ? (this.remoteIssues || []).slice() : local;
     if (!this.issues.length) {
       this.highlightField = '';
       this.error = false;
     }
-    this.setMessage(this.issues.length ? '校验发现 ' + this.issues.length + ' 个问题' : '校验通过');
+    var summary = this.issues.length ? '校验发现 ' + this.issues.length + ' 个问题' : '校验通过';
+    if (this.validationSource === 'offline') summary += '（离线：本地规则）';
+    this.setMessage(summary);
     return this.issues;
   };
 
   FlowV4EditorState.prototype.setRemoteIssues = function (issues) {
     this.remoteIssues = (issues || []).slice();
     this.remoteFor = this.doc.contentText();
+    this.validationSource = 'remote';
+    return this.validate();
+  };
+
+  /// 后端校验请求失败：保留本地结果，并让问题面板注明「离线：本地规则」。
+  FlowV4EditorState.prototype.setValidationOffline = function () {
+    this.remoteIssues = [];
+    this.remoteFor = '';
+    this.validationSource = 'offline';
+    return this.validate();
+  };
+
+  /// 没有后端 transport（纯离线/单测）：本地规则就是唯一来源。
+  FlowV4EditorState.prototype.setValidationLocal = function () {
+    if (this.validationSource === 'local' && !this.remoteFor) return this;
+    this.remoteIssues = [];
+    this.remoteFor = '';
+    this.validationSource = 'local';
     return this.validate();
   };
 

@@ -412,8 +412,78 @@
     }
   }
 
+  // ---- 在线校验（#873） ---------------------------------------------------
+  //
+  // 文档内容指纹一变就 debounce 调一次 `options.validate`；成功用后端 issue
+  // 替换本地列表（validationSource='remote'），失败保留本地结果并标
+  // 'offline'。用递增 seq + 指纹双保险丢弃过期响应。
+  var REMOTE_DEBOUNCE_MS = 400;
+
+  function remoteTransport() {
+    return EDITOR && EDITOR.options ? EDITOR.options.validate || null : null;
+  }
+
+  function clearRemoteTimer() {
+    if (!EDITOR || !EDITOR.remoteTimer) return;
+    if (typeof global.clearTimeout === 'function') global.clearTimeout(EDITOR.remoteTimer);
+    EDITOR.remoteTimer = null;
+  }
+
+  function scheduleRemoteValidation(instance) {
+    if (!EDITOR || EDITOR.state !== instance) return;
+    if (!remoteTransport()) {
+      instance.setValidationLocal();
+      return;
+    }
+    var fingerprint = instance.doc.contentText();
+    if (fingerprint === EDITOR.remoteFingerprint) return;
+    clearRemoteTimer();
+    // 没有定时器的宿主（Node guardrail）直接跑：Promise 仍保证异步回填。
+    if (typeof global.setTimeout !== 'function') {
+      runRemoteValidation(instance, fingerprint);
+      return;
+    }
+    EDITOR.remoteTimer = global.setTimeout(function () {
+      if (!EDITOR) return;
+      EDITOR.remoteTimer = null;
+      runRemoteValidation(instance, fingerprint);
+    }, REMOTE_DEBOUNCE_MS);
+  }
+
+  function runRemoteValidation(instance, fingerprint) {
+    if (!EDITOR || EDITOR.state !== instance) return;
+    var transport = remoteTransport();
+    if (!transport) return;
+    // debounce 期间内容又变了：让下一次调度带着新指纹来。
+    if (instance.doc.contentText() !== fingerprint) {
+      scheduleRemoteValidation(instance);
+      return;
+    }
+    EDITOR.remoteFingerprint = fingerprint;
+    var seq = ++EDITOR.validateSeq;
+    Promise.resolve()
+      .then(function () {
+        return transport(instance.doc.toJSON());
+      })
+      .then(function (issues) {
+        if (!EDITOR || EDITOR.state !== instance || seq !== EDITOR.validateSeq) return;
+        // 迟到的响应不能盖在新内容上。
+        if (instance.doc.contentText() !== fingerprint) return;
+        instance.setRemoteIssues(issues || []);
+        render();
+        if (instance.issues.length) tab('issues');
+      })
+      .catch(function () {
+        if (!EDITOR || EDITOR.state !== instance || seq !== EDITOR.validateSeq) return;
+        instance.setValidationOffline();
+        render();
+        tab('issues');
+      });
+  }
+
   function render() {
     if (!EDITOR) return;
+    scheduleRemoteValidation(EDITOR.state);
     hideExprSuggest();
     canvasRectCache = null;
     // 整页重绘已经覆盖所有待画的局部，同时丢掉还在排队的合并请求。
@@ -1593,6 +1663,7 @@
           instance.issues = [];
           instance.remoteIssues = [];
           instance.remoteFor = '';
+          instance.validationSource = 'local';
           instance.validate();
           instance.setMessage('已刷新 ' + id);
           render();
@@ -1659,10 +1730,13 @@
     if (typeof global.innerWidth === 'number' && global.innerWidth <= 900) {
       stateInstance.setMobileTab('left');
     }
+    if (EDITOR && EDITOR.remoteTimer) clearRemoteTimer();
     EDITOR = {
       state: stateInstance,
       options: activeOptions,
-      validateSeq: 0
+      validateSeq: 0,
+      remoteFingerprint: '',
+      remoteTimer: null
     };
     if (!stateInstance.catalog || !stateInstance.catalog.length) loadCatalog(stateInstance);
     if (!stateInstance.flows || !stateInstance.flows.length) loadFlows(stateInstance);
@@ -1678,6 +1752,9 @@
   function close(force) {
     var shell = $('fv4Editor');
     if (!shell || shell.classList.contains('hidden')) return;
+    if (EDITOR && EDITOR.remoteTimer) {
+      clearRemoteTimer();
+    }
     if (!force && state() && state().docDirty()) {
       var instance = state();
       var dirtyCount =
@@ -1736,6 +1813,17 @@
     }
     if (typeof global.api !== 'function') {
       error('保存需要控制面 API');
+      return Promise.resolve(false);
+    }
+    // 保存路径仍用当前 issues 拦截：先校验再 PUT，不把已知坏文档发出去。
+    instance.validate();
+    if (instance.issues.length) {
+      instance.setMessage(
+        '保存前校验未通过：先修 ' + instance.issues.length + ' 个问题',
+        true
+      );
+      render();
+      tab('issues');
       return Promise.resolve(false);
     }
     var headers = { 'content-type': 'application/json' };
@@ -1798,22 +1886,30 @@
     instance.validate();
     render();
     if (instance.issues.length) tab('issues');
-    var transport = EDITOR && EDITOR.options ? EDITOR.options.validate : null;
-    if (!transport) return Promise.resolve(instance.issues);
+    var transport = remoteTransport();
+    if (!transport) {
+      instance.setValidationLocal();
+      render();
+      return Promise.resolve(instance.issues);
+    }
+    var fingerprint = instance.doc.contentText();
+    EDITOR.remoteFingerprint = fingerprint;
     var seq = ++EDITOR.validateSeq;
     return Promise.resolve(transport(instance.doc.toJSON()))
       .then(function (issues) {
-        if (EDITOR && seq === EDITOR.validateSeq) {
-          instance.setRemoteIssues(issues || []);
+        if (EDITOR && EDITOR.state === instance && seq === EDITOR.validateSeq) {
+          if (instance.doc.contentText() === fingerprint) instance.setRemoteIssues(issues || []);
           render();
           if (instance.issues.length) tab('issues');
         }
         return instance.issues;
       })
-      .catch(function (failure) {
-        instance.setMessage('后端校验失败：' + (failure && failure.message ? failure.message : failure));
-        render();
-        tab('issues');
+      .catch(function () {
+        if (EDITOR && EDITOR.state === instance && seq === EDITOR.validateSeq) {
+          instance.setValidationOffline();
+          render();
+          tab('issues');
+        }
         return instance.issues;
       });
   }

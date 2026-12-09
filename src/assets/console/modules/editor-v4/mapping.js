@@ -15,7 +15,19 @@
   var COMPARISONS = ['$eq', '$ne', '$lt', '$le', '$gt', '$ge'];
   var LOGIC = ['$and', '$or', '$not'];
   var ARITHMETIC = ['$add', '$sub', '$mul', '$div', '$mod'];
-  var ROOTS = ['input', 'params', 'const', 'nodes', 'reply', 'frame'];
+  var ROOTS = [
+    'input',
+    'params',
+    'const',
+    'nodes',
+    'reply',
+    'item',
+    'index',
+    'state',
+    'frame',
+    'result',
+    'child'
+  ];
 
   var isObject = global.FlowV4Util.isObject;
   var clone = global.FlowV4Util.clone;
@@ -143,10 +155,10 @@
     }
     if (rootName === 'nodes') {
       var ids = (context && context.nodeIds) || [];
-      if (tokens.length < 3 || tokens[2] !== 'out') {
+      if (tokens.length < 3 || (tokens[2] !== 'out' && tokens[2] !== 'error')) {
         return {
           schema: {},
-          issues: [pointerIssue('/nodes 只能是 /nodes/<id>/out/...', context)]
+          issues: [pointerIssue('/nodes 只能是 /nodes/<id>/out|error/...', context)]
         };
       }
       if (ids.indexOf(tokens[1]) < 0) {
@@ -176,7 +188,7 @@
   function pointerIssue(detail, context) {
     return {
       path: (context && context.path) || '',
-      code: 'editor.mapping.pointer',
+      code: 'flow.mapping.pointer',
       detail: detail
     };
   }
@@ -211,7 +223,7 @@
     if (compatible(actual, schema.type)) return [];
     return [
       issue(
-        'editor.mapping.type',
+        'flow.mapping.type',
         '期望 ' + JSON.stringify(schema.type) + '，实际是 ' + actual,
         path
       )
@@ -261,7 +273,7 @@
         type: 'any',
         issues: [
           issue(
-            'editor.mapping.operator',
+            'flow.mapping.operator',
             '算子 ' + operator.name + ' 必须是单键对象',
             (context && context.path) || ''
           )
@@ -300,7 +312,7 @@
       return {
         issues: [
           issue(
-            'editor.mapping.operator',
+            'flow.mapping.operator',
             name + ' 需要 ' + arity + ' 个操作数的数组',
             (context && context.path) || ''
           )
@@ -315,7 +327,7 @@
     if (['$map', '$filter', '$reduce', '$flatten', '$join', '$concat'].indexOf(name) >= 0) {
       // 集合算子的逐项类型由 Rust 引擎与运行期决定；编辑器只认形状，不误报未知算子。
       if (!Array.isArray(operand) && name !== '$flatten') {
-        return { type: 'any', issues: [issue('editor.mapping.operator', name + ' 的操作数必须是数组', path)] };
+        return { type: 'any', issues: [issue('flow.mapping.operator', name + ' 的操作数必须是数组', path)] };
       }
       return { type: 'any', issues: [] };
     }
@@ -333,26 +345,22 @@
     }
     if (name === '$from') {
       if (typeof operand !== 'string') {
-        return { type: 'any', issues: [issue('editor.mapping.operator', '$from 需要 JSON Pointer 字符串', path)] };
+        return { type: 'any', issues: [issue('flow.mapping.operator', '$from 需要 JSON Pointer 字符串', path)] };
       }
       var pointer = pointerSchema(operand, withPath(context, '$from'));
       return { type: typeOfSchema(pointer.schema), issues: pointer.issues };
     }
     if (name === '$exists') {
       if (typeof operand !== 'string') {
-        return { type: 'boolean', issues: [issue('editor.mapping.operator', '$exists 需要 JSON Pointer 字符串', path)] };
+        return { type: 'boolean', issues: [issue('flow.mapping.operator', '$exists 需要 JSON Pointer 字符串', path)] };
       }
       var existsPointer = pointerSchema(operand, withPath(context, '$exists'));
       return { type: 'boolean', issues: existsPointer.issues };
     }
     if (name === '$len') {
+      // 操作数是不是数组/字符串由运行期决定，静态侧只透传表达式自身问题。
       var lenOperand = infer(operand, withPath(context, '$len'));
-      var lenType = lenOperand.type;
-      var lenIssues = lenOperand.issues;
-      if (!(lenType === 'array' || lenType === 'string' || lenType === 'any')) {
-        lenIssues.push(issue('editor.mapping.type', '$len 只支持数组/字符串', joinPath(path, '$len')));
-      }
-      return { type: 'integer', issues: lenIssues };
+      return { type: 'integer', issues: lenOperand.issues };
     }
     if (name === '$if') {
       var ifParts = operandArray(operand, 3, '$if', context);
@@ -381,30 +389,23 @@
       if (compareParts.issues) return { type: 'boolean', issues: compareParts.issues };
       var left = infer(operand[0], withPath(context, name + '/0'));
       var right = infer(operand[1], withPath(context, name + '/1'));
-      var compareIssues = left.issues.concat(right.issues);
-      if (name !== '$eq' && name !== '$ne') {
-        [left, right].forEach(function (side, index) {
-          if (!(side.type === 'number' || side.type === 'integer' || side.type === 'string' || side.type === 'any')) {
-            compareIssues.push(
-              issue('editor.mapping.type', name + ' 只比较数字或字符串', joinPath(path, name + '/' + index))
-            );
-          }
-        });
-      }
-      return { type: 'boolean', issues: compareIssues };
+      // 操作数的动态类型由引擎求值决定；静态侧不报「只比较数字或字符串」，
+      // 否则会拒绝引擎允许、运行期才失败的文档。
+      return { type: 'boolean', issues: left.issues.concat(right.issues) };
     }
     if (LOGIC.indexOf(name) >= 0) {
-      var logicOperands = name === '$not' ? [operand] : operand;
+      // 引擎的 $and/$or/$not 都把操作数放在数组里；$not 恰好一个。
+      var logicOperands = operand;
       if (!Array.isArray(logicOperands) || !logicOperands.length) {
         return {
           type: 'boolean',
-          issues: [issue('editor.mapping.operator', name + ' 需要非空操作数数组', path)]
+          issues: [issue('flow.mapping.operator', name + ' 需要非空操作数数组', path)]
         };
       }
       if (name === '$not' && logicOperands.length !== 1) {
         return {
           type: 'boolean',
-          issues: [issue('editor.mapping.operator', '$not 需要一个操作数', path)]
+          issues: [issue('flow.mapping.operator', '$not 需要一个操作数', path)]
         };
       }
       var logicIssues = [];
@@ -424,17 +425,12 @@
       [0, 1].forEach(function (index) {
         var side = infer(operand[index], withPath(context, name + '/' + index));
         arithmeticIssues = arithmeticIssues.concat(side.issues);
-        if (!(side.type === 'number' || side.type === 'integer' || side.type === 'any')) {
-          arithmeticIssues.push(
-            issue('editor.mapping.type', name + ' 需要数字操作数', joinPath(path, name + '/' + index))
-          );
-        }
       });
       return { type: 'number', issues: arithmeticIssues };
     }
     return {
       type: 'any',
-      issues: [issue('editor.mapping.operator', '不认识的算子 ' + name, path)]
+      issues: [issue('flow.mapping.operator', '不认识的算子 ' + name, path)]
     };
   }
 
@@ -473,7 +469,7 @@
       // 对象里混了 $ 键但不是单键算子：文档形状错误。
       return [
         issue(
-          'editor.mapping.operator',
+          'flow.mapping.operator',
           '对象里出现 $ 键时必须整体是单键算子，收到 ' + names.join(', '),
           path
         )
@@ -486,7 +482,7 @@
       var issues = [];
       (schema.required || []).forEach(function (key) {
         if (!Object.prototype.hasOwnProperty.call(value, key)) {
-          issues.push(issue('editor.mapping.required', '缺少必填字段 ' + key, joinPath(path, key)));
+          issues.push(issue('flow.mapping.required', '缺少必填字段 ' + key, joinPath(path, key)));
         }
       });
       Object.keys(value).forEach(function (key) {
@@ -494,7 +490,7 @@
         if (schema.properties && Object.prototype.hasOwnProperty.call(schema.properties, key)) {
           issues = issues.concat(validate(value[key], schema.properties[key], withPath(context, key)));
         } else if (schema.additionalProperties === false) {
-          issues.push(issue('editor.mapping.unknown', 'schema 不接受字段 ' + key, childPath));
+          issues.push(issue('flow.mapping.unknown', 'schema 不接受字段 ' + key, childPath));
         } else if (isObject(value[key]) || Array.isArray(value[key])) {
           issues = issues.concat(validate(value[key], null, withPath(context, key)));
         }
@@ -518,7 +514,7 @@
       });
       if (!allowed) {
         scalarIssues.push(
-          issue('editor.mapping.enum', '只能是 ' + JSON.stringify(schema.enum), path)
+          issue('flow.mapping.enum', '只能是 ' + JSON.stringify(schema.enum), path)
         );
       }
     }
