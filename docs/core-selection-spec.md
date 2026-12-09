@@ -428,12 +428,13 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 
 ### 5.4 logs
 
-- 落点：`<logs>/<id>.log`；svcd 自身 `svcd.log`；hooks `<id>-hooks.log`。
-- 行形状：`<RFC3339 UTC 毫秒> <LEVEL 5> <source> <message>`；source 为 `svcd` / `plugin:<id>` / `hook:<id>`，消息内 CR/LF 落成字面 `\\n`（ADR-0022）。
+- 落点：`<logs>/<id>.log`；svcd 自身 `svcd.log`；hooks `<id>-hooks.log`；调用统计 `stats.log`（ADR-0024，按 `stats_interval_secs` 每个服务一行，0 关闭）。
+- 行形状：`<RFC3339 UTC 毫秒> <LEVEL 5> <source> <message>`；source 为 `svcd` / `plugin:<id>` / `hook:<id>` / `stats`，消息内 CR/LF 落成字面 `\\n`（ADR-0022）。
 - 级别：`error` / `warn` / `info` / `debug` / `trace`，默认 `info`；低于阈值的行在写侧丢弃、不落盘。`log_level` 配置，非法值启动即错；`log = off` 关掉全部日志（文件与 stderr）。
 - 轮转：64 KiB × 3（`.log`、`.log.1`、`.log.2`），丢最旧，不压缩，不引 logrotate；`log_max_bytes` 仍可覆盖。
 - 权限：0640 root:svcd；`svcd` 组只读；插件 stdout/stderr 由 svcd 捕获后写，插件不能改。
 - `svc logs <id> [--follow|-f] [--lines N] [--level L]`；`svc logs --all` 按时间戳合并日志文件；组可读；不做远程 syslog、不做 JSON lines。老格式行原样透出、不参与级别过滤。
+- `svc logs stats [--follow|-f] [--lines N]` 按现有「特殊 id」路径读原始 `stats.log`；`svc stats [--json]` 是按服务的汇总入口（每个服务取最后一行，`--json` 的字段名与日志键一致）。两条路径共用同一份行解析（ADR-0024 修订）；不新增 HTTP 路由、不改状态载荷。
 - 嵌入式同一策略，`/var` 落 overlay，64 KiB × 3 控制 flash 写放大；掉电丢当前缓冲可接受。
 - 不做日志汇聚、远程推送、journald / Event Log 双写。
 
