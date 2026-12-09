@@ -763,7 +763,7 @@ impl FlowRuntime {
         Ok(())
     }
 
-    /// 操作员暂停：只对 `running` 的 run 有效（其它状态 409）。
+    /// 操作员暂停：`running`（含投影为 running 的定时等待）有效，其它状态 409。
     ///
     /// 只置位共享令牌，不直接改 journal：worker 在下一个派发边界写
     /// `run.paused(manual)` 并停下，已经派发的调用继续收尾。命令同时投递给

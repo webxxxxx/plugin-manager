@@ -503,7 +503,7 @@ function run() {
       state.selectNode(node.id);
       const html = state.render();
       assert.ok(html.inspector.includes("fv4-field"), kind + " 属性表单");
-      assert.ok(html.inspector.includes("readonly"), kind + " id 只读");
+      assert.ok(html.inspector.includes('data-action="set-node-id"'), kind + " id 可编辑");
       if (kind === "region") {
         assert.ok(html.inspector.includes("并发数"), "region parallel field");
       }
