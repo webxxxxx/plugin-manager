@@ -29,6 +29,11 @@ pub struct BuiltinLauncher {
 
 impl BuiltinLauncher {
     pub fn new(paths: Option<Arc<Paths>>) -> BuiltinLauncher {
+        // 上一次进程被外部终止时执行不到 script 的 cleanup；装配时扫一遍旧
+        // `.svcd-script-*`（跳过当前 pid），让 flow/插件 data 目录不留垃圾。
+        if let Some(paths) = &paths {
+            builtin_script::sweep_stale_outputs(paths);
+        }
         BuiltinLauncher { paths }
     }
 }
@@ -217,9 +222,15 @@ impl BuiltinWire {
         if self.contract.id.as_str() == "script" {
             ensure_caller_root(&caller_root)?;
             let script_cwd = caller_root.as_deref().or(self.script_cwd.as_deref());
+            // 输出文件落 <data>/temp/script；caller 的 data 目录只作脚本工作区。
+            let output_dir = self
+                .paths
+                .as_deref()
+                .map(|paths| paths.temp_dir.join("script"));
             return builtin_script::dispatch(
                 &roots,
                 script_cwd,
+                output_dir.as_deref(),
                 capability,
                 arguments,
                 timeout,
@@ -791,15 +802,19 @@ mod tests {
         if let Some(spec) = service.impl_ref.as_mut() {
             spec.binding = json!({
                 "roots": [],
-                "data": data,
+                "data": data.clone(),
                 "cwd": dir.0.join("data").join("temp"),
             });
         }
+        // 带 Paths 才有 <data>/temp/script 这个落点；无 Paths 的测试构造会退回
+        // 系统临时目录，旧行为（写 caller data 再删）也能过。
+        let paths = std::sync::Arc::new(crate::platform::paths::Paths::under(&dir.0));
         let mut instance = Instance::new(
             service.contract.clone(),
-            Box::new(builtin_wire(
+            Box::new(BuiltinWire::from_ref_with_paths(
                 &service.contract,
                 service.impl_ref.as_ref().expect("spec"),
+                Some(paths),
             )),
         )
         .expect("valid contract");
@@ -816,6 +831,31 @@ mod tests {
         {
             Reply::Value(value) => assert_eq!(value["code"], 0, "{value}"),
         }
+        // 捕获文件只在 <data>/temp/script 出现，调用结束清空，caller data 保持干净。
+        let leftover = |dir: &std::path::Path| {
+            let mut names = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(".svcd-script-") {
+                        names.push(name);
+                    }
+                }
+            }
+            names
+        };
+        let script_dir = data.join("temp").join("script");
+        assert!(script_dir.is_dir(), "{}", script_dir.display());
+        assert!(
+            leftover(&script_dir).is_empty(),
+            "{:?}",
+            leftover(&script_dir)
+        );
+        assert!(
+            leftover(&caller_root).is_empty(),
+            "{:?}",
+            leftover(&caller_root)
+        );
     }
 
     #[cfg(not(feature = "flow"))]

@@ -220,6 +220,27 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_keeps_the_script_capture_directory() {
+        let paths = test_paths();
+        let script = paths.temp_dir.join("script");
+        std::fs::create_dir_all(&script).expect("script dir");
+        let capture = script.join(".svcd-script-1-1.out");
+        std::fs::write(&capture, b"capture").expect("capture");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&capture)
+            .expect("open capture");
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(SystemTime::now() - Duration::from_secs(3 * 60 * 60)),
+        )
+        .expect("old mtime");
+        let removed = cleanup(&paths, Duration::from_secs(2 * 60 * 60)).expect("cleanup");
+        assert_eq!(removed, 0, "retention 删了 script.run 的在途捕获");
+        assert!(capture.exists());
+    }
+
+    #[test]
     fn blob_refs_are_resolved_to_paths_in_arguments() {
         let paths = test_paths();
         let meta = put(&paths, b"file body").expect("put");

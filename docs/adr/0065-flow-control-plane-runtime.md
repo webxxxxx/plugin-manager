@@ -69,8 +69,9 @@ run 不写），并另写 `<run>.parent` 旁注：`run.queued` 被 compact 折�
 - 子 run 的 journal 缺失/损坏由父 run 的 ADR-0055 §5/§6 路径裁决，不会因为
   「找不到文档快照」被 `fail_orphan` 判死。
 
-journal 根是 `<data>/flow-runs-v4`，与 v1 的 `<data>/flow-runs/` 分开扫描，
-不迁移、不兼容。SSE 的 `Last-Event-ID` 就是 journal 的 `seq`。
+journal 根是 `<data>/run/flow`，与 v1 的 `<data>/flow-runs/` 分开扫描，
+不迁移、不兼容。旧的 `<data>/flow-runs-v4/` 自 #823 起也不再读取、不迁移，
+历史 run 需要保留的由操作员自行处理。SSE 的 `Last-Event-ID` 就是 journal 的 `seq`。
 
 ### 4. 事件流：先 replay 再增量
 

@@ -57,10 +57,10 @@ impl Paths {
         Self::resolve_with(settings, |name| std::env::var_os(name))
     }
 
-    /// v4 run journal 的根。v1 的 `<data>/flow-runs/` 是另一种格式（每条 run
-    /// 一个 JSON + 不同的事件 schema），不参与扫描，也不做迁移。
+    /// v4 run journal 的根：`<data>/run/flow`。v1 的 `<data>/flow-runs/` 是另一种
+    /// 格式（每条 run 一个 JSON + 不同的事件 schema），不参与扫描，也不做迁移。
     pub fn flow_runs_dir(&self) -> PathBuf {
-        self.data_dir.join("flow-runs-v4")
+        self.run_dir.join("flow")
     }
 
     /// The environment lookup is a parameter so the priority chain can be
@@ -435,6 +435,7 @@ mod tests {
         assert_eq!(under.plugin_roots, vec![root.join("data/plugins")]);
         assert_eq!(under.temp_dir, root.join("data/temp"));
         assert_eq!(under.run_dir, root.join("data/run"));
+        assert_eq!(under.flow_runs_dir(), root.join("data/run/flow"));
         assert_eq!(under.logs_dir, root.join("logs"));
     }
 

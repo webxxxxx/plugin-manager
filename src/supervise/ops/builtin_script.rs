@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use crate::kernel::contract::{CancelToken, Limits};
 use crate::kernel::failure::{Class, Failure, Retry};
 use crate::platform::host::process::{self, Kind, Tree};
+use crate::platform::paths::Paths;
 
 const MAX_OUTPUT: usize = 64 * 1024;
 const MAX_ARGS: usize = 64;
@@ -31,6 +32,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn dispatch(
     roots: &[PathBuf],
     root: Option<&Path>,
+    output_dir: Option<&Path>,
     capability: &str,
     arguments: &Value,
     timeout: Duration,
@@ -112,8 +114,15 @@ pub(crate) fn dispatch(
         fs::create_dir_all(root)
             .map_err(|error| failure(format!("script working directory: {error}")))?;
     }
-    let (stdout_path, stdout_file) = temp_output("out", root)?;
-    let (stderr_path, stderr_file) = temp_output("err", root)?;
+    // 输出文件只写临时区（<data>/temp/script）；caller 的 data 目录只作脚本
+    // 工作区，任何情况下都不落捕获文件。没有传目录时退回系统临时目录。
+    let output_root = output_dir;
+    if let Some(dir) = output_root {
+        fs::create_dir_all(dir)
+            .map_err(|error| failure(format!("script output directory: {error}")))?;
+    }
+    let (stdout_path, stdout_file) = temp_output("out", output_root)?;
+    let (stderr_path, stderr_file) = temp_output("err", output_root)?;
     let mut command = Command::new(&program);
     command
         .args(&args)
@@ -145,8 +154,7 @@ pub(crate) fn dispatch(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            let _ = fs::remove_file(&stdout_path);
-            let _ = fs::remove_file(&stderr_path);
+            cleanup(&stdout_path, &stderr_path);
             return Err(failure(format!("cannot start program: {error}")));
         }
     };
@@ -226,8 +234,67 @@ fn temp_output(tag: &str, root: Option<&Path>) -> Result<(PathBuf, fs::File), Fa
 }
 
 fn cleanup(stdout: &Path, stderr: &Path) {
-    let _ = fs::remove_file(stdout);
-    let _ = fs::remove_file(stderr);
+    remove_output(stdout);
+    remove_output(stderr);
+}
+
+/// Windows 上 `TerminateJobObject` 返回时子进程可能还没完全释放 stdout/stderr
+/// 句柄，立刻删会遇到 sharing violation；短暂重试，NotFound 视为已清理。
+fn remove_output(path: &Path) {
+    for attempt in 0..20 {
+        match fs::remove_file(path) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 19 => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return,
+        }
+    }
+}
+
+/// 启动时清扫上一进程留下的输出文件：`<data>/temp/script`、`<data>/flows/*/data`、
+/// `<data>/plugins/*/data` 下 `.svcd-script-<pid>-<seq>.<out|err>`，跳过当前
+/// 进程 pid（它可能还有在途调用）。宿主被外部终止/崩溃时执行不到 `cleanup`，
+/// 这是兜底；后两处只会有旧版本写进去的遗留文件。
+pub(crate) fn sweep_stale_outputs(paths: &Paths) {
+    let mut directories = vec![paths.temp_dir.join("script")];
+    for kind in ["flows", "plugins"] {
+        let Ok(entries) = fs::read_dir(paths.data_dir.join(kind)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let data = entry.path().join("data");
+            if data.is_dir() {
+                directories.push(data);
+            }
+        }
+    }
+    for directory in directories {
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if stale_output(&entry.file_name().to_string_lossy()) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn stale_output(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(".svcd-script-") else {
+        return false;
+    };
+    if !(name.ends_with(".out") || name.ends_with(".err")) {
+        return false;
+    }
+    let Some(pid) = rest
+        .split('-')
+        .next()
+        .and_then(|text| text.parse::<u32>().ok())
+    else {
+        return false;
+    };
+    pid != std::process::id()
 }
 
 fn read_capped(path: &Path) -> (String, bool) {
@@ -256,6 +323,19 @@ mod tests {
 
     fn limits() -> Limits {
         Limits::default()
+    }
+
+    fn leftover_outputs(dir: &Path) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with(".svcd-script-").then_some(name)
+            })
+            .collect()
     }
 
     fn shell(script: &str) -> (PathBuf, Vec<String>) {
@@ -320,6 +400,7 @@ mod tests {
         let error = dispatch(
             &[],
             None,
+            None,
             "run",
             &json!({"program": "/bin/true"}),
             Duration::from_secs(1),
@@ -334,7 +415,9 @@ mod tests {
     fn an_unlisted_program_is_refused() {
         let dir = TempDir::new();
         let root = dir.0.join("scripts");
+        let temp = dir.0.join("temp");
         fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&temp).expect("temp");
         let (allowed, _) = shell("exit 0");
         let (other, _) = shell("exit 0");
         if allowed == other {
@@ -343,6 +426,7 @@ mod tests {
         let error = dispatch(
             std::slice::from_ref(&allowed),
             Some(&root),
+            Some(&temp),
             "run",
             &json!({"program": other.to_string_lossy()}),
             Duration::from_secs(1),
@@ -358,10 +442,13 @@ mod tests {
         let (program, args) = shell("exit 0");
         let dir = TempDir::new();
         let root = dir.0.join("scripts");
+        let temp = dir.0.join("temp");
         fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&temp).expect("temp");
         let value = dispatch(
             std::slice::from_ref(&program),
             Some(&root),
+            Some(&temp),
             "run",
             &json!({"program": program.to_string_lossy(), "args": args}),
             Duration::from_secs(20),
@@ -370,6 +457,17 @@ mod tests {
         )
         .expect("run");
         assert_eq!(value["code"], 0, "{value}");
+        assert!(
+            leftover_outputs(&root).is_empty(),
+            "root: {:?}",
+            leftover_outputs(&root)
+        );
+        assert!(
+            leftover_outputs(&temp).is_empty(),
+            "temp: {:?}",
+            leftover_outputs(&temp)
+        );
+        assert!(temp.is_dir());
     }
 
     #[test]
@@ -381,10 +479,13 @@ mod tests {
             .to_path_buf();
         let dir = TempDir::new();
         let root = dir.0.join("scripts");
+        let temp = dir.0.join("temp");
         fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&temp).expect("temp");
         let value = dispatch(
             std::slice::from_ref(&parent),
             Some(&root),
+            Some(&temp),
             "run",
             &json!({"program": program.to_string_lossy(), "args": args}),
             Duration::from_secs(20),
@@ -400,10 +501,13 @@ mod tests {
         let (program, args) = big_output();
         let dir = TempDir::new();
         let root = dir.0.join("scripts");
+        let temp = dir.0.join("temp");
         fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&temp).expect("temp");
         let value = dispatch(
             std::slice::from_ref(&program),
             Some(&root),
+            Some(&temp),
             "run",
             &json!({"program": program.to_string_lossy(), "args": args}),
             Duration::from_secs(30),
@@ -421,14 +525,64 @@ mod tests {
     }
 
     #[test]
+    fn the_captured_output_lands_in_the_script_temp_directory() {
+        let (program, args) = sleeper();
+        let dir = TempDir::new();
+        let root = dir.0.join("scripts");
+        let temp = dir.0.join("temp");
+        fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&temp).expect("temp");
+        let token = CancelToken::default();
+        let signal = token.clone();
+        let observed = (root.clone(), temp.clone());
+        let handle = std::thread::spawn(move || {
+            dispatch(
+                std::slice::from_ref(&program),
+                Some(&root),
+                Some(&temp),
+                "run",
+                &json!({"program": program.to_string_lossy(), "args": args}),
+                Duration::from_secs(20),
+                &token,
+                &limits(),
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut seen = false;
+        while std::time::Instant::now() < deadline {
+            assert!(
+                leftover_outputs(&observed.0).is_empty(),
+                "caller data must stay clean: {:?}",
+                leftover_outputs(&observed.0)
+            );
+            if !leftover_outputs(&observed.1).is_empty() {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        signal.cancel();
+        let _ = handle.join();
+        assert!(seen, "捕获文件没有出现在 <data>/temp");
+        assert!(
+            leftover_outputs(&observed.1).is_empty(),
+            "{:?}",
+            leftover_outputs(&observed.1)
+        );
+    }
+
+    #[test]
     fn timeout_kills_the_child() {
         let (program, args) = sleeper();
         let dir = TempDir::new();
         let root = dir.0.join("scripts");
+        let temp = dir.0.join("temp");
         fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&temp).expect("temp");
         let error = dispatch(
             std::slice::from_ref(&program),
             Some(&root),
+            Some(&temp),
             "run",
             &json!({"program": program.to_string_lossy(), "args": args}),
             Duration::from_millis(150),
@@ -437,6 +591,16 @@ mod tests {
         )
         .expect_err("timeout");
         assert_eq!(error.class, Class::Timeout, "{}", error.detail);
+        assert!(
+            leftover_outputs(&root).is_empty(),
+            "root: {:?}",
+            leftover_outputs(&root)
+        );
+        assert!(
+            leftover_outputs(&temp).is_empty(),
+            "temp: {:?}",
+            leftover_outputs(&temp)
+        );
     }
 
     #[test]
@@ -444,13 +608,18 @@ mod tests {
         let (program, args) = sleeper();
         let dir = TempDir::new();
         let root = dir.0.join("scripts");
+        let temp = dir.0.join("temp");
         fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&temp).expect("temp");
         let token = CancelToken::default();
         let signal = token.clone();
+        let observed = root.clone();
+        let observed_temp = temp.clone();
         let handle = std::thread::spawn(move || {
             dispatch(
                 std::slice::from_ref(&program),
                 Some(&root),
+                Some(&temp),
                 "run",
                 &json!({"program": program.to_string_lossy(), "args": args}),
                 Duration::from_secs(20),
@@ -462,6 +631,57 @@ mod tests {
         signal.cancel();
         let error = handle.join().expect("thread").expect_err("cancel");
         assert_eq!(error.class, Class::Cancelled, "{}", error.detail);
+        assert!(
+            leftover_outputs(&observed).is_empty(),
+            "root: {:?}",
+            leftover_outputs(&observed)
+        );
+        assert!(
+            leftover_outputs(&observed_temp).is_empty(),
+            "temp: {:?}",
+            leftover_outputs(&observed_temp)
+        );
+    }
+
+    #[test]
+    fn the_startup_sweep_removes_outputs_from_a_previous_process_only() {
+        let dir = TempDir::new();
+        let paths = Paths::under(&dir.0);
+        // pid 0 不可能是当前进程，稳定代表「上一次进程」。
+        let stale_pid = 0u32;
+        let current = std::process::id();
+        let mut directories = vec![paths.temp_dir.join("script")];
+        for kind in ["flows", "plugins"] {
+            directories.push(paths.data_dir.join(kind).join("example").join("data"));
+        }
+        for directory in &directories {
+            fs::create_dir_all(directory).expect("data dir");
+            fs::write(
+                directory.join(format!(".svcd-script-{stale_pid}-1.out")),
+                b"",
+            )
+            .expect("stale");
+            fs::write(
+                directory.join(format!(".svcd-script-{stale_pid}-1.err")),
+                b"",
+            )
+            .expect("stale");
+            fs::write(directory.join(format!(".svcd-script-{current}-2.out")), b"").expect("live");
+            fs::write(directory.join("notes.txt"), b"keep").expect("keep");
+        }
+        sweep_stale_outputs(&paths);
+        for directory in &directories {
+            assert!(!directory
+                .join(format!(".svcd-script-{stale_pid}-1.out"))
+                .exists());
+            assert!(!directory
+                .join(format!(".svcd-script-{stale_pid}-1.err"))
+                .exists());
+            assert!(directory
+                .join(format!(".svcd-script-{current}-2.out"))
+                .exists());
+            assert!(directory.join("notes.txt").exists());
+        }
     }
 
     #[cfg(windows)]
@@ -469,12 +689,15 @@ mod tests {
     fn batch_files_are_refused() {
         let dir = TempDir::new();
         let root = dir.0.join("scripts");
+        let temp = dir.0.join("temp");
         fs::create_dir_all(&root).expect("root");
+        fs::create_dir_all(&temp).expect("temp");
         let batch = dir.0.join("x.cmd");
         fs::write(&batch, "@echo hi").expect("batch");
         let error = dispatch(
             std::slice::from_ref(&batch),
             Some(&root),
+            Some(&temp),
             "run",
             &json!({"program": batch.to_string_lossy()}),
             Duration::from_secs(1),
