@@ -176,9 +176,6 @@ function openContinueDialog(run, kind) {
   const isForm = kind === 'form';
   const dialog = openDialog({
     title: '等待数据',
-    hint: isForm
-      ? '填写后提交，节点继续执行。'
-      : '信号' + (run.signal ? ' ' + run.signal : '') + '：字段由下游引用推导；没有字段时按 JSON 填 payload。',
     className: 'run-dialog',
     width: '720px'
   });
@@ -1923,24 +1920,18 @@ function pauseHeading(title, hint) {
   return head;
 }
 
-// 内嵌面板的取消：清空输入，不向控制面发任何请求（#835）。
-function cancelPausePanel(panel) {
-  panel.querySelectorAll('input, textarea, select').forEach(function (el) { el.value = ''; });
-  toast('已取消，未做任何处理', 'info');
-}
-
 function pausePanel(run) {
   const panel = flowEl('div', 'run-pause');
   const actions = flowEl('div', 'run-pause-actions');
   if (run.pause_reason === 'gate') {
-    panel.appendChild(pauseHeading('等待审批', '批准后这个 gate 继续执行。'));
+    panel.appendChild(pauseHeading('等待审批'));
     actions.appendChild(button('提交', '', function () { approveRun(run); }));
   } else if (run.pause_reason === 'wait_input') {
-    panel.appendChild(pauseHeading('等待数据', '按 form schema 填写并提交。'));
+    panel.appendChild(pauseHeading('等待数据'));
     panel.appendChild(runFormFields(run.form));
     actions.appendChild(button('提交', '', function () { submitRunForm(run); }));
   } else if (run.pause_reason === 'wait') {
-    panel.appendChild(pauseHeading('等待数据', '信号' + (run.signal ? ' ' + run.signal : '') + '：字段由下游引用推导，数字/布尔/对象按 JSON 输入。'));
+    panel.appendChild(pauseHeading('等待数据'));
     const schema = run.signal_schema;
     if (schema && schema.properties && Object.keys(schema.properties).length) {
       // 字段由引擎从下游引用推导（#828）；值按 JSON 解析，解析不了按字符串。
@@ -1971,7 +1962,7 @@ function pausePanel(run) {
     panel.appendChild(pauseHeading('暂停原因未知', '先刷新查看控制面状态。'));
   }
   if (actions.childElementCount) {
-    actions.appendChild(button('取消', 'ghost', function () { cancelPausePanel(panel); }));
+    actions.appendChild(button('取消任务', 'ghost', function () { cancelRun(run); }));
     panel.appendChild(actions);
   }
   return panel;
@@ -1989,7 +1980,10 @@ function journalLimitText(limit) {
 function formField(name, schema, required) {
   const field = flowEl('label', 'flow-field');
   const label = flowEl('span', 'flow-field-name', name + (required ? ' *' : ''));
-  label.appendChild(flowEl('em', null, schema.title || schema.description || schema.type || 'json'));
+  // 默认 json 类型不再显示在字段名后面（#841）；有 title/description/具体类型才给提示。
+  const hint = schema.title || schema.description
+    || (schema.type && schema.type !== 'json' ? schema.type : '');
+  if (hint) label.appendChild(flowEl('em', null, hint));
   field.appendChild(label);
   const type = Array.isArray(schema.type) ? schema.type.filter(function (item) { return item !== 'null'; })[0] : schema.type;
   let control;
