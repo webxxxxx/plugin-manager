@@ -1403,7 +1403,7 @@
   function mapSourceRow(state, pointer) {
     var kind = mapSourceKind(pointer);
     return (
-      '<div class="fv4-map-row fv4-map-source' +
+      '<div class="fv4-map-item fv4-map-item-source' +
       (state.mapPending === pointer ? ' on' : '') +
       '" role="button" tabindex="0" draggable="true" data-action="map-source" data-pointer="' +
       attr(pointer) +
@@ -1425,7 +1425,7 @@
 
   function mapTargetRow(state, node, section, key, wire) {
     return (
-      '<div class="fv4-map-row fv4-map-target' +
+      '<div class="fv4-map-item fv4-map-item-target' +
       (wire ? ' fv4-mapped' : '') +
       '" role="button" tabindex="0" data-action="map-target" data-map-target="1" data-node="' +
       attr(node.id) +

@@ -3645,6 +3645,30 @@ const CHECKS = [
     },
   },
   {
+    id: "map-dialog-rows-do-not-restyle-the-form-rows",
+    run(page) {
+      // #878：弹框行与属性表单的字段行各用一套类名；表单行第二行放模式/值/
+      // 按钮，字段名整行不换行，弹框里的新增字段输入跟按钮同高。
+      const dialogRows = functionBody(page, "mapSourceRow") + functionBody(page, "mapTargetRow");
+      for (const needle of ["fv4-map-item fv4-map-item-source", "fv4-map-item fv4-map-item-target"]) {
+        if (!dialogRows.includes(needle)) throw new Error("弹框行没有自己的类名: " + needle);
+      }
+      const key = cssRule(page, ".fv4-map-key");
+      if (!key || !/grid-column:1 \/ -1/.test(key)) {
+        throw new Error("字段名没有整行占位");
+      }
+      if (!/white-space:nowrap/.test(key)) throw new Error("字段名还会换行");
+      const draft = cssRule(page, ".fv4-map-draft input");
+      if (!draft || !/min-height:36px/.test(draft)) {
+        throw new Error("新增字段的输入框还太矮");
+      }
+      if (!cssRule(page, ".fv4-map-item")) throw new Error("弹框行样式丢了");
+    },
+    mutate(page) {
+      return page.replace(".fv4-map-item { display:grid;", ".fv4-map-row-x { display:grid;");
+    },
+  },
+  {
     id: "map-dialog-drags-a-source-onto-a-field",
     run(page) {
       // #877：参数映射弹框的左列字段可以直接拖到右列字段接线：拖放复用目录里
