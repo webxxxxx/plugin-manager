@@ -47,19 +47,27 @@ fn eval_limits_default_and_read_from_the_document() {
 }
 
 #[test]
-fn eval_limits_reject_out_of_range_values() {
+fn eval_limits_reject_only_below_minimum() {
     for line in [
         "flow_eval_max_ops = 0",
-        "flow_eval_max_ops = 10000001",
         "flow_eval_max_ops = -1",
         "flow_eval_max_collection_items = 0",
-        "flow_eval_max_collection_items = 1000001",
         "flow_eval_max_reduce_bytes = 0",
-        "flow_eval_max_reduce_bytes = 1073741825",
         "flow_eval_max_reduce_bytes = 1.5",
     ] {
         assert!(
             parse(&format!("{line}\n"), Path::new(".")).is_err(),
+            "{line}"
+        );
+    }
+    // 大值不再拒绝（#845）。
+    for line in [
+        "flow_eval_max_ops = 10000001",
+        "flow_eval_max_collection_items = 2000000",
+        "flow_eval_max_reduce_bytes = 1073741825",
+    ] {
+        assert!(
+            parse(&format!("{line}\n"), Path::new(".")).is_ok(),
             "{line}"
         );
     }
@@ -208,16 +216,14 @@ fn removed_v1_flow_keys_get_a_named_error() {
 }
 
 #[test]
-fn out_of_range_values_are_rejected() {
+fn settings_reject_below_minimum_and_unsupported() {
     for line in [
         "flow_max_runs = 0",
-        "flow_max_runs = 65",
         "flow_journal_fsync = sometimes",
-        "flow_journal_max_events = 10000001",
-        "flow_journal_max_bytes = 1073741825",
+        "flow_journal_max_events = -1",
+        "flow_journal_max_bytes = -1",
         "flow_journal_on_exceed = ignore",
         "flow_journal_max_event_bytes = 0",
-        "flow_journal_max_event_bytes = 16777217",
         "flow_journal_max_event_bytes = -1",
         "flow_output_inline_bytes = 1048577",
         "flow_output_inline_bytes = -1",
