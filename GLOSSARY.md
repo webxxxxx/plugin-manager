@@ -292,11 +292,11 @@ _Avoid_: 子任务、子作业
 _Avoid_: 记忆化、结果缓存、预计算
 
 **journal（运行日志）**:
-每条 run 一个或多个 append-only 事件段 `<data>/flow-runs-v4/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；节点/run 输出超过内联上限时走 blob，journal 只存 `sha256:` 引用与 preview。它是 run 的权威状态：启动时从 journal 恢复，控制面与控制台只是投影（ADR-0055 / ADR-0065）。删除/清空运行数据时 journal、起跑文档快照与 `<run>/blobs/` 一起删；blob 归属 run 目录，不做跨 run GC（run 内的输出保留/prune 见「输出保留 / prune」）。
+每条 run 一个或多个 append-only 事件段 `<data>/run/flow/<id>.journal.<first_seq>.jsonl`，加 `<id>.journal.meta` 与 `<id>.snapshot.<seq>.json`；节点/run 输出超过内联上限时走 blob，journal 只存 `sha256:` 引用与 preview。它是 run 的权威状态：启动时从 journal 恢复，控制面与控制台只是投影（ADR-0055 / ADR-0065）。删除/清空运行数据时 journal、起跑文档快照与 `<run>/blobs/` 一起删；blob 归属 run 目录，不做跨 run GC（run 内的输出保留/prune 见「输出保留 / prune」）。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
 
 **blob 投影（Blob projection）**:
-`node.succeeded` / `run.succeeded` 的输出序列化后超过 `flow_output_inline_bytes`（默认 8 KiB，0 = 一律 blob）时，完整值写 `<data>/flow-runs-v4/<run>/blobs/<sha256 hex>`，事件与 `RunView` 只留 `blob: {id, bytes}` + 前 8 KiB `preview`；未超限仍内联成 `output`。完整值按需从 `GET /api/v1/runs/{id}/blobs/{digest}` 读取；恢复/子流续跑从 blob 读回完整值，读不到按 `journal_corrupt` 失败（不拿 preview 顶替）。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §12。
+`node.succeeded` / `run.succeeded` 的输出序列化后超过 `flow_output_inline_bytes`（默认 8 KiB，0 = 一律 blob）时，完整值写 `<data>/run/flow/<run>/blobs/<sha256 hex>`，事件与 `RunView` 只留 `blob: {id, bytes}` + 前 8 KiB `preview`；未超限仍内联成 `output`。完整值按需从 `GET /api/v1/runs/{id}/blobs/{digest}` 读取；恢复/子流续跑从 blob 读回完整值，读不到按 `journal_corrupt` 失败（不拿 preview 顶替）。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) §12。
 _Avoid_: 截断输出、把 preview 当完整值
 
 **输出保留 / prune（Output retention / prune）**:

@@ -159,7 +159,7 @@ bind = 127.0.0.1:8787
 # `flow_max_runs` 是并发「根 run」数的硬顶：子流（step 调另一条 flow）产生的
 # 子 run 不计入。
 # flow_max_runs = 4
-# journal（#691）：run 的持久状态是 append-only journal（<data>/flow-runs-v4/
+# journal（#691）：run 的持久状态是 append-only journal（<data>/run/flow/
 # <run>.journal.<first_seq>.jsonl + <run>.journal.meta），事件里的输入/输出只存
 # blob 引用。`flow_journal_fsync` 决定强制事件何时落盘：tick（默认）同一 tick
 # 一次 commit，event 每条立即 fsync。上限是两个先到先触发的阈值（0 = 不限）；
@@ -178,7 +178,7 @@ bind = 127.0.0.1:8787
 # 上限在 run 创建时写进 journal.meta，改配置只影响新 run，老 run 仍按原上限。
 # flow_journal_max_event_bytes = 65536
 # 输出 blob 投影（#798）：节点/run 输出序列化后超过它时写内容寻址 blob
-# （<data>/flow-runs-v4/<run>/blobs/<sha256>），事件与 run 视图只留 blob 引用
+# （<data>/run/flow/<run>/blobs/<sha256>），事件与 run 视图只留 blob 引用
 # 与 preview（默认前 8 KiB）；0 = 一律写 blob，上限 1 MiB。部署档位会在这个区间内
 # 再夹一次：edge 4096、pc 16384、server 65536，写超的值记 profile-cap。
 # blob 与 journal 同一落盘强度（fsync 文件与目录）；完整输出按需从

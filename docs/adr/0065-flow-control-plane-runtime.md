@@ -51,7 +51,7 @@ run 起点解析一次、写 `run.bound`，飞行中不替换、不 fallback。
 `<journal-root>/<run>.flow.json`：恢复用的是这份快照，不是「当前目录里同 id
 的那份」——定义改了、删了都不影响已起的 run（§2.5「不可变版本」）。
 
-journal 根是 `<data>/flow-runs-v4`，与 v1 的 `<data>/flow-runs/` 分开扫描，
+journal 根是 `<data>/run/flow`，与 v1 的 `<data>/flow-runs/` 分开扫描，
 不迁移、不兼容。SSE 的 `Last-Event-ID` 就是 journal 的 `seq`。
 
 ### 4. 事件流：先 replay 再增量

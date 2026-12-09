@@ -1285,7 +1285,7 @@ fn deleting_or_clearing_a_run_removes_its_blobs() {
     let run = start_big(&address);
     let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
     let digest = blob_digest(&finished["nodes"]["big"]);
-    let dir = sandbox.data.join("flow-runs-v4").join(&run);
+    let dir = sandbox.data.join("run").join("flow").join(&run);
     assert!(dir.join("blobs").is_dir(), "{}", dir.display());
     let deleted = request(&address, "DELETE", &format!("/api/v1/runs/{run}"), "", b"");
     assert_eq!(deleted.status, 200, "{}", deleted.body);
@@ -1296,7 +1296,7 @@ fn deleting_or_clearing_a_run_removes_its_blobs() {
     let run = start_big(&address);
     let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
     let digest = blob_digest(&finished["nodes"]["big"]);
-    let dir = sandbox.data.join("flow-runs-v4").join(&run);
+    let dir = sandbox.data.join("run").join("flow").join(&run);
     assert!(dir.join("blobs").is_dir());
     let cleared = request(&address, "DELETE", "/api/v1/flows/big/runs", "", b"");
     assert_eq!(cleared.status, 200, "{}", cleared.body);
