@@ -817,6 +817,10 @@
           target.value === 'duration_ms' ? { duration_ms: 1000 } : { signal: '' }
         );
         refresh();
+      } else if (action === 'set-node-id') {
+        // 改名失败只提示；refresh 会把输入框还原成当前 id（#871）。
+        state().renameNode(target.getAttribute('data-node'), target.value);
+        refresh();
       } else if (action === 'set-node') {
         var path = JSON.parse(target.getAttribute('data-path') || '[]');
         var nodeValue = type === 'boolean' ? target.checked : target.value;

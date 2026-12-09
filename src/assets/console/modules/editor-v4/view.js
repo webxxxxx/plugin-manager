@@ -1765,7 +1765,13 @@
       ) +
       (state.codeMode
         ? codeEditor(state)
-        : selectionTools(state, 'node') + nodeFields(state, node)) +
+        : '<label class="fv4-field"><span>节点 id</span><input class="fv4-inline" data-action="set-node-id" data-node="' +
+          attr(node.id) +
+          '" data-type="string" value="' +
+          attr(node.id) +
+          '"></label>' +
+          selectionTools(state, 'node') +
+          nodeFields(state, node)) +
       '</div>'
     );
   }
