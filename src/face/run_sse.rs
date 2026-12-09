@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::face::asset::AssetStream;
 use crate::face::reply::decode;
-use crate::flow::event::Event;
+use crate::flow::event::{Event, EventKind};
 use crate::flow::feed::Hub;
 use crate::flow::journal::JournalStore;
 use crate::flow::run::RunView;
@@ -151,7 +151,15 @@ impl RunSse {
                 self.replay(Some(self.last));
             } else {
                 for event in &slice.events {
-                    self.push_event(event);
+                    // `journal.truncated` 是 journal 内部事件：实时环保留它只是
+                    // 为了 seq 连续，客户端与 `connect` 重放一样不发给客户端。
+                    if !matches!(event.kind, EventKind::JournalTruncated(_)) {
+                        self.push_event(event);
+                    } else {
+                        // 不发给客户端也要推进游标，否则下一次 `fill` 会从
+                        // 环里反复取到同一条内部事件。
+                        self.last = self.last.max(event.seq);
+                    }
                 }
             }
             if slice.done {
@@ -291,5 +299,101 @@ impl ApiFace {
                 "no such run",
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flow::event::{
+        Event, EventKind, JournalTruncated, NodeStarted, NodeSucceeded, RunQueued,
+    };
+    use crate::flow::journal::JournalConfig;
+    use crate::flow::runlog::RunLog;
+    use crate::platform::test_support::TempDir;
+
+    const AT: u64 = 1_700_000_000_000;
+
+    /// 实时环里的 `journal.truncated` 不发给客户端，但游标必须推进：否则
+    /// `fill` 会从环里反复取到同一条内部事件，后面的正常事件永远发不出去。
+    #[test]
+    fn a_truncated_ring_advances_the_cursor_without_reaching_the_client() {
+        let dir = TempDir::new();
+        let store = JournalStore::new(&dir.0, JournalConfig::default());
+        let mut log = RunLog::create(
+            &store,
+            "r-1",
+            RunQueued {
+                flow: "demo".into(),
+                version: "1.0.0".into(),
+                input: None,
+                params: None,
+                trigger: None,
+                bindings: None,
+            },
+            AT,
+        )
+        .expect("run log");
+        log.append(EventKind::RunStarted, AT).expect("run.started");
+        log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: "a".into(),
+                attempt: 1,
+                admission: None,
+            }),
+            AT,
+        )
+        .expect("node.started");
+        log.append(
+            EventKind::NodeSucceeded(NodeSucceeded {
+                node: "a".into(),
+                attempt: 1,
+                output: Some(serde_json::json!({"ok": true})),
+                blob: None,
+                preview: None,
+                cached: false,
+            }),
+            AT,
+        )
+        .expect("node.succeeded");
+        log.commit().expect("commit");
+
+        let hub = Arc::new(Hub::new());
+        let mut sse = RunSse::open(&store, hub.clone(), "r-1", None).expect("sse");
+        sse.queue.clear();
+        let before = sse.last;
+        assert!(before > 0);
+
+        // 实时环里补一条内部事件（切段）和一条正常事件，模拟 auto-compact。
+        let at = "2026-12-09T00:00:00.000Z".to_string();
+        hub.publish(
+            "r-1",
+            &Event::new(
+                before + 1,
+                at.clone(),
+                "r-1".into(),
+                EventKind::JournalTruncated(JournalTruncated {
+                    from: 1,
+                    to: before,
+                }),
+            ),
+        );
+        hub.publish(
+            "r-1",
+            &Event::new(before + 2, at, "r-1".into(), EventKind::RunResumed),
+        );
+
+        sse.fill(Instant::now());
+        assert_eq!(sse.last, before + 2, "游标必须跳过内部事件");
+        assert_eq!(sse.queue.len(), 1, "只发正常事件");
+        let frame = String::from_utf8(sse.queue[0].to_vec()).expect("frame");
+        assert!(frame.contains("event: run.resumed"), "{frame}");
+        assert!(!frame.contains("journal.truncated"), "{frame}");
+        assert!(frame.contains(&format!("id: {}", before + 2)), "{frame}");
+
+        // 再 fill 一次不应重复取到已经跳过的内部事件。
+        sse.fill(Instant::now());
+        assert_eq!(sse.queue.len(), 1);
+        assert_eq!(sse.last, before + 2);
     }
 }
