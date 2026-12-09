@@ -26,7 +26,10 @@ impl Daemon {
         match command {
             FlowCommand::Defs => Ok(Value::Array(
                 self.flow_store()
-                    .list(&self.config.deployment)
+                    .list(
+                        &self.config.deployment,
+                        &super::flow_targets::capabilities(&self.host),
+                    )
                     .into_iter()
                     .map(|entry| {
                         // 开关是旁路状态：`FlowStore::list` 不读它，投影时补上。
@@ -52,9 +55,10 @@ impl Daemon {
                 let stored = store.read(&id).map_err(store_error)?;
                 let (valid, issues) = match &stored.doc {
                     Ok(doc) => {
-                        let issues = loader::validate_with_catalog(
+                        let issues = loader::validate_with_capabilities(
                             doc,
                             &store.catalog(),
+                            &super::flow_targets::capabilities(&self.host),
                             &self.config.deployment,
                         );
                         (issues.is_empty(), issues)
@@ -82,6 +86,7 @@ impl Daemon {
                         &definition,
                         revision.as_deref(),
                         &self.config.deployment,
+                        &super::flow_targets::capabilities(&self.host),
                     )
                     .map_err(store_error)?;
                 // 定义变了：让调度器下一轮 tick 重扫触发器并重新武装。
@@ -127,9 +132,10 @@ impl Daemon {
                 let store = self.flow_store();
                 match validate::parse(definition) {
                     Ok(doc) => {
-                        let issues = loader::validate_with_catalog(
+                        let issues = loader::validate_with_capabilities(
                             &doc,
                             &store.catalog(),
+                            &super::flow_targets::capabilities(&self.host),
                             &self.config.deployment,
                         );
                         let plan = if issues.is_empty() {

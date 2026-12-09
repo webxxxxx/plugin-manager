@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
 use super::doc::FlowDoc;
 
 /// `flow` + 可选 version → 文档。
@@ -48,6 +50,51 @@ impl FlowCatalog for Catalog {
             Some(version) if version != doc.version => None,
             _ => Some(doc.clone()),
         }
+    }
+}
+
+/// 一条 `uses` 在能力目录里的全部事实（#873）：映射校验只需要入参/出参 schema。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CapabilitySchema {
+    pub input: Option<Value>,
+    pub output: Option<Value>,
+}
+
+/// 能力目录 seam：`uses` → schema。
+///
+/// 编辑器用 `/api/v1/flows/targets` 的投影做同一件事；校验两端都通过这条
+/// seam 取 schema，规则本身在 [`crate::flow::validate`] 里只有一份。
+pub trait CapabilityCatalog {
+    fn schemas(&self, uses: &str) -> Option<&CapabilitySchema>;
+}
+
+/// 没有能力目录时的空实现：只做文档自声明 schema 能覆盖的检查。
+///
+/// 单测、`compile` 这类不持有 registry 的路径用它；daemon 侧用
+/// [`Capabilities`] 带真实 schema。
+pub struct NoCapabilities;
+
+impl CapabilityCatalog for NoCapabilities {
+    fn schemas(&self, _uses: &str) -> Option<&CapabilitySchema> {
+        None
+    }
+}
+
+/// 一份进程内的能力 schema 快照，key 是文档里的 `uses`（`<service>.<capability>@<major>`）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Capabilities {
+    rows: BTreeMap<String, CapabilitySchema>,
+}
+
+impl Capabilities {
+    pub fn insert(&mut self, uses: impl Into<String>, schema: CapabilitySchema) {
+        self.rows.insert(uses.into(), schema);
+    }
+}
+
+impl CapabilityCatalog for Capabilities {
+    fn schemas(&self, uses: &str) -> Option<&CapabilitySchema> {
+        self.rows.get(uses)
     }
 }
 

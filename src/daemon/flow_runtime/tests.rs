@@ -239,7 +239,13 @@ fn interval_doc(id: &str) -> serde_json::Value {
 fn write_flow(harness: &Harness, value: &serde_json::Value) {
     let id = value["id"].as_str().expect("flow id");
     FlowStore::new(harness.config.paths.flows_dir.clone())
-        .write(id, value, None, &harness.config.deployment)
+        .write(
+            id,
+            value,
+            None,
+            &harness.config.deployment,
+            &crate::daemon::flow_targets::capabilities(&harness.host),
+        )
         .expect("write flow");
 }
 

@@ -373,7 +373,7 @@ function run() {
     const issues = state.validate();
     assert.ok(issues.length > 0);
     const issue = issues.filter(function (item) {
-      return item.code === "editor.mapping.type";
+      return item.code === "flow.mapping.type";
     })[0];
     assert.ok(issue, "mapping type issue");
     assert.ok(issue.path.endsWith("/in/url"));
@@ -399,6 +399,19 @@ function run() {
     assert.deepEqual(plain(state.issues), [
       { path: "/graph/nodes/x", code: "flow.remote", detail: "x" }
     ], "backend issues replace local ones");
+    // #873：后端不可达时保留本地结果，并在问题面板注明「离线：本地规则」；
+    // 不把本地 issue 伪造成后端结论。
+    state.setValidationOffline();
+    assert.equal(state.validationSource, "offline");
+    assert.deepEqual(
+      plain(state.issues).map(function (item) { return item.code; }),
+      ["flow.mapping.type"],
+      "offline falls back to local rules"
+    );
+    assert.ok(
+      state.render().issues.includes("离线：本地规则"),
+      "offline hint is shown above the issue list"
+    );
   }
 
   // ---- 映射指针不把 out 里的算子键当字段 --------------------------------

@@ -284,7 +284,12 @@ impl FlowRuntime {
             }
         }
         let catalog = self.flows.catalog();
-        let issues = loader::validate_with_catalog(&doc, &catalog, &self.deployment);
+        let issues = loader::validate_with_capabilities(
+            &doc,
+            &catalog,
+            &super::flow_targets::capabilities(host),
+            &self.deployment,
+        );
         if !issues.is_empty() {
             return Err(StartError::Invalid(describe_issues(&issues)));
         }

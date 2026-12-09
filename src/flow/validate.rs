@@ -9,8 +9,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 mod legacy;
+mod mapping;
 
 use legacy::legacy;
+
+use super::catalog::CapabilityCatalog;
 
 use super::doc::{
     Edge, EdgeOn, FlowDoc, Graph, HumanNode, Join, Node, RegionMode, TaskNode, WaitFor,
@@ -62,7 +65,7 @@ pub fn parse(value: Value) -> Result<FlowDoc, Vec<Issue>> {
             format!("flow/2.0 文档形状不合法：{error}"),
         )]
     })?;
-    let issues = validate(&doc);
+    let issues = validate(&doc, &super::catalog::NoCapabilities);
     if issues.is_empty() {
         Ok(doc)
     } else {
@@ -70,7 +73,7 @@ pub fn parse(value: Value) -> Result<FlowDoc, Vec<Issue>> {
     }
 }
 
-pub fn validate(doc: &FlowDoc) -> Vec<Issue> {
+pub fn validate(doc: &FlowDoc, capabilities: &dyn CapabilityCatalog) -> Vec<Issue> {
     let mut issues = Vec::new();
 
     if !doc.supported() {
@@ -196,6 +199,7 @@ pub fn validate(doc: &FlowDoc) -> Vec<Issue> {
         }
     }
 
+    mapping::validate(doc, capabilities, &mut issues);
     issues
 }
 
@@ -461,7 +465,9 @@ fn validate_graph(
     }
 
     let order = order(graph);
-    if order.len() != graph.nodes.len() {
+    // 环检测按去重后的 id 计数：重复 id 已经由 `flow.node.duplicate` 报过，
+    // 不能在这里伪装成环（#873）。
+    if order.len() != graph_ids.len() {
         issues.push(Issue::new(
             format!("{path}/edges"),
             "flow.edge.cycle",

@@ -34,6 +34,49 @@ fn major_of(version: &str) -> u64 {
         .unwrap_or(1)
 }
 
+/// 校验用的能力目录快照（#873）：与 [`targets`] 同一份投影，只是只留 schema。
+///
+/// `uses` 的拼法与编辑器一致（`<service>.<capability>@<major>`）；管理工具也
+/// 计入，因为 `/flows/targets` 把它们列成可命名的步骤目标。
+pub(in crate::daemon) fn capabilities(host: &Supervisor) -> crate::flow::catalog::Capabilities {
+    use crate::flow::catalog::{Capabilities, CapabilitySchema};
+
+    let mut snapshot = Capabilities::default();
+    for tool in management::all() {
+        let Some(capability) = tool.name.strip_prefix("svcd.") else {
+            continue;
+        };
+        snapshot.insert(
+            format!(
+                "{}.{capability}@{}",
+                management::SERVICE,
+                major_of(env!("CARGO_PKG_VERSION"))
+            ),
+            CapabilitySchema {
+                input: serde_json::from_str(tool.input_schema).ok(),
+                output: None,
+            },
+        );
+    }
+    for service in host.registry.values() {
+        for capability in service.contract.surface() {
+            snapshot.insert(
+                format!(
+                    "{}.{}@{}",
+                    service.id,
+                    capability.name.as_str(),
+                    major_of(&service.version)
+                ),
+                CapabilitySchema {
+                    input: capability.input_schema.clone(),
+                    output: capability.output_schema.clone(),
+                },
+            );
+        }
+    }
+    snapshot
+}
+
 /// [`targets`] 的纯函数部分。
 fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<&Path>) -> Value {
     let mut rows = Vec::new();

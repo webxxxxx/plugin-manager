@@ -177,34 +177,51 @@ async function run() {
     });
   }
 
+  // ---- 1c. 共享夹具：本地规则与后端同源（#873） -------------------------
+  // 同一份文档，后端 `validate_with_catalog` 与这里必须产出同一组 `code @path`；
+  // 顺序无关，排序后比较。Rust 侧 `flow::validate::mapping::tests` 读同一份。
+  {
+    const aligned = JSON.parse(
+      readFileSync(join(ROOT, "tests/fixtures/validation-aligned.json"), "utf8")
+    );
+    assert.ok(Array.isArray(aligned) && aligned.length, "validation-aligned.json 不能为空");
+    for (const item of aligned) {
+      const actual = codes(Validate.local(item.doc, { catalog: [] })).slice().sort();
+      assert.deepEqual(
+        actual,
+        item.expect.slice().sort(),
+        "本地口径漂了：" + item.name
+      );
+    }
+  }
+
   // ---- 2. 映射错误定位到字段 --------------------------------------------
   {
     const { doc } = linearDoc();
     doc.setNodePath("fetch", ["in"], { url: 42 });
     let issues = Validate.local(doc, { catalog: CATALOG });
-    assert.deepEqual(codes(issues), ["editor.mapping.type @/graph/nodes/fetch/in/url"]);
+    assert.deepEqual(codes(issues), ["flow.mapping.type @/graph/nodes/fetch/in/url"]);
 
     doc.setNodePath("fetch", ["in"], {});
     issues = Validate.local(doc, { catalog: CATALOG });
-    assert.deepEqual(codes(issues), ["editor.mapping.required @/graph/nodes/fetch/in/url"]);
+    assert.deepEqual(codes(issues), ["flow.mapping.required @/graph/nodes/fetch/in/url"]);
     assert.equal(Validate.locate(doc, issues[0].path).nodeId, "fetch");
     assert.equal(Validate.locate(doc, issues[0].path).field, "in/url");
 
     doc.setNodePath("fetch", ["in"], { url: Mapping.field("/missing/url") });
     issues = Validate.local(doc, { catalog: CATALOG });
-    assert.deepEqual(codes(issues), ["editor.mapping.pointer @/graph/nodes/fetch/in/url/$from"]);
+    assert.deepEqual(codes(issues), ["flow.mapping.pointer @/graph/nodes/fetch/in/url/$from"]);
 
-    doc.setNodePath("fetch", ["in"], { url: { $add: ["a", 1] } });
+    // 算术结果参与目标 schema 检查（数字塞不进 string 字段）；操作数自身的
+    // 动态类型归运行期，不在这里报。
+    doc.setNodePath("fetch", ["in"], { url: { $add: [1, 2] } });
     issues = Validate.local(doc, { catalog: CATALOG });
-    assert.deepEqual(codes(issues), [
-      "editor.mapping.type @/graph/nodes/fetch/in/url/$add/0",
-      "editor.mapping.type @/graph/nodes/fetch/in/url"
-    ]);
+    assert.deepEqual(codes(issues), ["flow.mapping.type @/graph/nodes/fetch/in/url"]);
 
     // 未知/非单键算子。
     doc.setNodePath("fetch", ["in"], { url: { $nope: 1 } });
     issues = Validate.local(doc, { catalog: CATALOG });
-    assert.equal(issues[0].code, "editor.mapping.operator");
+    assert.equal(issues[0].code, "flow.mapping.operator");
 
     // 类型正确、enum 正确。
     doc.setNodePath("fetch", ["in"], { url: Mapping.field("/input/url") });
@@ -215,14 +232,14 @@ async function run() {
     doc.setDocPath(["const", "port"], 8080);
     doc.setNodePath("fetch", ["in"], { url: Mapping.field("/const/port") });
     issues = Validate.local(doc, { catalog: CATALOG });
-    assert.deepEqual(codes(issues), ["editor.mapping.type @/graph/nodes/fetch/in/url"]);
+    assert.deepEqual(codes(issues), ["flow.mapping.type @/graph/nodes/fetch/in/url"]);
     doc.setDocPath(["const"], undefined);
 
     // /reply 只在输出映射的作用域里；输入映射里出现要报。
     doc.setNodePath("fetch", ["in"], { url: Mapping.field("/reply/title") });
     issues = Validate.local(doc, { catalog: CATALOG });
     assert.deepEqual(codes(issues), [
-      "editor.mapping.pointer @/graph/nodes/fetch/in/url/$from"
+      "flow.mapping.pointer @/graph/nodes/fetch/in/url/$from"
     ]);
     doc.setNodePath("fetch", ["in"], { url: Mapping.field("/input/url") });
 
@@ -253,21 +270,21 @@ async function run() {
     // $default 的每个分支都要过类型检查，不能只看联合类型。
     doc.setNodePath("fetch", ["in"], { url: Mapping.withDefault(42, "x") });
     assert.deepEqual(codes(Validate.local(doc, { catalog: CATALOG })), [
-      "editor.mapping.type @/graph/nodes/fetch/in/url/$default/0"
+      "flow.mapping.type @/graph/nodes/fetch/in/url/$default/0"
     ]);
 
     // 非 task 的 out 映射没有 /reply 作用域。
     const valueDoc = linearDoc();
     valueDoc.doc.setNodePath("summary", ["out"], { x: Mapping.field("/reply/title") });
     assert.deepEqual(codes(Validate.local(valueDoc.doc, { catalog: CATALOG })), [
-      "editor.mapping.pointer @/graph/nodes/summary/out/x/$from"
+      "flow.mapping.pointer @/graph/nodes/summary/out/x/$from"
     ]);
 
     // /frame 只在 recursion body 里有作用域。
     doc.setNodePath("fetch", ["in"], { url: Mapping.field("/input/url") });
     doc.setNodePath("fetch", ["out"], { x: Mapping.field("/frame/input/n") });
     assert.deepEqual(codes(Validate.local(doc, { catalog: CATALOG })), [
-      "editor.mapping.pointer @/graph/nodes/fetch/out/x/$from"
+      "flow.mapping.pointer @/graph/nodes/fetch/out/x/$from"
     ]);
     doc.setNodePath("fetch", ["out"], undefined);
 
@@ -317,7 +334,7 @@ async function run() {
     assert.deepEqual(plain(Validate.local(expr.doc, { catalog: CATALOG })), []);
     expr.doc.setNodePath("notify", ["in"], { text: "hi", level: "trace" });
     assert.deepEqual(codes(Validate.local(expr.doc, { catalog: CATALOG })), [
-      "editor.mapping.enum @/graph/nodes/notify/in/level"
+      "flow.mapping.enum @/graph/nodes/notify/in/level"
     ]);
 
     // 显式重复 id 不能被静默改名。
@@ -657,6 +674,23 @@ if (process.argv.includes("--self-test")) {
   if (brokenEditor === rawEditor) throw new Error("self-test: editor injection did not apply");
   if (spawnBroken("FLOW_V4_EDITOR_PATH", "editor.js", brokenEditor).status === 0) {
     throw new Error("self-test: editor without hideExprSuggest still passed");
+  }
+
+  // 注入 3（#873）：关掉「when 必须是布尔表达式」这一条。共享夹具里的
+  // when-not-boolean 案例必须因此变红，而且红要来自夹具断言本身。
+  const validateSource = readFileSync(FILES.validate, "utf8");
+  const brokenWhen = validateSource.replace(
+    "if (!mapping().compatible(inferred.type, 'boolean')) {",
+    "if (false) {"
+  );
+  if (brokenWhen === validateSource) throw new Error("self-test: when mutation did not apply");
+  const whenChild = spawnBroken("FLOW_V4_VALIDATE_PATH", "validate.js", brokenWhen);
+  const whenOutput = String(whenChild.stdout || "") + String(whenChild.stderr || "");
+  if (whenChild.status === 0) {
+    throw new Error("self-test: 关掉 when 布尔规则后共享夹具仍然通过");
+  }
+  if (!whenOutput.includes("when-not-boolean")) {
+    throw new Error("self-test: 红不是来自共享夹具（when-not-boolean 没出现）");
   }
   console.log("flow-editor-v4: selftest ok");
 }

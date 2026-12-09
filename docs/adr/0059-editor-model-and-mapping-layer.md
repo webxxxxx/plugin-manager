@@ -86,7 +86,8 @@ region/recursion mode、on_timeout）与数值范围也在这里，不在 UI 里
   以及 policy 的组合/stream 形状（`gate`+`stream`、`cache`+`stream`、
   stream 字段与上限）。边的 `on` 枚举也在这里查。能对齐的规则 code/path 与 `src/flow/validate.rs`
   相同（`flow.edge.*`、`flow.uses`、`flow.recursion.*`、`flow.policy.*` 等），
-  映射/布局的编辑器专属问题用 `editor.mapping.*` / `editor.layout`。
+  映射问题与后端同 code（`flow.mapping.*`，见 #873）：后端是权威，本地规则
+  是它的离线回退；布局这类纯编辑器状态仍用 `editor.layout`。
   预算、深度、能力存在性等需要运行期 catalog/bindings 的规则不复制。
 - `FlowV4Validate.remote(doc, transport)` 把整份文档交给注入的 transport
   （P4 的 HTTP），把后端 issue 原样带回；`locate(path)` 把

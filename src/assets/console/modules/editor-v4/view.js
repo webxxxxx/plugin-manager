@@ -1938,10 +1938,16 @@
   }
 
   function issues(state) {
+    // 来源提示：后端请求失败时说明问题面板来自本地规则，不伪装成后端结论。
+    var source =
+      state.validationSource === 'offline'
+        ? '<p class="fv4-note">离线：本地规则（后端校验不可达）</p>'
+        : '';
     if (!state.issues || !state.issues.length) {
-      return '<p class="fv4-note fv4-ok">校验通过</p>';
+      return source + '<p class="fv4-note fv4-ok">校验通过</p>';
     }
     return (
+      source +
       '<ol class="fv4-issues">' +
       state.issues
         .map(function (issue, index) {

@@ -12,18 +12,30 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::catalog::FlowCatalog;
+use super::catalog::{CapabilityCatalog, FlowCatalog};
 use super::doc::{Effect, FlowDoc, Graph, Node};
 use super::validate::{self, Issue};
 use crate::platform::profile::DeploymentCaps;
 
 /// 单文档校验 + 部署档上限检查 + 跨 flow 递归组检查；返回的 issue 为空才算通过。
+/// 测试用：不带能力目录（daemon 走 [`validate_with_capabilities`]）。
+#[cfg(test)]
 pub fn validate_with_catalog(
     doc: &FlowDoc,
     catalog: &dyn FlowCatalog,
     deployment: &DeploymentCaps,
 ) -> Vec<Issue> {
-    let mut issues = validate::validate(doc);
+    validate_with_capabilities(doc, catalog, &super::catalog::NoCapabilities, deployment)
+}
+
+/// 带上能力目录的同一条校验路径（daemon 用 registry 投影出 [`CapabilityCatalog`]）。
+pub fn validate_with_capabilities(
+    doc: &FlowDoc,
+    catalog: &dyn FlowCatalog,
+    capabilities: &dyn CapabilityCatalog,
+    deployment: &DeploymentCaps,
+) -> Vec<Issue> {
+    let mut issues = validate::validate(doc, capabilities);
     issues.extend(super::deployment::check(doc, deployment));
     if !issues.is_empty() {
         return issues;
