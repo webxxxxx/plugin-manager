@@ -99,7 +99,8 @@ flow_eval_max_collection_items = 200000
 驱动顺序：起 run → 等 `paused/wait_input`（`gate`）→ `flow.runs.submit` 带
 `{"wait_id": ..., "values": {"approved": true}}` → 等 `paused/wait`（信号 `go`）
 → `flow.runs.signal` 带 `{"wait_id": ..., "payload": {"amount": 7}}` → 等
-`succeeded`。
+`succeeded`。信号 payload 可以省略（控制台里直接点发送）：缺省时示例把
+`signal` 记 0，带 `{"amount": 7}` 才得到 7。
 
 ## 运行 fib
 

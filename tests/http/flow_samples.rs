@@ -36,16 +36,16 @@ fn numbers_sum() -> i64 {
         .sum()
 }
 
-/// `total` 的期望：sum + serial + 5050 + 10 + 1000 + 7。
-fn aggregate_output(sum: i64) -> Value {
+/// `total` 的期望：sum + serial + 5050 + 10 + 1000 + signal。
+fn aggregate_output(sum: i64, signal: i64) -> Value {
     json!({
         "sum": sum,
         "serial": sum + 1,
         "loop": 5050,
         "bonus": 10,
         "gate": 1000,
-        "signal": 7,
-        "total": sum + (sum + 1) + 5050 + 10 + 1000 + 7,
+        "signal": signal,
+        "total": sum + (sum + 1) + 5050 + 10 + 1000 + signal,
     })
 }
 
@@ -282,7 +282,7 @@ fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
     let finished = drive_aggregate_to_success(&sandbox, &address, &run);
     assert_eq!(
         finished["output"],
-        aggregate_output(numbers_sum()),
+        aggregate_output(numbers_sum(), 7),
         "{}",
         finished
     );
@@ -325,6 +325,37 @@ fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
         view_bytes < 1024 * 1024,
         "run 视图 {view_bytes} 字节，超过 1 MiB 本机管理帧"
     );
+}
+
+/// 信号不带 payload（控制台里直接点发送）时示例不能让 run 失败：`signal` 记 0，
+/// 因为 wait 节点的输出就是 payload（缺省为 null），total 用 `$exists` 回退。
+#[test]
+fn the_aggregate_sample_tolerates_a_signal_without_payload() {
+    let mut sandbox = Sandbox::new();
+    let conf = write_limits_conf(&sandbox);
+    sandbox.start_daemon_with_conf(&conf);
+    let address = sandbox.wait_for_http();
+    put_aggregate_samples(&address);
+    write_numbers_file(&sandbox);
+
+    let run = start_aggregate(&address);
+    let gate = wait_for_pause(&sandbox, &address, &run, "wait_input", None);
+    let gate_wait = wait_id_of(&gate);
+    let submitted = submit(&address, &run, &gate_wait, json!({"approved": true}));
+    assert_eq!(submitted.status, 202, "{}", submitted.body);
+
+    let wait = wait_for_pause(&sandbox, &address, &run, "wait", Some("go"));
+    let signalled = signal(&address, &run, &wait_id_of(&wait), Value::Null);
+    assert_eq!(signalled.status, 202, "{}", signalled.body);
+
+    let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
+    assert_eq!(
+        finished["output"],
+        aggregate_output(numbers_sum(), 0),
+        "{}",
+        finished
+    );
+    assert_eq!(finished["nodes"]["pause"]["output"], Value::Null);
 }
 
 /// 默认求值上限（集合 1000 项）下，同一份样例必须明确失败：证明 daemon 真的把
@@ -374,7 +405,7 @@ fn the_aggregate_sample_runs_on_the_pc_profile_with_configured_limits() {
     let finished = drive_aggregate_to_success(&sandbox, &address, &run);
     assert_eq!(
         finished["output"],
-        aggregate_output(numbers_sum()),
+        aggregate_output(numbers_sum(), 7),
         "{}",
         finished
     );
@@ -425,7 +456,7 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
     let finished = drive_aggregate_to_success(&sandbox, &address, &run);
     assert_eq!(
         finished["output"],
-        aggregate_output(numbers_sum()),
+        aggregate_output(numbers_sum(), 7),
         "{finished}"
     );
     // 恢复后继续走完，先前结算过的节点仍是一次 attempt。
