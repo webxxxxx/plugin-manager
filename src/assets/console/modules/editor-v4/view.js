@@ -1467,8 +1467,14 @@
 
   function mapTargetRow(state, node, section, key, wire, mapped) {
     if (keyEditing(state, node, section, key)) {
+      // 编辑行不是拖放/点击目标，但要保住连线（#896）：带上 data-wire/data-key，
+      // drawMapWires 按「带 data-wire 的行」取目标。
       return (
-        '<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit">' +
+        '<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit" data-key="' +
+        attr(key) +
+        '"' +
+        (wire ? ' data-wire="' + attr(wire) + '"' : '') +
+        '>' +
         mapKeyEditControls(node, section, key, state.keyEdit.name) +
         '</div>'
       );

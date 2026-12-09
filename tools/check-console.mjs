@@ -3749,6 +3749,33 @@ const CHECKS = [
     },
   },
   {
+    id: "map-edit-row-keeps-its-wire",
+    run(page) {
+      // #896：编辑态的行保住 data-wire/data-key，连线按「带 data-wire 的行」取目标；
+      // 否则点进去改名时这条线就消失，提交后才回来。
+      const target = functionBody(page, "mapTargetRow");
+      if (!target.includes('fv4-map-item-target fv4-map-key-edit" data-key="')) {
+        throw new Error("编辑行没带 data-key");
+      }
+      if (!/wire \? ' data-wire="/.test(target)) {
+        throw new Error("编辑行没带 data-wire");
+      }
+      const wires = functionBody(page, "drawMapWires");
+      if (!wires.includes("querySelectorAll('[data-wire]')")) {
+        throw new Error("连线没有按 data-wire 的行绘制");
+      }
+      if (wires.includes(`querySelectorAll('[data-action="map-target"]')`)) {
+        throw new Error("连线还在只认未编辑行");
+      }
+    },
+    mutate(page) {
+      return page.replace(
+        "querySelectorAll('[data-wire]')",
+        `querySelectorAll('[data-action="map-target"]')`,
+      );
+    },
+  },
+  {
     id: "form-mapping-row-is-a-text-box",
     run(page) {
       // #889：属性表单的字段名是常驻文本框（回车/失焦走 renameMapKey），旧的
