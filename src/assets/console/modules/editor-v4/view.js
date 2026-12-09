@@ -943,9 +943,12 @@
       .fieldsOf(node.kind)
       .map(function (field) {
         if (field.key === 'id') {
-          // 可编辑的节点 id（#871）；名字冲突由 model.nodeIdProblem 拦（#874）。
+          // 可编辑的节点 id（#871）；名字冲突由 model.nodeIdProblem 拦（#874），
+          // 被拒时整个字段标红（#875）。
           return (
-            '<label class="fv4-field"><span>节点 id</span><input class="fv4-inline" data-action="set-node-id" data-node="' +
+            '<label class="fv4-field' +
+            (state.highlightField === 'id' ? ' fv4-flagged' : '') +
+            '"><span>节点 id</span><input class="fv4-inline" data-action="set-node-id" data-node="' +
             attr(node.id) +
             '" data-type="string" value="' +
             attr(node.id) +

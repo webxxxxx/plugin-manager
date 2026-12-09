@@ -3913,7 +3913,7 @@ const CHECKS = [
       for (const needle of ["pre[data-clamped]", "noClampButton", "scrollHeight", "clampButton", "clampTitle"]) {
         if (!mount.includes(needle)) throw new Error("mountOutputClamps lost " + needle);
       }
-      // #869：pruned 有 preview 时只画 preview，不再挂「查看保留的输出」。
+      // blob 分支自己挂「查看完整输出」，预览上不再重复一个按钮（#840）。
       if (!nodes.includes("noButton: true")) {
         throw new Error("the node output clamp lost noButton");
       }
@@ -4018,15 +4018,28 @@ const CHECKS = [
     id: "nodes-follow-the-edge-order",
     run(page) {
       const nodes = functionBody(page, "runNodes");
-      for (const needle of ["RUN_DIALOG.nodeOrder", "rankOf(left) - rankOf(right)", "logicalIds.forEach("]) {
+      for (const needle of ["rankOf(left) - rankOf(right)", "logicalIds.forEach("]) {
         if (!nodes.includes(needle)) throw new Error("节点表没有按图的顺序排: " + needle);
+      }
+      // 节点序从调用方传入（#875）：这一层不能自己回头读 RUN_DIALOG。
+      if (!page.includes("function runNodes(run, nodeOrder, orderError)")) {
+        throw new Error("runNodes 没有接收节点序参数");
+      }
+      if (nodes.includes("RUN_DIALOG")) {
+        throw new Error("runNodes 还在直接读 RUN_DIALOG.nodeOrder");
+      }
+      const detail = functionBody(page, "renderRunDetail");
+      if (!detail.includes("runNodes(run, state.nodeOrder, state.orderError)")) {
+        throw new Error("renderRunDetail 没有把节点序传下去");
       }
       const order = functionBody(page, "graphOrder");
       for (const needle of ["indegree", "queue.push(to)", "body.nodes.forEach(visit)"]) {
         if (!order.includes(needle)) throw new Error("graphOrder 没有沿边展开: " + needle);
       }
       const load = functionBody(page, "loadRunOrder");
-      if (!load.includes("graphOrder(definition)")) throw new Error("详情没有按定义算节点序");
+      for (const needle of ["graphOrder(definition)", "catch(function (error)", "state.orderError ="]) {
+        if (!load.includes(needle)) throw new Error("详情没有按定义算节点序或吞了错误: " + needle);
+      }
     },
     mutate(page) {
       return page.replace("rankOf(left) - rankOf(right)", "0");
@@ -4115,7 +4128,7 @@ const CHECKS = [
     id: "run-detail-shows-nodes-and-errors",
     run(page) {
       const detail = functionBody(page, "renderRunDetail");
-      for (const needle of ["runHead(run)", "runMeta(run)", "runControls(run)", "runNodes(run)", "runResult(run)"]) {
+      for (const needle of ["runHead(run)", "runMeta(run)", "runControls(run)", "runNodes(run, state.nodeOrder, state.orderError)", "runResult(run)"]) {
         if (!detail.includes(needle)) throw new Error("the run detail lost its " + needle);
       }
       const nodes = functionBody(page, "runNodes");
@@ -4190,27 +4203,38 @@ const CHECKS = [
     id: "pruned-output-shows-retention-notice",
     run(page) {
       const nodes = functionBody(page, "appendOutputBlocks");
-      for (const needle of ["source.pruned", "输出已按保留策略删除"]) {
-        if (!nodes.includes(needle)) throw new Error("内联输出没有处理保留策略: " + needle);
+      // 只看 pruned 分支本身（#875）：blob 分支里也有 `noButton: true`，全局
+      // 搜 needle 会被它蒙混过去。
+      const start = nodes.indexOf("} else if (source.pruned) {");
+      const end = nodes.indexOf("} else if (source.blob) {");
+      if (start < 0 || end < 0 || end < start) {
+        throw new Error("appendOutputBlocks 里找不到 pruned 分支，或它排在 blob 之后");
       }
-      // prune 分支必须排在 blob 分支之前，否则会先画「查看完整输出」按钮，
-      // 点下去只能打到 404（文件已删，#801）。
-      if (nodes.indexOf("source.pruned") > nodes.indexOf("source.blob")) {
-        throw new Error("pruned 分支必须排在 blob 分支之前");
+      const branch = nodes.slice(start, end);
+      for (const needle of ["source.preview", "'查看保留的输出'"]) {
+        if (!branch.includes(needle)) {
+          throw new Error("pruned 分支没有展开保留输出的入口: " + needle);
+        }
+      }
+      if (branch.includes("noButton")) {
+        throw new Error("pruned 分支把展开按钮关掉了，预览展开不了");
       }
       // 有 preview 就不再显示「已删除」（#869）。
-      if (nodes.indexOf("if (source.preview)") > nodes.indexOf("输出已按保留策略删除")) {
-        throw new Error("pruned 有 preview 时仍先报了「已删除」");
+      if (branch.includes("已删除")) {
+        throw new Error("pruned 有 preview 时仍报了「已删除」");
+      }
+      if (!nodes.includes("'输出已按保留策略删除'")) {
+        throw new Error("没有 preview 时也要说明输出已被保留策略删除");
       }
       // #868：run 输出区不再显示「保留策略删除」汇总提示。
       const result = functionBody(page, "runResult");
       if (result.includes("保留策略")) {
         throw new Error("运行详情又出现了保留策略汇总提示");
       }
-      return "被 prune 的输出显示保留策略提示与 preview，不再提供完整输出按钮";
+      return "被 prune 的输出显示保留预览与展开按钮，不再提供已删的完整输出";
     },
     mutate(page) {
-      return page.replace("'输出已按保留策略删除'", "'输出已删除'");
+      return page.replace("'查看保留的输出'", "'查看输出'");
     },
   },
   {

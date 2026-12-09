@@ -78,3 +78,84 @@ pub(super) fn require_pausable(run: &str, view: &RunView) -> Result<(), ControlE
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{require_pausable, ControlError};
+    use crate::flow::run::{PauseReason, RunStatus, RunView};
+
+    fn view(status: RunStatus, reason: Option<PauseReason>, signal: Option<&str>) -> RunView {
+        let mut view: RunView = serde_json::from_value(serde_json::json!({
+            "run_id": "r1",
+            "flow": "demo",
+            "version": "1.0.0",
+            "status": status,
+            "nodes": {},
+            "last_seq": 0
+        }))
+        .expect("run view");
+        view.pause_reason = reason;
+        view.signal = signal.map(str::to_string);
+        view
+    }
+
+    fn not_running() -> Result<(), ControlError> {
+        Err(ControlError::NotRunning("r1".to_string()))
+    }
+
+    #[test]
+    fn a_running_run_can_pause() {
+        assert_eq!(
+            require_pausable("r1", &view(RunStatus::Running, None, None)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_timer_wait_without_signal_can_pause() {
+        let paused = view(RunStatus::Paused, Some(PauseReason::Wait), None);
+        assert_eq!(require_pausable("r1", &paused), Ok(()));
+    }
+
+    #[test]
+    fn a_signal_wait_cannot_pause() {
+        let paused = view(RunStatus::Paused, Some(PauseReason::Wait), Some("go"));
+        assert_eq!(require_pausable("r1", &paused), not_running());
+    }
+
+    #[test]
+    fn a_non_wait_pause_cannot_pause() {
+        for reason in [
+            PauseReason::Gate,
+            PauseReason::WaitInput,
+            PauseReason::Interrupted,
+            PauseReason::Manual,
+            PauseReason::JournalLimit,
+        ] {
+            let paused = view(RunStatus::Paused, Some(reason), None);
+            assert_eq!(require_pausable("r1", &paused), not_running());
+        }
+    }
+
+    #[test]
+    fn a_queued_run_cannot_pause() {
+        assert_eq!(
+            require_pausable("r1", &view(RunStatus::Queued, None, None)),
+            not_running()
+        );
+    }
+
+    #[test]
+    fn a_finished_run_cannot_pause() {
+        for status in [
+            RunStatus::Succeeded,
+            RunStatus::Failed,
+            RunStatus::Cancelled,
+        ] {
+            assert_eq!(
+                require_pausable("r1", &view(status, None, None)),
+                Err(ControlError::Finished("r1".to_string()))
+            );
+        }
+    }
+}

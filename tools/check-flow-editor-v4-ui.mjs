@@ -1143,6 +1143,18 @@ function run() {
       idState.render().inspector.includes('data-action="set-node-id"'),
       "node inspector offers an editable id"
     );
+    // #875：被拒的 id 把字段标红，成功后清除。
+    assert.equal(idState.renameNode(idNode.id, "bad/id"), false, "invalid id is rejected");
+    assert.ok(idState.error, "rejected id reports an error");
+    assert.ok(
+      idState.render().inspector.includes('class="fv4-field fv4-flagged"'),
+      "rejected id flags the field"
+    );
+    assert.equal(idState.renameNode(idNode.id, "renamed"), true, "valid id renames the node");
+    assert.ok(
+      !idState.render().inspector.includes("fv4-flagged"),
+      "a successful rename clears the flag"
+    );
   }
 
   // ---- 整个 out 是表达式 / field 手填任意指针 --------------------------

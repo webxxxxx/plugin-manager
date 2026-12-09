@@ -10,29 +10,32 @@
 //   node tools/check-flow-editor-v4.mjs
 //   node tools/check-flow-editor-v4.mjs --self-test   # 注入坏校验，证明会红
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 // #866：表达式补全面板必须能收起（点面板外 / 输入框失焦 / 整页重绘 / Esc），
 // 否则面板会一直飘在页面上。这里做源码级断言：编辑器渲染层没有 DOM 测试脚手架。
-const editorSource = readFileSync(
-  join(ROOT, "src/assets/console/modules/editor-v4/editor.js"),
-  "utf8",
-).replace(/\r\n/g, "\n");
+// 比较前把空白归一化（#875）：缩进/换行变了不该让这条门自己变红或假绿。
+function squashed(text) {
+  return String(text).replace(/\s+/g, " ").trim();
+}
+
+const editorPath =
+  process.env.FLOW_V4_EDITOR_PATH || join(ROOT, "src/assets/console/modules/editor-v4/editor.js");
+const editorSource = squashed(readFileSync(editorPath, "utf8"));
 for (const needle of [
   "function hideExprSuggest()",
   "!event.target.closest('.fv4-expr-suggest')",
   "global.setTimeout(hideExprSuggest, 120)",
   "if (openSuggest && !openSuggest.hidden) {",
-  "hideExprSuggest();\n    canvasRectCache = null;",
+  "hideExprSuggest(); canvasRectCache = null;",
 ]) {
-  assert.ok(editorSource.includes(needle), "#866 补全面板收不起来: " + needle);
+  assert.ok(editorSource.includes(squashed(needle)), "#866 补全面板收不起来: " + needle);
 }
 
 const FILES = {
@@ -510,27 +513,88 @@ async function run() {
     codes(pointed).some(function (code) { return code === "flow.pointer @/graph/nodes/user"; }),
     JSON.stringify(codes(pointed))
   );
+
+  // #875：指针可见域只含本图 + 祖先图 + 自己 body。兄弟分支 body 里的节点
+  // 不算可见——之前共享「已见过的全部 id」，跨分支指针会漏过去。
+  const scoped = newDoc();
+  scoped.addNode("value", { id: "top", out: {} });
+  scoped.addNode("region", {
+    id: "left",
+    mode: "sequence",
+    body: {
+      nodes: [{ id: "inner", kind: "value", out: { from: Mapping.field("/nodes/top/out") } }],
+      edges: []
+    }
+  });
+  scoped.addNode("region", {
+    id: "right",
+    mode: "sequence",
+    body: {
+      nodes: [{ id: "uses", kind: "value", out: { from: Mapping.field("/nodes/inner/out") } }],
+      edges: []
+    }
+  });
+  scoped.setDocPath(["interface", "capability", "entry"], "top");
+  const scopedCodes = codes(Validate.local(scoped, { catalog: CATALOG }));
+  assert.ok(
+    scopedCodes.includes("flow.pointer @/graph/nodes/right/body/nodes/uses"),
+    "跨分支指针必须报错: " + JSON.stringify(scopedCodes)
+  );
+  assert.ok(
+    !scopedCodes.some(function (code) { return code.indexOf("flow.pointer @/graph/nodes/left") === 0; }),
+    "祖先图的节点对 body 可见: " + JSON.stringify(scopedCodes)
+  );
+
+  // #871 剩项：重名检查覆盖嵌套 body（id 全定义唯一），不是只看顶层。
+  const nestedDup = newDoc();
+  nestedDup.addNode("value", { id: "dup", out: {} });
+  nestedDup.addNode("region", {
+    id: "wrap",
+    mode: "sequence",
+    body: { nodes: [{ id: "hidden", kind: "value", out: {} }], edges: [] }
+  });
+  nestedDup.setDocPath(["interface", "capability", "entry"], "dup");
+  assert.throws(function () { nestedDup.renameNode("dup", "hidden"); }, /已有节点叫 hidden/);
+  assert.match(nestedDup.nodeIdProblem("a/b"), /不能包含/);
 }
 
 await run();
 console.log("flow-editor-v4: ok");
 
 if (process.argv.includes("--self-test")) {
-  // 注入测试：把「必填字段」检查关掉，子进程必须红；证明这条门不是永远绿。
-  const source = readFileSync(FILES.mapping, "utf8");
-  const broken = source.replace(
+  // 注入测试：改坏一份模块，子进程必须红；证明这些门不是永远绿。
+  // 临时目录放仓库内（AGENTS「落盘边界」），子进程用完即删。
+  const scratch = join(ROOT, ".scratch");
+  mkdirSync(scratch, { recursive: true });
+  const spawnBroken = function (envKey, fileName, text) {
+    const dir = mkdtempSync(join(scratch, "check-flow-editor-v4-"));
+    const brokenPath = join(dir, fileName);
+    writeFileSync(brokenPath, text);
+    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+      env: Object.assign({}, process.env, { [envKey]: brokenPath }),
+      encoding: "utf8"
+    });
+    rmSync(dir, { recursive: true, force: true });
+    return child;
+  };
+
+  // 注入 1：把「必填字段」检查关掉。
+  const mappingSource = readFileSync(FILES.mapping, "utf8");
+  const brokenMapping = mappingSource.replace(
     "if (!Object.prototype.hasOwnProperty.call(value, key)) {",
     "if (false) {"
   );
-  if (broken === source) throw new Error("self-test mutation did not apply");
-  const dir = mkdtempSync(join(tmpdir(), "flow-editor-v4-"));
-  const brokenPath = join(dir, "mapping.js");
-  writeFileSync(brokenPath, broken);
-  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-    env: Object.assign({}, process.env, { FLOW_V4_MAPPING_PATH: brokenPath }),
-    encoding: "utf8"
-  });
-  rmSync(dir, { recursive: true, force: true });
-  if (child.status === 0) throw new Error("self-test: a broken validator still passed");
+  if (brokenMapping === mappingSource) throw new Error("self-test mutation did not apply");
+  if (spawnBroken("FLOW_V4_MAPPING_PATH", "mapping.js", brokenMapping).status === 0) {
+    throw new Error("self-test: a broken validator still passed");
+  }
+
+  // 注入 2（#875）：删掉收起补全面板的函数，#866 的源码断言必须跟着红。
+  const rawEditor = readFileSync(editorPath, "utf8");
+  const brokenEditor = rawEditor.replace(/\bfunction hideExprSuggest\(\)/g, "function hideExprSuggestGone()");
+  if (brokenEditor === rawEditor) throw new Error("self-test: editor injection did not apply");
+  if (spawnBroken("FLOW_V4_EDITOR_PATH", "editor.js", brokenEditor).status === 0) {
+    throw new Error("self-test: editor without hideExprSuggest still passed");
+  }
   console.log("flow-editor-v4: selftest ok");
 }
