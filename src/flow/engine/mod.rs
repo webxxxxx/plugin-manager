@@ -872,6 +872,8 @@ pub fn recover<R: CapabilityRouter>(
             attempt,
             action,
             output,
+            blob: None,
+            preview: None,
             note,
         }),
         env.clock.now_ms(),
@@ -1472,6 +1474,9 @@ struct Frame {
     child: Option<Value>,
 }
 
+/// 递归深度的默认上限（文档未声明时）；档位夹取仍以 `Caps::max_depth` 为准。
+const DEFAULT_RECURSION_MAX_DEPTH: u32 = 64;
+
 struct Engine<'a, R: CapabilityRouter> {
     log: &'a mut RunLog,
     router: &'a mut R,
@@ -1491,7 +1496,7 @@ struct Engine<'a, R: CapabilityRouter> {
     /// 表达式求值上限；从 [`Drive::eval`] 复制，子流/帧共用同一份。
     eval_limits: Limits,
     /// 递归深度的档位上限；从 [`Drive::recursion_max_depth`] 复制。
-    recursion_depth_cap: u32,
+    recursion_max_depth: u32,
     /// 子 run 的协作式 deadline（父 subflow 的 timeout）；派发边界检查。
     deadline_ms: Option<u64>,
 }
@@ -2461,8 +2466,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         }
         let max_depth = recursion
             .max_depth
-            .unwrap_or(64)
-            .min(self.recursion_depth_cap);
+            .unwrap_or(DEFAULT_RECURSION_MAX_DEPTH)
+            .min(self.recursion_max_depth);
         if depth > max_depth {
             return Err(NodeError::Run(RunError {
                 class: "limit".into(),
@@ -2781,7 +2786,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 cancel: self.cancel.clone(),
                 pause: self.pause_token.clone(),
                 eval: self.eval_limits,
-                recursion_max_depth: self.recursion_depth_cap,
+                recursion_max_depth: self.recursion_max_depth,
                 recursion,
                 deadline_ms: deadline,
             };
@@ -2868,7 +2873,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Ok(Some(RecursionCtx {
                     group: decl.group.clone().unwrap_or_else(|| child.id.clone()),
                     depth: 0,
-                    max_depth: decl.max_depth.unwrap_or(64).min(self.recursion_depth_cap),
+                    max_depth: decl
+                        .max_depth
+                        .unwrap_or(DEFAULT_RECURSION_MAX_DEPTH)
+                        .min(self.recursion_max_depth),
                     max_calls: decl.max_calls.unwrap_or(10_000),
                     calls: Rc::new(Cell::new(1)),
                     measure,

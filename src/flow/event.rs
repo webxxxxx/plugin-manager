@@ -347,6 +347,12 @@ pub struct NodeRecovered {
     /// `success` 必带；`null` 也是显式值。`retry` / `fail` 不带。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// `success` 输出超过内联预算时的 blob 引用（#814）：事件只留引用 + preview。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<BlobRef>,
+    /// blob 投影时的输出预览。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

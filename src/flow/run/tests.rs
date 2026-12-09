@@ -184,6 +184,8 @@ fn recovery_decisions_settle_an_interrupted_node() {
             attempt: 1,
             action: RecoveryAction::Retry,
             output: None,
+            blob: None,
+            preview: None,
             note: None,
         }),
     );
@@ -201,6 +203,8 @@ fn recovery_decisions_settle_an_interrupted_node() {
             attempt: 1,
             action: RecoveryAction::Fail,
             output: None,
+            blob: None,
+            preview: None,
             note: Some("manual".into()),
         }),
     ));
@@ -222,6 +226,8 @@ fn recovery_decisions_settle_an_interrupted_node() {
             attempt: 1,
             action: RecoveryAction::Success,
             output: Some(json!({"ok": true})),
+            blob: None,
+            preview: None,
             note: None,
         }),
     ));

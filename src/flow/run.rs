@@ -282,18 +282,31 @@ impl RunView {
         }
     }
 
-    /// 列表投影：只留状态与 blob 引用，去掉输出与 preview。
+    /// 列表投影：只留状态、暂停元数据、触发器与 blob 引用。
     ///
-    /// `flow.runs.list` 是 roster（状态、时间、触发来源），不是详情；一页几十条
-    /// 完整视图会把本机管理帧撑破。完整输出仍可从 `flow.runs.get` 或 blob
-    /// 端点读取，所以 `blob` 引用保留。
+    /// `flow.runs.list` 是 roster，不是详情：一页 `limit` 可到 1000，节点表、
+    /// input/params 与输出都会把 1 MiB 本机管理帧撑破。完整投影用
+    /// `flow.runs.get`（或具体 blob 端点）。
     pub fn trim_for_list(&mut self) {
+        self.nodes.clear();
+        self.input = None;
+        self.params = None;
+        self.form = None;
         self.output = None;
         self.preview = None;
-        for node in self.nodes.values_mut() {
-            node.output = None;
-            node.preview = None;
+    }
+
+    /// 视图里内联输出的序列化字节数；[`VIEW_INLINE_BUDGET_BYTES`] 是它的上限。
+    pub fn inline_output_bytes(&self) -> usize {
+        fn len(value: &Value) -> usize {
+            serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
         }
+        self.nodes
+            .values()
+            .filter_map(|node| node.output.as_ref())
+            .map(len)
+            .sum::<usize>()
+            + self.output.as_ref().map_or(0, len)
     }
 }
 
@@ -605,16 +618,26 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     });
                 }
                 RecoveryAction::Success => {
-                    let Some(output) = recovered.output.clone() else {
-                        return Err(ProjectionError::Node {
-                            node: recovered.node.clone(),
-                            event: "node.recovered",
-                            detail: "success 必须带显式 output".into(),
-                        });
-                    };
-                    node.state = NodeState::Succeeded;
-                    node.output = Some(output);
-                    node.error = None;
+                    if let Some(blob) = recovered.blob.clone() {
+                        node.state = NodeState::Succeeded;
+                        node.output = None;
+                        node.blob = Some(blob);
+                        node.preview = recovered.preview.clone();
+                        node.error = None;
+                    } else {
+                        let Some(output) = recovered.output.clone() else {
+                            return Err(ProjectionError::Node {
+                                node: recovered.node.clone(),
+                                event: "node.recovered",
+                                detail: "success 必须带显式 output".into(),
+                            });
+                        };
+                        node.state = NodeState::Succeeded;
+                        node.output = Some(output);
+                        node.blob = None;
+                        node.preview = None;
+                        node.error = None;
+                    }
                 }
             }
         }

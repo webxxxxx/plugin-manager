@@ -83,11 +83,9 @@ impl fmt::Display for DeploymentProfile {
 
 /// 一个档位的 v4 硬上限。
 ///
-/// 覆盖 §23.3 里能落到 v4 的维度：静态图规模（节点、深度，加载期拒绝文档）、
-/// journal 上限与表达式求值预算。v1 的调用数、并行 step、缓存条目随 v1 执行器
-/// 删除；§23.3 的 loop items 在 v4 没有对应节点（循环由 `recursion` 的
-/// `max_calls` 表达），事件缓冲的上级仍是引擎常量（每 step 256 条 / 64 KiB、
-/// 每 run 256 KiB），都不在这里伪造一个没有消费方的字段。
+/// 覆盖 §23.3 的 v4 维度：静态图规模（节点、深度）、journal 上限与表达式求值
+/// 预算。v1 的调用数、并行 step、缓存条目与事件缓冲随 v1 执行器删除，不在档位
+/// 表里；循环由 `recursion` 的 `max_calls` 表达，没有单独的 loop items 上限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
     /// 展开后可加载的节点数。

@@ -279,8 +279,8 @@ impl ApiFace {
     }
 
     /// `GET /api/v1/runs?flow=&limit=`：active + 已结束，按时间倒序。
-    /// 列表是摘要投影：只带状态与 blob 引用，不含输出；完整输出用
-    /// `GET /api/v1/runs/{id}`。
+    /// 列表是 roster：只带状态、暂停元数据与触发器，不含节点表、输入与输出；
+    /// 完整投影用 `GET /api/v1/runs/{id}`。
     pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {
         let mut params = json!({});
         if let Some(flow) = support::query_value(call.query(), "flow") {

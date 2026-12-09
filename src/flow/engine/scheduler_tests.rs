@@ -1144,6 +1144,33 @@ fn the_profile_depth_cap_clamps_a_declared_recursion() {
 }
 
 #[test]
+fn the_profile_depth_cap_applies_to_cross_flow_groups() {
+    use crate::flow::engine::{drive as engine_drive, Drive};
+
+    let (count, plan) = count_flow(10, 100);
+    let mut catalog = Catalog::default();
+    catalog.flows.insert("count".into(), count.clone());
+    let fixture = fixture();
+    let mut log = start(&fixture, json!({"n": 3}));
+    let mut router = FakeRouter::ok(Value::Null);
+    let mut cache = CallCache::new();
+    let mut clock = SystemClock;
+    let mut env = Drive::new(&mut clock, &mut cache);
+    env.catalog = Some(&catalog);
+    // 组的声明是 10 层；档位只给 1 层，进组时就要按 1 夹取。
+    env.recursion_max_depth = 1;
+    let view = engine_drive(&mut log, &count, &plan, &mut router, &mut env).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    let error = view.error.expect("error");
+    assert_eq!(error.class, "limit");
+    assert!(
+        error.detail.contains("max_depth=1"),
+        "错误里要写夹取后的上限：{}",
+        error.detail
+    );
+}
+
+#[test]
 fn a_group_member_cannot_call_an_undeclared_flow() {
     let (a, plan) = flow(json!({
         "ir": "flow/2.0",

@@ -29,7 +29,7 @@ use super::validate::Issue;
 pub fn check(doc: &FlowDoc, deployment: &DeploymentCaps) -> Vec<Issue> {
     let mut issues = Vec::new();
     static_limits(doc, deployment, &mut issues);
-    actual_nodes(doc, deployment, &mut issues);
+    check_node_count(doc, deployment, &mut issues);
     requirements(doc, deployment, &mut issues);
     issues
 }
@@ -41,7 +41,7 @@ pub fn check(doc: &FlowDoc, deployment: &DeploymentCaps) -> Vec<Issue> {
 /// （[`crate::platform::profile::Caps::max_depth`]）约束。只比
 /// `contract.limits.max_nodes` 的声明会让这个上限形同虚设——不写 limits 的
 /// 文档可以跑任意规模（#815）。
-fn actual_nodes(doc: &FlowDoc, deployment: &DeploymentCaps, issues: &mut Vec<Issue>) {
+fn check_node_count(doc: &FlowDoc, deployment: &DeploymentCaps, issues: &mut Vec<Issue>) {
     let count = count_nodes(&doc.graph);
     if count > deployment.caps.max_nodes as usize {
         issues.push(Issue::new(

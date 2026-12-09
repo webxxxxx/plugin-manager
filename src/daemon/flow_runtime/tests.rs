@@ -1077,18 +1077,15 @@ fn a_big_run_view_stays_inside_the_local_frame() {
         );
     }
 
-    // 列表是摘要：不带输出与 preview，整页留在管理帧内。
+    // 列表是 roster：不带节点表、输入与输出，整页留在管理帧内。
     let rows = harness.runtime.runs(None, 50);
     let row = rows
         .iter()
         .find(|row| row.run_id == run)
         .expect("run 应在列表里");
-    assert!(
-        row.nodes
-            .values()
-            .all(|node| node.output.is_none() && node.preview.is_none()),
-        "列表投影不应带节点输出或 preview"
-    );
+    assert!(row.nodes.is_empty(), "列表投影不应带节点表");
+    assert!(row.input.is_none(), "列表投影不应带输入");
+    assert!(row.params.is_none(), "列表投影不应带参数");
     assert!(
         serde_json::to_vec(&rows).expect("列表可序列化").len() <= LOCAL_FRAME_MAX,
         "列表投影超过本机管理帧"
