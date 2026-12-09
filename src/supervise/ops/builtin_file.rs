@@ -9,6 +9,7 @@
 //! the same canonicalize + prefix shape the plugin UI uses.
 
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -150,13 +151,51 @@ fn read(roots: &[PathBuf], arguments: &Value) -> Result<Value, Failure> {
     if !metadata.is_file() {
         return Err(failure(format!("not a file: {}", relative.display())));
     }
-    let bytes = fs::read(&path).map_err(|error| failure(format!("read failed: {error}")))?;
-    let bytes_len = bytes.len();
-    let text = String::from_utf8(bytes).map_err(|_| failure("file is not valid UTF-8"))?;
+    // 分块流式读取（#844）：offset 缺省从头，limit 缺省读到尾；窗口落在
+    // 多字节 UTF-8 字符中间时回退到最后一个完整字符。
+    let offset = arguments.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(0);
+    let mut file =
+        fs::File::open(&path).map_err(|error| failure(format!("read failed: {error}")))?;
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| failure(format!("seek failed: {error}")))?;
+    }
+    let mut bytes = Vec::new();
+    if limit == 0 {
+        file.read_to_end(&mut bytes)
+            .map_err(|error| failure(format!("read failed: {error}")))?;
+    } else {
+        file.by_ref()
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| failure(format!("read failed: {error}")))?;
+    }
+    let at_end = offset.saturating_add(bytes.len() as u64) >= metadata.len();
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        // 只有「窗口没到文件尾」才可能是截断了一个字符，回退到有效前缀。
+        Err(error) if !at_end => {
+            let bytes = error.into_bytes();
+            let valid = std::str::from_utf8(&bytes)
+                .map(|_| bytes.len())
+                .unwrap_or_else(|error| error.valid_up_to());
+            if valid == 0 {
+                return Err(failure("file is not valid UTF-8"));
+            }
+            String::from_utf8(bytes[..valid].to_vec())
+                .map_err(|_| failure("file is not valid UTF-8"))?
+        }
+        Err(_) => return Err(failure("file is not valid UTF-8")),
+    };
+    let next = offset.saturating_add(text.len() as u64);
     Ok(json!({
         "path": relative.to_string_lossy(),
         "text": text,
-        "bytes": bytes_len,
+        "bytes": text.len(),
+        "offset": offset,
+        "next_offset": next,
+        "eof": next >= metadata.len(),
     }))
 }
 
@@ -337,6 +376,57 @@ mod tests {
         let error = dispatch(&[], "read", &json!({"path": "a"})).expect_err("disabled");
         assert_eq!(error.class, Class::MissingDependency);
         assert!(error.detail.contains("file_roots"), "{}", error.detail);
+    }
+
+    #[test]
+    fn read_supports_offset_and_limit() {
+        let dir = TempDir::new();
+        let root = root(&dir);
+        write(
+            std::slice::from_ref(&root),
+            &json!({"path": "a.txt", "text": "abcdefghij"}),
+        )
+        .expect("write");
+        let first = read(
+            std::slice::from_ref(&root),
+            &json!({"path": "a.txt", "offset": 0, "limit": 4}),
+        )
+        .expect("first window");
+        assert_eq!(first["text"], json!("abcd"));
+        assert_eq!(first["next_offset"], json!(4));
+        assert_eq!(first["eof"], json!(false));
+        let rest = read(
+            std::slice::from_ref(&root),
+            &json!({"path": "a.txt", "offset": 4, "limit": 100}),
+        )
+        .expect("rest");
+        assert_eq!(rest["text"], json!("efghij"));
+        assert_eq!(rest["eof"], json!(true));
+    }
+
+    #[test]
+    fn read_keeps_utf8_characters_whole_across_windows() {
+        let dir = TempDir::new();
+        let root = root(&dir);
+        write(
+            std::slice::from_ref(&root),
+            &json!({"path": "u.txt", "text": "你好世界"}),
+        )
+        .expect("write");
+        // "你" 3 字节；limit 4 会切进 "好" 的第 1 字节，必须回退到 3。
+        let first = read(
+            std::slice::from_ref(&root),
+            &json!({"path": "u.txt", "offset": 0, "limit": 4}),
+        )
+        .expect("first window");
+        assert_eq!(first["text"], json!("你"));
+        assert_eq!(first["next_offset"], json!(3));
+        let rest = read(
+            std::slice::from_ref(&root),
+            &json!({"path": "u.txt", "offset": 3}),
+        )
+        .expect("rest");
+        assert_eq!(rest["text"], json!("好世界"));
     }
 
     #[test]
