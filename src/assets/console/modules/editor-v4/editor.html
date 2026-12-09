@@ -6,8 +6,6 @@
           <button type="button" class="ghost" onclick="FlowV4EditorValidate()">校验</button>
           <button type="button" onclick="FlowV4EditorSaveToServer()">保存</button>
           <button type="button" class="ghost" onclick="FlowV4EditorExpressionHelp()">表达式参考</button>
-          <button type="button" class="ghost" onclick="FlowV4EditorRun()">试运行</button>
-          <button type="button" class="ghost" id="fv4Stop" onclick="FlowV4EditorStop()" hidden>停止</button>
           <button type="button" class="ghost" onclick="FlowV4EditorOpenFile()">导入</button>
           <button type="button" class="ghost" onclick="FlowV4EditorSave()">导出</button>
           <button type="button" class="ghost" onclick="FlowV4EditorClose()">关闭</button>
@@ -30,11 +28,9 @@
           <div class="fv4-tabs" role="tablist" aria-label="编辑器面板">
             <button type="button" data-tab="inspector" class="on">属性</button>
             <button type="button" data-tab="issues">问题</button>
-            <button type="button" data-tab="run">运行</button>
           </div>
           <div id="fv4Inspector" class="fv4-tab-body"></div>
           <div id="fv4Issues" class="fv4-tab-body" hidden></div>
-          <div id="fv4Run" class="fv4-tab-body" hidden></div>
         </aside>
       </div>
       <div id="fv4MapDialog"></div>

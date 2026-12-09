@@ -3579,69 +3579,26 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-editor-run-uses-the-control-plane",
+    id: "flow-editor-saves-through-the-control-plane",
     run(page) {
-      // ED-7 / §6.6：试运行必须拿到页面注入的 transport；只传 revision 的
-      // 编辑器会一直提示「没有 run transport」。
+      // 编辑器保存走 PUT /definition（带 If-Match），打开时把 revision 交给编辑器。
+      // 试运行已移除（#892）：没有 run transport、停止按钮与运行页签。
       const open = functionBody(page, "openFlowDocument");
       for (const needle of ["record.revision", "openV4Editor(definition, options)"]) {
         if (!open.includes(needle)) {
           throw new Error("opening a flow no longer hands the revision to the editor: " + needle);
         }
       }
-      const entry = functionBody(page, "openV4Editor");
-      for (const needle of [
-        "createFlowRunTransport(",
-        "options.run = run",
-        "run.attach(",
-        "FLOW_EDITOR_TRANSPORT.stop()",
-      ]) {
-        if (!entry.includes(needle)) {
-          throw new Error("the editor entry does not inject the run transport: " + needle);
-        }
-      }
-      if (!page.includes("if (state()) state().stopRun();")) {
-        throw new Error("closing the editor does not stop the run transport");
-      }
-      const factory = functionBody(page, "createFlowRunTransport");
-      for (const needle of [
-        "transport.start = function",
-        "先给 flow 起个 id",
-        "saveFlowDefinition(",
-        "定义已被别处修改，请重新打开",
-        "error.status === 409",
-        "gatherBindings(doc, targets)",
-        "input: {}",
-        "flowPost('/api/v1/runs', body)",
-        "/events",
-        "AbortController",
-        "transport.stop = function",
-        "abortRunStream(",
-        "openRunStream(",
-        "transport.submit = function",
-        "transport.approve = function",
-        "transport.signal = function",
-        "transport.recover = function",
-        "transport.cancel = function",
-      ]) {
-        if (!factory.includes(needle)) throw new Error("the run transport lost " + needle);
-      }
       const save = functionBody(page, "saveFlowDefinition");
       for (const needle of ["'/definition'", "'If-Match'", "'PUT'"]) {
-        if (!save.includes(needle)) throw new Error("the trial run no longer saves the canvas first: " + needle);
+        if (!save.includes(needle)) throw new Error("the editor save lost " + needle);
       }
-      const saveAt = factory.indexOf("saveFlowDefinition(");
-      const runAt = factory.indexOf("flowPost('/api/v1/runs', body)");
-      if (saveAt < 0 || runAt < 0 || saveAt > runAt) {
-        throw new Error("the trial run starts before the canvas was saved");
+      for (const gone of ["createFlowRunTransport", "FLOW_EDITOR_TRANSPORT", "FlowV4EditorRun", "fv4Run"]) {
+        if (page.includes(gone)) throw new Error("the editor still carries the removed trial run: " + gone);
       }
-      if (!page.includes("试运行：先保存当前画布")) {
-        throw new Error("the trial run never explains that it saves the canvas first");
-      }
-      return "试运行先按 revision 保存画布，再 POST /runs，并复用详情面板的 SSE 与暂停动作路由";
     },
     mutate(page) {
-      return page.replace("options.run = run;", "options.run = null;");
+      return page.replace("'If-Match'", "'If-None-Match'");
     },
   },
   {
@@ -3880,10 +3837,10 @@ const CHECKS = [
     },
   },
   {
-    id: "flow-editor-run-shares-the-sse-parser",
+    id: "run-detail-is-the-only-sse-parser",
     run(page) {
-      // 编辑器试运行与运行详情共用一份 SSE 帧解析；再写一份 TextDecoder
-      // 就是两套续传/事件语义，迟早在其中一边漂开。
+      // 运行详情是唯一的 SSE 读者：再写一份 TextDecoder 就是两套续传/事件语义。
+      // 编辑器试运行已移除（#892），不允许 transport 把第二份读取器带回来。
       const decoders = page.match(/new TextDecoder\(/g) || [];
       if (decoders.length !== 1) {
         throw new Error("the SSE parser must have exactly one implementation, found " + decoders.length);
@@ -3892,22 +3849,14 @@ const CHECKS = [
       if (handlers.length !== 1) {
         throw new Error("handleRunFrame must stay the only frame parser, found " + handlers.length);
       }
-      const factory = functionBody(page, "createFlowRunTransport");
-      if (factory.includes("new TextDecoder(") || factory.includes("getReader()")) {
-        throw new Error("the editor transport duplicated the SSE reader");
-      }
-      if (!factory.includes("openRunStream(")) {
-        throw new Error("the editor transport does not reuse the run detail's openRunStream");
-      }
-      const frame = functionBody(page, "handleRunFrame");
-      if (!frame.includes("state.onEvent(event, parsed)")) {
-        throw new Error("the shared frame parser never hands events to the transport's onEvent");
-      }
       const open = functionBody(page, "openRunStream");
       for (const needle of ["'/events'", "new AbortController()", "pumpRunStream(state, response.body.getReader())"]) {
-        if (!open.includes(needle)) throw new Error("the shared run event stream lost " + needle);
+        if (!open.includes(needle)) throw new Error("the run event stream lost " + needle);
       }
-      return "编辑器试运行与运行详情共用 handleRunFrame/openRunStream 这一份 SSE 解析，没有第二份 TextDecoder";
+      if (page.includes("createFlowRunTransport") || page.includes("state.onEvent(event, parsed)")) {
+        throw new Error("the removed editor run transport came back into the shared SSE reader");
+      }
+      return "运行详情用 handleRunFrame/openRunStream 这一份 SSE 解析，没有第二份 TextDecoder";
     },
     mutate(page) {
       return page.replace(
@@ -3950,7 +3899,7 @@ const CHECKS = [
   {
     id: "flow-bindings-are-derived-from-the-definition",
     run(page) {
-      // 试运行/触发没有表单可选 provider：唯一 provider 预填、多个拒绝、
+      // 「立即触发」没有表单可选 provider：唯一 provider 预填、多个拒绝、
       // 没有 uses 传 {}。这里真跑一遍 docBindings，而不是只查字符串。
       const factory = new Function(
         "usesList",
@@ -3997,9 +3946,6 @@ const CHECKS = [
       const gather = functionBody(page, "gatherBindings");
       if (!gather.includes("arguments.length > 1") || !gather.includes("docBindings(")) {
         throw new Error("gatherBindings(doc, targets) does not route to the definition-derived bindings");
-      }
-      if (!functionBody(page, "createFlowRunTransport").includes("gatherBindings(doc, targets)")) {
-        throw new Error("the trial run does not derive bindings from the canvas");
       }
       if (!functionBody(page, "triggerFlowNow").includes("gatherBindings(definition, result[1])")) {
         throw new Error("立即触发 does not derive bindings from the definition");

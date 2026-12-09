@@ -86,6 +86,11 @@ P2-B 不能等 P4，也不能用测试桩冒充真实后端。v1 编辑器在 P4
   可打开/下载 JSON、校验、试运行（若注入 transport）。P4 切换 console 时
   替换这个入口并删除 v1 编辑器入口。
 
+> **2026-12-10（#892）更新**：编辑器里的「试运行」已移除。它只对当前画布做一次
+> 临时 run，维护者判断不实用；运行详情、列表的「立即触发」、暂停/继续/取消保留。
+> 下面 §5 的 transport seam 与 §6 的 fake transport 用例属于当时的交付记录，不再
+> 存在于代码里。
+
 ### 6. 测试
 
 `tools/check-flow-editor-v4-ui.mjs` 进 `node tools/check.mjs guardrail`：
