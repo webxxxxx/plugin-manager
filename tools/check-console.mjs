@@ -4189,6 +4189,10 @@ const CHECKS = [
         "run.pause_reason === 'interrupted'",
         "recoverFields(run)",
         "recoverRun(run)",
+        "'等待审批'",
+        "'等待数据'",
+        "run-pause-actions",
+        "'取消'",
       ]) {
         if (!panel.includes(needle)) throw new Error("the pause panel lost " + needle);
       }
@@ -4224,6 +4228,33 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("panel.appendChild(runFormFields(run.form));", "panel.appendChild(runFormFields({}));");
+    },
+  },
+  {
+    id: "pause-form-lays-out-one-field-per-row",
+    run(page) {
+      // 暂停面板（#835）：标题只表达等待什么，字段一行（左名右控件），提交/取消。
+      const panel = functionBody(page, "pausePanel");
+      for (const needle of [
+        "pauseHeading('等待审批'",
+        "pauseHeading('等待数据'",
+        "run-pause-actions",
+        "button('取消'",
+      ]) {
+        if (!panel.includes(needle)) throw new Error("pausePanel lost " + needle);
+      }
+      const css = cssRule(page, ".run-form .flow-field");
+      if (!css || !/grid-template-columns:\s*minmax\(/.test(css)) {
+        throw new Error("暂停表单不是一行两列布局");
+      }
+      const dialog = functionBody(page, "openContinueDialog");
+      for (const needle of ["'等待数据'", "button('关闭'"]) {
+        if (!dialog.includes(needle)) throw new Error("continue dialog lost " + needle);
+      }
+      return "暂停表单一行一字段、标题用等待审批/等待数据，提交与取消（弹框关闭）";
+    },
+    mutate(page) {
+      return page.replace("flowEl('div', 'run-pause-actions')", "flowEl('div', 'run-pause')");
     },
   },
   {
