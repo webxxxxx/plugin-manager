@@ -1332,6 +1332,10 @@ function run() {
       .split("</div>")[0];
     assert.ok(editRow.includes('data-role="map-key-edit"'), "the editing row holds the name input");
     assert.equal(editRow.includes('data-action="map-target"'), false, "an editing row is not a drop target");
+    // #890：改名行原地一行，字段图标还在，两个小按钮跟字段行的 × 同尺寸。
+    assert.ok(editRow.includes('class="fv4-map-icon"'), "the rename row keeps the field icon");
+    assert.ok(editRow.includes("fv4-map-btn ok"), "the commit icon is a small button");
+    assert.ok(editRow.includes("fv4-map-btn danger"), "the cancel icon is a small button");
     assert.equal(editState.commitKeyEdit(""), false, "empty name is rejected");
     assert.equal(editState.commitKeyEdit("$bad"), false, "$ names are rejected");
     assert.equal(editState.commitKeyEdit("other"), false, "a duplicate document field is rejected");
