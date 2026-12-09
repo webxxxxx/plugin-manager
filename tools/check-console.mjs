@@ -3851,6 +3851,39 @@ const CHECKS = [
     },
   },
   {
+    id: "run-output-preview-is-clamped-to-five-lines",
+    run(page) {
+      // 输出只露 5 行，溢出才补「查看完整输出」；blob 的完整读取按钮保留。
+      const nodes = functionBody(page, "runNodes");
+      for (const needle of [
+        "clampedPreview(node.preview",
+        "clampedPreview(JSON.stringify(node.output",
+      ]) {
+        if (!nodes.includes(needle)) throw new Error("a node output is not clamped: " + needle);
+      }
+      const result = functionBody(page, "runResult");
+      for (const needle of ["clampedPreview(run.preview", "clampedPreview(JSON.stringify(run.output"]) {
+        if (!result.includes(needle)) throw new Error("the run output is not clamped: " + needle);
+      }
+      const detail = functionBody(page, "renderRunDetail");
+      if (!detail.includes("mountOutputClamps(body)")) {
+        throw new Error("the detail never mounts the clamp buttons");
+      }
+      const mount = functionBody(page, "mountOutputClamps");
+      for (const needle of ["pre[data-clamped]", "scrollHeight", "查看完整输出"]) {
+        if (!mount.includes(needle)) throw new Error("mountOutputClamps lost " + needle);
+      }
+      const css = cssRule(page, ".preview.clamped");
+      if (!css || !/max-height:\s*calc\(1\.5em \* 5/.test(css)) {
+        throw new Error("the clamped preview has no five-line ceiling");
+      }
+      return "输出只露 5 行，溢出补「查看完整输出」弹框，blob 的完整读取按钮保留";
+    },
+    mutate(page) {
+      return page.replace("  mountOutputClamps(body);\n", "");
+    },
+  },
+  {
     id: "actions-refresh-through-the-console-channel",
     run(page) {
       if (!page.includes("function consoleChannelLive")) {
@@ -3889,7 +3922,7 @@ const CHECKS = [
         throw new Error("节点错误必须经 flowEl 当文本渲染，不能拼进 HTML");
       }
       const result = functionBody(page, "runResult");
-      for (const needle of ["run.error", "run.output", "flowEl('pre', 'preview'"]) {
+      for (const needle of ["run.error", "run.output", "clampedPreview("]) {
         if (!result.includes(needle)) throw new Error("the run result lost " + needle);
       }
       return "the run detail projects nodes, per-node errors, the final output and the run error";
