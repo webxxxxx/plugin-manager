@@ -227,15 +227,26 @@ impl Service {
                 Effect::Read,
                 true,
                 false,
-                json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "offset": {"type": "integer", "minimum": 0},
+                        "limit": {"type": "integer"}
+                    },
+                    "required": ["path"]
+                }),
                 json!({
                     "type": "object",
                     "properties": {
                         "path": {"type": "string"},
                         "text": {"type": "string"},
-                        "bytes": {"type": "integer"}
+                        "bytes": {"type": "integer", "minimum": 0},
+                        "offset": {"type": "integer", "minimum": 0},
+                        "next_offset": {"type": "integer", "minimum": 0},
+                        "eof": {"type": "boolean"}
                     },
-                    "required": ["path", "text", "bytes"]
+                    "required": ["path", "text", "bytes", "offset", "next_offset", "eof"]
                 }),
             ),
             capability(
@@ -444,7 +455,11 @@ mod tests {
             read.input_schema,
             Some(json!({
                 "type": "object",
-                "properties": {"path": {"type": "string"}},
+                "properties": {
+                    "path": {"type": "string"},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer"}
+                },
                 "required": ["path"]
             }))
         );
@@ -455,9 +470,12 @@ mod tests {
                 "properties": {
                     "path": {"type": "string"},
                     "text": {"type": "string"},
-                    "bytes": {"type": "integer"}
+                    "bytes": {"type": "integer", "minimum": 0},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "next_offset": {"type": "integer", "minimum": 0},
+                    "eof": {"type": "boolean"}
                 },
-                "required": ["path", "text", "bytes"]
+                "required": ["path", "text", "bytes", "offset", "next_offset", "eof"]
             }))
         );
 
