@@ -3892,6 +3892,35 @@ const CHECKS = [
     },
   },
   {
+    id: "large-previews-are-truncated-before-render",
+    run(page) {
+      // 大输出只把前 4000 字符放进 DOM，完整文本留在 JS 属性里（#838）。
+      const preview = functionBody(page, "clampedPreview");
+      for (const needle of [
+        "CLAMP_PREVIEW_CHARS",
+        "slice(0, CLAMP_PREVIEW_CHARS)",
+        "clampedFull",
+        "clampedCut",
+      ]) {
+        if (!preview.includes(needle)) throw new Error("clampedPreview lost " + needle);
+      }
+      const mount = functionBody(page, "mountOutputClamps");
+      for (const needle of ["clampedCut", "pre.clampedFull", "scrollHeight"]) {
+        if (!mount.includes(needle)) throw new Error("mountOutputClamps lost " + needle);
+      }
+      const frame = functionBody(page, "handleRunFrame");
+      if (!frame.includes("}, 350);")) throw new Error("SSE 刷新没有合并到 350ms");
+      const detail = functionBody(page, "renderRunDetail");
+      for (const needle of ["const scrollTop = body.scrollTop", "body.scrollTop = scrollTop"]) {
+        if (!detail.includes(needle)) throw new Error("renderRunDetail 没有保持滚动位置: " + needle);
+      }
+      return "大输出截断进 DOM、SSE 350ms 合并刷新、重建后恢复滚动";
+    },
+    mutate(page) {
+      return page.replace("const cut = full.slice(0, CLAMP_PREVIEW_CHARS);", "const cut = full;");
+    },
+  },
+  {
     id: "wait-payload-schema-renders-a-form",
     run(page) {
       // wait 暂停的 payload 字段由引擎从下游引用推导（#828），控制台渲染表单。
