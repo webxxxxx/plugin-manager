@@ -97,6 +97,9 @@ pub(super) fn spawn_http(
     let configured = config.settings.bind;
     let requested = resolve_bind(std::env::var("SVCD_BIND").ok().as_deref(), configured);
     let password_hash = config.settings.auth_passwd.clone();
+    // 没有 flow feature 时 `flow` 只是装配点照常传进来的空结构。
+    #[cfg(not(feature = "flow"))]
+    let _ = flow;
 
     // A LAN bind without a password would expose an unauthenticated API. Keep
     // the daemon reachable on loopback so the operator can still run
