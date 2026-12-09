@@ -106,8 +106,15 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
   snapshot/gap/未提交尾巴时宁留勿删。v1 的 per-flow/step IR `retention` 覆盖
   未恢复（v4 IR 没有该字段）。
 - 起跑时冻结 `<run>.flow.json` 文档快照：恢复用快照，不用当前 `flows/` 里同 id 的文档。
+  **根 run 与子 run 都是先冻结快照再写 journal**（死在两者之间只留下可清扫的孤儿
+  快照）；子 run 另写 `<run>.parent` 旁注，`run.queued.parent` 记父 run id。
+  已有子 run 重开不覆盖快照；快照损坏按 `journal` 错误 fail closed，不回退当前定义。
 - daemon 启动时 `FlowRuntime::recover` 重放未结束的 run：`queued` 重新入队、`paused` 恢复等待、
-  `running` 的未知在飞调用写成 `paused(interrupted)`。
+  `running` 的未知在飞调用写成 `paused(interrupted)`。**只恢复根 run**：子 run 不单独起
+  worker，由父 run 的引擎打开并驱动，否则会与父 run 双写同一份子 journal。
+  - 父 run 在 subflow 节点 in-flight 时崩溃 → reattach：按确定性 child id 找到已存在
+    子 run，终态按 reply 结算、非终态继续驱动（ADR-0055 §5）。
+  - 父 run 已终态或不存在 → 仍在跑的子 run 落 `failed(parent_gone)` 收口，`clear` 能删。
 - `flow.runs.delete` 删一条已结束 run：先删 `<run>/blobs/`（失败就中止并保留
   journal，run 仍可读），再删 journal 与起跑文档快照；`flow.runs.clear [--flow]`
   清掉已结束 run 的 journal、起跑文档快照与 `<run>/blobs/`，运行中的 run 跳过并在

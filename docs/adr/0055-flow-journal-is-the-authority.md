@@ -117,6 +117,22 @@ P1（[#673](https://github.com/webxxxxx/plugin-manager/issues/673)）用一次�
 每流可有 `recovery: auto | pause | fail` 覆盖默认；默认 pause，与 ADR-0052
 「副作用不可撤销」一致。
 
+**v4 落地（#820）**：根 run 与子 run 都在写 journal **之前**把文档冻结在
+`<journal-root>/<run>.flow.json`，子 run 的 `run.queued.parent` 记父 run id
+（根 run 不写），并另写 `<run>.parent` 旁注（compact 折叠 `run.queued` 后仍在；
+本票之前的旧 journal 没有它，恢复才退回 run id 父前缀）。daemon 重启时
+`FlowRuntime::recover` 只接根 run；子 run 不单独起 worker，由父 run 的引擎按
+暂停坐标打开并驱动，避免与父 run 双写同一份子 journal。
+
+- **reattach**：父 run 在 subflow 节点 in-flight 时崩溃，恢复按
+  `<父 run>.<节点事件>.<attempt>.<子 flow>` 定位已存在的 child run；还在就继续
+  驱动/保持暂停路由，终态就按 reply 结算父节点，不新开 attempt、不重派。
+- **孤儿**：父 run 已终态或不存在时，`recover` 把仍在跑的子 run 落
+  `failed(parent_gone)`（`paused`/有在飞节点的先补 `run.resumed` + 逐节点
+  `node.failed`），否则会永远 queued/running、`clear` 清不掉。
+- 定义在子 run 起跑后被改/删也不影响恢复——父 run 用快照编译，不再读当前
+  `flows/` 的定义；快照损坏 fail closed，不回退当前定义。
+
 ### 6. 操作员恢复
 
 新命令：

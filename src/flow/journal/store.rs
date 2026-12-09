@@ -27,7 +27,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// 一个数据目录下的 journal 根。构造不碰磁盘；`writer` 才打开 run 的文件。
 #[derive(Clone)]
 pub struct JournalStore {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     config: JournalConfig,
 }
 
@@ -39,7 +39,7 @@ impl JournalStore {
         }
     }
 
-    /// journal 根目录；控制面把 run 的文档快照放在它旁边。
+    /// journal 根目录；blob 目录与 run 的文档快照都在它下面。
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -182,7 +182,8 @@ impl JournalStore {
         runs
     }
 
-    /// 删除一条 run 的全部文件（meta、snapshot、段）与输出 blob；返回是否删掉了东西。
+    /// 删除一条 run 的全部文件（meta、snapshot、段、文档快照与父 run 旁注）与
+    /// 输出 blob；返回是否删掉了东西。
     ///
     /// 顺序是**先 blob 后 journal**：blob 删失败就中止，journal 与已引用的 blob
     /// 都原样保留，run 仍然可读；反过来先删 journal 会在 blob 删不掉时留下一个
@@ -191,7 +192,7 @@ impl JournalStore {
     pub fn remove(&self, run: &str) -> Result<bool, Error> {
         valid_run_id(run)?;
         let mut removed = self.remove_blobs(run)?;
-        for path in self.files(run) {
+        for path in self.removal_paths(run) {
             match fs::remove_file(&path) {
                 Ok(()) => removed = true,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -222,9 +223,10 @@ impl JournalStore {
     }
 }
 
-/// `<run>.` 之后的文件名是否是 journal 的三种文件之一。
+/// `<run>.` 之后的文件名是否是 journal 归属的文件之一。文档快照与父 run 旁注
+/// 与 journal 同属一条 run：`remove` 必须一起删，否则 delete/clear 会留下快照。
 fn belongs(rest: &str) -> bool {
-    if rest == "journal.meta" {
+    if matches!(rest, "journal.meta" | "flow.json" | "parent") {
         return true;
     }
     if let Some(seq) = rest

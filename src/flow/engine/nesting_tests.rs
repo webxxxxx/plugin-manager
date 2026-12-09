@@ -146,6 +146,7 @@ impl Fixture {
                 params: None,
                 trigger: None,
                 bindings: None,
+                parent: None,
             },
             AT,
         )
@@ -1172,3 +1173,9 @@ fn n10_a_signal_wait_inside_a_subflow_region_keeps_its_frame_id() {
     // 内层两个已完成节点各只派发一次。
     assert_eq!(child_view.nodes["box"].attempts, 2);
 }
+
+#[path = "frozen_doc_tests.rs"]
+mod frozen_doc_tests;
+
+#[path = "reattach_tests.rs"]
+mod reattach_tests;

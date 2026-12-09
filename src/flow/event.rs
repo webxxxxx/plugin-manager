@@ -169,6 +169,10 @@ pub struct RunQueued {
     /// 调用方给的绑定清单（未解析）；解析结果在 `run.bound`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bindings: Option<Value>,
+    /// 父 run id；根 run 为 `None`。子 run 由父 run 的引擎驱动，`recover`
+    /// 只恢复根 run，不单独给子 run 起 worker。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -376,6 +380,7 @@ mod tests {
                 params: None,
                 trigger: None,
                 bindings: None,
+                parent: None,
             }),
         )
     }
@@ -389,6 +394,33 @@ mod tests {
         assert_eq!(text["run_id"], "r-1");
         let back: Event = serde_json::from_value(text).expect("event");
         assert_eq!(back, event);
+    }
+
+    /// `parent` 是父子关系的唯一标记：根 run 省略该字段，子 run 带父 run id；
+    /// 没有该字段的旧事件按根 run 读（`serde(default)`）。
+    #[test]
+    fn a_child_run_records_its_parent_and_a_root_run_omits_it() {
+        let root = queued();
+        let text = serde_json::to_value(&root).expect("json");
+        assert!(text["payload"].get("parent").is_none());
+
+        let mut child = queued();
+        if let EventKind::RunQueued(queued) = &mut child.kind {
+            queued.parent = Some("r-1".into());
+        }
+        let text = serde_json::to_value(&child).expect("json");
+        assert_eq!(text["payload"]["parent"], "r-1");
+        assert_eq!(serde_json::from_value::<Event>(text).expect("event"), child);
+
+        let mut legacy = serde_json::to_value(&root).expect("json");
+        legacy["payload"]
+            .as_object_mut()
+            .expect("payload")
+            .remove("parent");
+        assert_eq!(
+            serde_json::from_value::<Event>(legacy).expect("event"),
+            root
+        );
     }
 
     #[test]

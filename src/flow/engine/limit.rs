@@ -223,12 +223,14 @@ pub fn compact_journal<R: CapabilityRouter>(
         // paused(interrupted)+resumed，小上限下立刻再触顶（#800 review）。
         return resume_after_compact(log, doc, plan, router, env);
     };
+    let store = log.store().clone();
     let (child_doc, child_plan) = child_document(
+        &store,
         doc,
         view.pause_node.as_deref().unwrap_or_default(),
+        &child_run,
         env.catalog,
     )?;
-    let store = log.store().clone();
     let mut child_log = RunLog::open(&store, &child_run)?;
     let mut child_env = env.child();
     compact_journal(
@@ -319,8 +321,9 @@ pub(super) fn advance_child_or_interrupt<R: CapabilityRouter>(
         .pause_node
         .clone()
         .ok_or_else(|| EngineError::Invalid("父子暂停没有 node".into()))?;
-    let (child_doc, child_plan) = child_document(doc, &parent_event, env.catalog)?;
     let store = log.store().clone();
+    let (child_doc, child_plan) =
+        child_document(&store, doc, &parent_event, &child_run, env.catalog)?;
     // 只打开一次：journal 读不回（clear/误删）时按 ADR-0055 落
     // `paused(interrupted)`，并保留 children 绑定；已绑定 child 的 step
     // 不允许再 retry（见 `recover`）。

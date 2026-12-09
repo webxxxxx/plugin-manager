@@ -80,6 +80,7 @@ fn start(store: &JournalStore) -> RunLog {
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         },
         AT,
     )

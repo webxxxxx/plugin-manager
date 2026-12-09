@@ -94,6 +94,7 @@ fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
             params: None,
             trigger: None,
             bindings,
+            parent: None,
         },
         AT,
     )

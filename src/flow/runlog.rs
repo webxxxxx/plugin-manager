@@ -4,6 +4,7 @@
 //! 得到，进程崩在两者之间不会丢状态。`open` 先读 journal（有 snapshot 就从
 //! snapshot 起），再接着写。
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde_json::Value;
@@ -287,6 +288,34 @@ impl RunLog {
 /// `RunView` 的重放入口，测试与恢复共用。
 pub fn replay(store: &JournalStore, run_id: &str) -> Result<RunView, LogError> {
     rebuild(&store.read(run_id)?)
+}
+
+/// 用已经读出的一次 journal 重放视图；恢复入口一次读盘同时拿视图与
+/// `run.queued.parent`，不重复读 journal。
+pub fn project_read(read: &JournalRead) -> Result<RunView, LogError> {
+    rebuild(read)
+}
+
+/// 读出的 journal 里的 `run.queued.parent`。
+///
+/// 返回 `Some(None)` 是根 run，`Some(Some(parent))` 是子 run；`None` 表示
+/// `run.queued` 已被 compact 折叠进 snapshot（事件区间从 1 之后开始），调用方
+/// 需要按 run id 关系兜底。
+pub fn queued_parent(read: &JournalRead) -> Option<Option<String>> {
+    read.events.iter().find_map(|event| match &event.kind {
+        EventKind::RunQueued(queued) => Some(queued.parent.clone()),
+        _ => None,
+    })
+}
+
+/// 子 run id = `<父 run>.<事件>.<attempt>.<flow>`（见 `engine::child_run_id`）；
+/// `run.queued` 被 compact 折叠后，用同一 journal 根里现存的 run id 反推父 run。
+/// 取最长前缀：多层嵌套时短前缀是祖父。
+pub fn parent_by_run_id<'a>(run: &'a str, known: &'a BTreeSet<String>) -> Option<&'a str> {
+    run.match_indices('.')
+        .map(|(index, _)| &run[..index])
+        .filter(|prefix| known.contains(*prefix))
+        .max_by_key(|prefix| prefix.len())
 }
 
 /// 节点投影的完整输出：内联值原样用，blob 引用从 run 的 blob 目录读回。
@@ -621,6 +650,7 @@ mod tests {
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         }
     }
 
@@ -774,5 +804,21 @@ mod tests {
             .expect("读回 run 输出");
         assert_eq!(value["pad"].as_str().map(str::len), Some(20 * 1024));
         assert_eq!(log.inline_bytes, view.inline_output_bytes());
+    }
+
+    /// compact 把 `run.queued` 折叠掉后，`recover` 用 run id 前缀反推子 run
+    /// 的父：取最长前缀，多层嵌套时短前缀只是祖父。
+    #[test]
+    fn a_child_run_id_finds_its_parent_by_the_longest_existing_prefix() {
+        let known: BTreeSet<String> = ["r-1", "r-1.s.1.mid"]
+            .iter()
+            .map(|run| run.to_string())
+            .collect();
+        assert_eq!(
+            parent_by_run_id("r-1.s.1.mid.g.1.leaf", &known),
+            Some("r-1.s.1.mid")
+        );
+        assert_eq!(parent_by_run_id("r-1", &known), None);
+        assert_eq!(parent_by_run_id("run-2", &known), None);
     }
 }

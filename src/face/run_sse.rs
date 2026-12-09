@@ -330,6 +330,7 @@ mod tests {
                 params: None,
                 trigger: None,
                 bindings: None,
+                parent: None,
             },
             AT,
         )

@@ -47,6 +47,7 @@ fn queued() -> EventKind {
         params: None,
         trigger: None,
         bindings: None,
+        parent: None,
     })
 }
 
@@ -184,6 +185,7 @@ fn big_queued() -> EventKind {
         params: None,
         trigger: None,
         bindings: None,
+        parent: None,
     })
 }
 
@@ -220,6 +222,7 @@ fn the_event_size_cap_is_fixed_by_the_run_configuration() {
             params: None,
             trigger: None,
             bindings: None,
+            parent: None,
         })
     };
 
@@ -534,4 +537,90 @@ fn gc_keeps_a_digest_referenced_by_the_run_output() {
     writer.commit().expect("commit");
     assert_eq!(store.gc_run_blobs("r-1").expect("gc"), 0);
     assert_eq!(store.read_blob("r-1", &id).expect("run output ref"), bytes);
+}
+
+fn snapshot_doc() -> crate::flow::doc::FlowDoc {
+    crate::flow::validate::parse(json!({
+        "ir": "flow/2.0",
+        "id": "demo",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": [{"id": "v", "kind": "value", "out": {"n": 1}}], "edges": []}
+    }))
+    .expect("doc")
+}
+
+/// 文档快照（#820）：按 `<run>.flow.json` 落盘、读回原样；缺快照是
+/// `Ok(None)`，损坏是 `Err`（fail closed），删除幂等。
+#[test]
+fn a_run_document_snapshot_round_trips_and_removes() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let doc = snapshot_doc();
+    store.put_doc("r-1", &doc, None).expect("put doc");
+    let path = std::path::Path::new(&dir.0).join("r-1.flow.json");
+    assert!(path.is_file(), "快照路径是 <journal-root>/<run>.flow.json");
+    assert_eq!(store.get_doc("r-1").expect("读快照"), Some(doc.clone()));
+    assert_eq!(store.get_doc("r-2").expect("缺失"), None);
+    // 损坏必须报错：不能当成「没有快照」静默回退当前定义。
+    fs::write(&path, b"{broken").expect("写坏快照");
+    assert!(
+        store.get_doc("r-1").is_err(),
+        "损坏的文档快照必须 fail closed"
+    );
+    fs::remove_file(&path).expect("删坏快照");
+    // `remove` 是归属删除：快照一起删，重复删除幂等。
+    store.remove("r-1").expect("remove doc");
+    assert_eq!(store.get_doc("r-1").expect("已删除"), None);
+    assert!(!store.remove("r-1").expect("remove 幂等"));
+    assert!(
+        store.put_doc("../escape", &doc, None).is_err(),
+        "非法 run id 不落盘"
+    );
+}
+
+/// 子 run 的父旁注随快照写；`JournalStore::remove` 把快照与旁注算进归属删除，
+/// delete/clear 不会留下它们。
+#[test]
+fn a_child_document_snapshot_and_parent_marker_belong_to_the_run() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    store
+        .put_doc("r-1.s.1.demo", &snapshot_doc(), Some("r-1"))
+        .expect("put child doc");
+    assert_eq!(store.parent("r-1.s.1.demo").as_deref(), Some("r-1"));
+    assert!(
+        std::path::Path::new(&dir.0)
+            .join("r-1.s.1.demo.parent")
+            .is_file(),
+        "父 run 旁注与快照同目录"
+    );
+    assert!(store.remove("r-1.s.1.demo").expect("remove run"));
+    assert_eq!(store.get_doc("r-1.s.1.demo").expect("已删除"), None);
+    assert_eq!(store.parent("r-1.s.1.demo"), None);
+}
+
+/// 启动清扫只删没有 journal 的快照/旁注（快照先于 journal 的崩溃残留）。
+#[test]
+fn sweeping_orphan_documents_keeps_runs_with_journals() {
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, paused());
+    let doc = snapshot_doc();
+    store
+        .writer("r-1")
+        .expect("journal")
+        .commit()
+        .expect("commit");
+    store.put_doc("r-1", &doc, None).expect("有 journal 的快照");
+    store
+        .put_doc("r-2.s.1.demo", &doc, Some("r-2"))
+        .expect("孤儿快照");
+    assert_eq!(
+        store.sweep_orphan_documents(),
+        vec!["r-2.s.1.demo".to_string()]
+    );
+    assert!(store.get_doc("r-1").expect("读快照").is_some());
+    assert_eq!(store.get_doc("r-2.s.1.demo").expect("已清扫"), None);
+    assert_eq!(store.parent("r-2.s.1.demo"), None);
 }
