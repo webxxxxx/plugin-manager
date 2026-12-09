@@ -536,6 +536,15 @@ function setFlowArmed(flow, armed, button) {
 
 // ---- 最新运行 --------------------------------------------------------------
 
+// run 详情用的是权威投影；把同一行写回列表快照，切回列表页时不会停在旧状态。
+// 列表整体重拉由 openRunDetail 的 onClose（refreshRuns）负责。
+function mergeRunIntoList(run) {
+  if (!run || !run.run_id || !FLOW_LOADED) return;
+  FLOW_RUNS = [run].concat((FLOW_RUNS || []).filter(function (row) {
+    return row.run_id !== run.run_id;
+  }));
+}
+
 // 编排列表只显示每条流最新的一条 run：queued_at 倒序取第一。
 function latestRun(flowId) {
   return (FLOW_RUNS || [])
@@ -1676,6 +1685,9 @@ function openRunDetail(runId) {
     onClose: function () {
       stopRunStream();
       if (RUN_DIALOG && RUN_DIALOG.close === dialog.close) RUN_DIALOG = null;
+      // 详情里看到的是权威投影；列表的 FLOW_RUNS 还是打开前的快照，
+      // 关闭时重拉一次，终态与暂停元数据立刻回到列表。
+      refreshRuns();
     }
   });
   const close = button('关闭', 'ghost', function () { dialog.close(); });
@@ -1700,6 +1712,7 @@ function refreshRunDialog() {
   return api('/api/v1/runs/' + encodeURIComponent(state.id)).then(function (run) {
     if (!RUN_DIALOG || RUN_DIALOG !== state) return;
     state.run = run;
+    mergeRunIntoList(run);
     renderRunDetail(run);
     if (isTerminalStatus(run.status)) stopRunStream();
     else if (!RUN_STREAM || RUN_STREAM.id !== run.run_id) startRunStream(run.run_id);
@@ -2376,6 +2389,7 @@ function handleRunFrame(state, frame) {
   if (event === 'snapshot') {
     if (RUN_DIALOG && RUN_DIALOG.active && RUN_DIALOG.id === state.id && parsed && parsed.run_id === state.id) {
       RUN_DIALOG.run = parsed;
+      mergeRunIntoList(parsed);
       renderRunDetail(parsed);
       if (isTerminalStatus(parsed.status)) stopRunStream();
     }
