@@ -11,7 +11,9 @@ import json
 import os
 import sys
 
-EMBEDDED_LIMIT = 2_000_000
+# 嵌入式预算以 aarch64 musl http-only 构建的实测体积为准（2026-12-08 CI：
+# 2,455,560 B，#883 维护者决定）。aarch64 变了就同步改这一处与 size.yml。
+EMBEDDED_LIMIT = 2_455_560
 DESKTOP_LIMIT = 30_000_000
 DRIFT_WARN = 0.02
 

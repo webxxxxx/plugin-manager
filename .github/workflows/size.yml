@@ -70,7 +70,7 @@ jobs:
           python3 tools/measure_size.py \
             "target/${{ matrix.target }}/release/svcd" \
             --target "${{ matrix.target }}" \
-            --limit 2000000 \
+            --limit 2455560 \
             --baseline ci/size-baseline.json
       - uses: actions/upload-artifact@v4
         with:

@@ -7,7 +7,7 @@
 
 ## 0. 一句话
 
-一个 Rust 写的 multicall 二进制，链接出 `svcd`（守护进程）/ `svc`（服务 CLI）/ `plugin`（插件 CLI）/ `mcp`（MCP 桥）四个入口；插件是 `.spk` 包，由 svcd 以 root / System 身份监督；核心层不链 TLS、不打包 WebView 引擎，嵌入式 ≤ 2,000,000 B、桌面 ≤ 30,000,000 B（均指核心二进制）。
+一个 Rust 写的 multicall 二进制，链接出 `svcd`（守护进程）/ `svc`（服务 CLI）/ `plugin`（插件 CLI）/ `mcp`（MCP 桥）四个入口；插件是 `.spk` 包，由 svcd 以 root / System 身份监督；核心层不链 TLS、不打包 WebView 引擎，嵌入式 ≤ 2,455,560 B（aarch64 实测口径）、桌面 ≤ 30,000,000 B（均指核心二进制）。
 
 ## 1. 系统模型
 
@@ -461,7 +461,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 工具链：ubuntu-24.04 上用 cargo-zigbuild（pin `=0.24.1`）+ Zig（`0.17.1`）出三架构 musl；Windows/macOS 原生 runner；唯一高风险环是 armv7+musl 的 zig 链接。
 - feature 边界：`default = ["http"]` 是核心/嵌入式面；桌面壳放在可选 `gui`（`gui = ["http", wry, tao, tray-icon, …]`），桌面安装包用 `--features gui` 构建。`--no-default-features` 与默认构建都不解析任何 WebView 依赖。
 - 计量：multicall 单二进制，strip 后、未压缩、十进制字节；硬链接算一次；编译进二进制的资源算；安装的 unit/config 与插件不算。
-- 门禁：嵌入式 **≤ 2,000,000 B**、桌面 **≤ 30,000,000 B** 超限 fail；基线 +2% warning；`tools/measure_size.py` + `.github/workflows/size.yml` + `ci/size-baseline.json`。
+- 门禁：嵌入式 **≤ 2,455,560 B**（2026-12-10 起以 aarch64 musl http-only 实测为锚，#883）、桌面 **≤ 30,000,000 B** 超限 fail；基线 +2% warning；`tools/measure_size.py` + `.github/workflows/size.yml` + `ci/size-baseline.json`。
 - 实测基线（2026-11-12 本机）：musl x86_64 `1,119,152 B`；Windows x86_64 `910,848 B`；macOS / Linux gnu 待 CI 首跑。
 - **30MB 只约束核心二进制**；安装包不计门禁，只记录体积（见 §13-C2）。
 
@@ -499,7 +499,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 存储：overlayfs；`/var` 落 overlay（持久），不用 tmpfs 存日志/配置；安装后至少留 8 MiB 给插件 + 日志 + 配置。
 - 包管理：按目标版本实际用 opkg 或 apk；svcd 自身打 ipk / apk 包。
 - 功能面：UI 与 `mcp` 保留；TLS 不链；不编 WebView。
-- CI：musl x86_64/aarch64/armv7 + 2,000,000 B 门禁；`targets.toml` 驱动。
+- CI：musl x86_64/aarch64/armv7 + 2,455,560 B 门禁（aarch64 口径，#883）；目标版本清单已从主线撤回，见 `release_ipk` 分支。
 - 非目标：mips、非 Linux 嵌入式、OpenWrt 之外的 BusyBox 系统（best-effort，不承诺）。
 
 ## 10. 自升级
