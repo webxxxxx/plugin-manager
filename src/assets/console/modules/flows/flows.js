@@ -2389,16 +2389,16 @@ function groupNodeRuns(nodes) {
   return groups;
 }
 
-// 组内汇总：任一 failed → 失败；有 started → 运行中；全部成功（含 skipped）→ 成功。
+// 组内汇总：按优先级 failed > started > pending > cancelled > skipped > succeeded，
+// retry 后的 Pending 不会被旧的成功记录盖住（#832）。
 function nodeGroupState(entries) {
-  let state = 'succeeded';
-  entries.forEach(function (entry) {
-    const current = entry.node.state;
-    if (current === 'failed') state = 'failed';
-    else if (current === 'started' && state !== 'failed') state = 'started';
-    else if (current === 'skipped' && state === 'succeeded') state = 'skipped';
-  });
-  return state;
+  const states = entries.map(function (entry) { return entry.node.state; });
+  if (states.includes('failed')) return 'failed';
+  if (states.includes('started')) return 'started';
+  if (states.includes('pending')) return 'pending';
+  if (states.includes('cancelled')) return 'cancelled';
+  if (states.includes('skipped')) return 'skipped';
+  return 'succeeded';
 }
 
 function nodeRunClass(state) {
@@ -2459,9 +2459,12 @@ function runNodes(run) {
   table.appendChild(body);
   wrap.appendChild(table);
   section.appendChild(wrap);
-  // 最多露 5 行：渲染后按实际行高设上限，超出在表内滚动。
-  const first = body.querySelector('tr');
-  if (first) wrap.style.maxHeight = (first.offsetHeight * 5) + 'px';
+  // 最多露 5 行（含表头）：行数超过 5 才限高，超出在表内滚动。
+  if (groups.size > 5) {
+    const head = table.querySelector('thead');
+    const first = body.querySelector('tr');
+    if (head && first) wrap.style.maxHeight = (head.offsetHeight + first.offsetHeight * 5) + 'px';
+  }
   return section;
 }
 

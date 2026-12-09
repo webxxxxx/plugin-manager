@@ -13,21 +13,21 @@ use crate::flow::journal::{FsyncMode, JournalConfig, JournalLimit, JournalStore,
 use crate::flow::policy::{self, CallCache, Clock};
 use crate::flow::provider::stub::{decl, permanent, transient, ScriptedProvider};
 use crate::flow::provider::{CallContext, CallError, Provider, ProviderDecl, ProviderSet};
-use crate::flow::run::{NodeState, PauseReason, RunError, RunStatus, RunView};
+use crate::flow::run::{PauseReason, RunError, RunStatus, RunView};
 use crate::flow::runlog::{replay, RunLog};
 use crate::flow::stream;
 use crate::flow::validate;
 use crate::platform::test_support::TempDir;
 
-const AT: u64 = 1_700_000_000_000;
+pub(super) const AT: u64 = 1_700_000_000_000;
 
-struct FakeClock {
+pub(super) struct FakeClock {
     now: Rc<Cell<u64>>,
     slept: Rc<RefCell<Vec<u64>>>,
 }
 
 impl FakeClock {
-    fn new(now: u64) -> FakeClock {
+    pub(super) fn new(now: u64) -> FakeClock {
         FakeClock {
             now: Rc::new(Cell::new(now)),
             slept: Rc::new(RefCell::new(Vec::new())),
@@ -50,7 +50,7 @@ impl Clock for FakeClock {
     }
 }
 
-fn config() -> JournalConfig {
+pub(super) fn config() -> JournalConfig {
     JournalConfig {
         fsync: FsyncMode::Tick,
         limit: JournalLimit {
@@ -62,7 +62,7 @@ fn config() -> JournalConfig {
     }
 }
 
-fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
+pub(super) fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
     let value = json!({
         "ir": "flow/2.0",
         "id": "demo",
@@ -107,7 +107,7 @@ fn signal_schema_is_absent_without_downstream_dereferences() {
     assert!(crate::flow::engine::signal_schema(&document, "pause").is_none());
 }
 
-fn bindings(entries: &[(&str, &str)]) -> Value {
+pub(super) fn bindings(entries: &[(&str, &str)]) -> Value {
     let mut map = serde_json::Map::new();
     for (uses, provider) in entries {
         map.insert(uses.to_string(), json!({"provider": provider}));
@@ -115,7 +115,7 @@ fn bindings(entries: &[(&str, &str)]) -> Value {
     Value::Object(map)
 }
 
-fn run_log(store: &JournalStore, input: Value, bindings: Option<Value>) -> RunLog {
+pub(super) fn run_log(store: &JournalStore, input: Value, bindings: Option<Value>) -> RunLog {
     RunLog::create(
         store,
         "r-1",
@@ -133,7 +133,7 @@ fn run_log(store: &JournalStore, input: Value, bindings: Option<Value>) -> RunLo
     .expect("run log")
 }
 
-fn drive(
+pub(super) fn drive(
     log: &mut RunLog,
     doc: &FlowDoc,
     plan: &Plan,
@@ -144,7 +144,7 @@ fn drive(
     run_with(log, doc, plan, set, clock, &mut cache)
 }
 
-fn echo() -> ProviderDecl {
+pub(super) fn echo() -> ProviderDecl {
     decl("test:echo", "echo@1", Effect::Read, true, false)
 }
 
@@ -383,51 +383,6 @@ fn a_permanent_failure_is_not_retried_even_with_a_retry_policy() {
     assert_eq!(view.status, RunStatus::Failed);
     assert_eq!(calls.borrow().len(), 1);
     assert_eq!(view.nodes["t"].attempts, 1);
-}
-
-#[test]
-fn retry_reopens_a_failed_run_from_the_failed_node() {
-    let (doc, plan) = doc(
-        json!([
-            {"id": "a", "kind": "task", "uses": "echo@1"},
-            {"id": "b", "kind": "task", "uses": "echo@1"}
-        ]),
-        json!([{"from": "a", "to": "b"}]),
-    );
-    let dir = TempDir::new();
-    let store = JournalStore::new(&dir.0, config());
-    let mut log = run_log(
-        &store,
-        Value::Null,
-        Some(bindings(&[("echo@1", "test:echo")])),
-    );
-    let provider = ScriptedProvider::new(
-        echo(),
-        vec![
-            Ok(json!({"a": 1})),
-            Err(permanent("nope")),
-            Ok(json!({"b": 2})),
-        ],
-    );
-    let calls = provider.calls();
-    let mut set = ProviderSet::new();
-    set.insert(provider);
-    let mut clock = FakeClock::new(AT);
-    let failed = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
-    assert_eq!(failed.status, RunStatus::Failed);
-    assert_eq!(failed.nodes["b"].state, NodeState::Failed);
-    assert_eq!(calls.borrow().len(), 2);
-
-    let mut cache = CallCache::new();
-    let mut env = crate::flow::engine::Drive::new(&mut clock, &mut cache);
-    let retried =
-        crate::flow::engine::retry(&mut log, &doc, &plan, &mut set, &mut env, "b").expect("retry");
-    assert_eq!(retried.status, RunStatus::Succeeded);
-    assert_eq!(retried.nodes["a"].attempts, 1);
-    assert_eq!(retried.nodes["a"].output, Some(json!({"a": 1})));
-    assert_eq!(retried.nodes["b"].attempts, 2);
-    assert_eq!(retried.nodes["b"].output, Some(json!({"b": 2})));
-    assert_eq!(calls.borrow().len(), 3);
 }
 
 #[test]

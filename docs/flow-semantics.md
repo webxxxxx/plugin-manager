@@ -174,7 +174,7 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 `flow.runs.start` / `flow.runs.list` / `flow.runs.get` / `flow.runs.input` /
 `flow.runs.submit` / `flow.runs.approve` / `flow.runs.signal` / `flow.runs.recover` /
 `flow.runs.cancel` / `flow.runs.pause` / `flow.runs.continue` /
-`flow.runs.compact` / `flow.runs.delete` / `flow.runs.clear`。
+`flow.runs.compact` / `flow.runs.delete` / `flow.runs.clear` / `flow.runs.retry`。
 
 HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`）与 CLI（`flow …`）是同一层投影；MCP 工具名
 见 `src/wire/control/management.rs` 的 `FLOW_TOOLS`。唯一例外是
