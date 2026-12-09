@@ -501,6 +501,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 功能面：UI 与 `mcp` 保留；TLS 不链；不编 WebView。
 - CI：musl x86_64/aarch64/armv7 + 2,000,000 B 门禁；`targets.toml` 驱动。
 - 非目标：mips、非 Linux 嵌入式、OpenWrt 之外的 BusyBox 系统（best-effort，不承诺）。
+- 落地说明（构建、ipk/apk、procd、overlay、8 MiB、hooks）：[openwrt.md](openwrt.md)。
 
 ## 10. 自升级
 
@@ -582,7 +583,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | C9 | **边界（已澄清）** | 30MB 只量核心二进制，安装包不计；#11/#16 的预算表容易让人以为含安装包 | #11、#16、#17 | 文档统一写「核心二进制」，安装包体积单列记录 |
 | C10 | **文档债** | #13 的正文/Answer 仍写 `arch`；#18 只在评论里回填；样张已同步但 schema 文档未重生 | #13、#18、#12 | 以本规格 §2.2 为准，重新生成 manifest schema 文档与样张说明 |
 | C11 | **已定（#41/#378）** | `svc ui` 只定了「入口」，没定界面内容；桌面商城客户端在 Out of scope，核心 UI 显示什么没写 | #17、地图 Out of scope | **已定（2026-11-30，#41）**：v1 `svc ui` 只做「本地服务列表 + 打开插件 UI + 托盘 + 按需快捷方式」，不嵌商城、不做启停/配置/日志管理；商城与单插件安装包另立（plugin-store）。**#378 修正**：主窗口改为直接复用网页控制台（含安装/启停/配置/日志/设置），并自动拉起 svcd、按需启动插件、停止后关闭插件窗口。**#379 补充**：启动状态返回、manifest 托盘菜单、`close_action` 三档关窗、manifest 图标。 |
-| C12 | **待定（低）** | OpenWrt 的「stable 两条线」还没 pin 具体版本；`targets.toml` 未落地 | #26 | 发布前 pin 版本并进 CI；EOL 即移出 |
+| C12 | **已解（#43）** | OpenWrt 的「stable 两条线」已在 `targets.toml` pin（25.12 / 24.10；EOL 的 23.05 标 `eol = true`，生成跳过），`openwrt.yml` 由清单驱动三架构 ipk/apk | #26、#43 | 每次发版刷新 `targets.toml`；EOL 即移出 |
 | C13 | **基线缺口** | 尺寸基线只有 musl x86_64 与 Windows x86_64；macOS arm64 / x86_64、Linux gnu 没有首跑数据 | #16 | CI 首跑后补 `ci/size-baseline.json` |
 | C14 | **语义澄清** | #15 说 `[auto]` 由 svcd 推断；#22 说 `[auto]` = enabled。两者可兼容，但文档要写死 | #15、#22 | 以 §5.2 为准：`[auto]` = svcd 推断的开机自启，不是插件自报，也不是重启策略 |
 | C15 | **命名冲突（已解）** | 票面默认「包根目录 `config` 文件」，但 #13 的包里 `config/` 是目录，不能同名共存 | #13、#20 | 默认改为 `config/config`；显式字段可指向任意 `files[]` 内普通文件 |
@@ -591,7 +592,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 ### 仍未处理
 
 - **C2（推迟）**：桌面 Linux gnu、macOS x86_64、各平台安装包仍不在门禁里；30MB 目前只对 Windows 有意义。维护者 2026-11-12 决定往后放，实施打包流水线时再补。
-- **C12 / C13** 是低优先的版本 pin 与基线补齐。
+- C12 已由 #43 解决（`targets.toml` + `openwrt.yml`）；**C13** 是低优先的基线补齐。
 - C1 / C3 / C4 / C5 已在 2026-11-12 定；C6 / C7 / C8 / C9 / C10 / C11 / C14 / C15 已澄清或属实现约束。
 
 ## 14. 不在本规格
@@ -601,6 +602,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - TLS 终止、多用户/角色、配置加密、svcd 自升级——v1 不做；要做单开票。
 
 ## 15. 修订记录
+- 2026-12-10（#43）：嵌入式发行落到 `targets.toml` + `tools/openwrt_package.py`（ipk/apk、procd、overlay、8 MiB 门槛）；安装与真机验收见 [openwrt.md](openwrt.md)。C12 关闭。
 - 2026-12-05（#612，ADR-0051）：`outputSchema` 语义定为**能力值**（宿主投影后的载荷），不描述 MCP `result` 信封；样例插件补 schema，对象值同时返回 `structuredContent`。
 - 2026-12-05（#609，ADR-0048）：插件清单与服务/flow 定义顶层增加可选 `category`（单个小写 slug，宿主只校验形态、不闭集合）；`flow.targets`、`/api/v1/services` 摘要与插件详情统一投影为「声明值 / 内置 `builtin` / 未声明 `other`」，`flow.targets` 原有的 file/script/url/plugin/flow/core 派生值被替换。
 - 2026-11-30（#379）：`svc ui` 等待启动状态后返回；manifest 增加 `tray {name, command}`，托盘固定打开/退出并追加插件菜单；`svcd.conf` 增加 `close_action`（tray/hide/quit）；快捷方式与插件窗口使用 manifest `icons`。

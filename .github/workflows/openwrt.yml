@@ -1,0 +1,158 @@
+name: openwrt
+
+# 嵌入式发行（#43）：按 targets.toml 里未 EOL 的版本线 × 三架构出 ipk/apk。
+# 不在 tag 上跑——正式发布仍由 build.yml / release.yml 负责，这里只验证
+# 「目标清单能驱动打包」与包结构。
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "targets.toml"
+      - "tools/openwrt_package.py"
+      - "tools/check-openwrt.mjs"
+      - "docs/openwrt.md"
+      - ".github/workflows/openwrt.yml"
+
+permissions:
+  contents: read
+  # gh run download 复用 build.yml 的 musl 产物需要读 Actions。
+  actions: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  targets:
+    name: targets.toml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Package tool (injection test)
+        # 确定性、缺 procd / 缺空间检查的包、坏 targets 必须先红。
+        run: python3 tools/openwrt_package.py --selftest
+      - name: Validate targets.toml
+        run: python3 tools/openwrt_package.py --check-targets
+      - name: Guardrail (injection test)
+        run: node tools/check-openwrt.mjs --self-test
+      - name: Build the CI matrix
+        id: matrix
+        run: |
+          set -euo pipefail
+          matrix="$(python3 tools/openwrt_package.py --matrix)"
+          echo "$matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  package:
+    name: ${{ matrix.line }} / ${{ matrix.arch }}
+    needs: targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    env:
+      LINE: ${{ matrix.line }}
+      ARCH: ${{ matrix.arch }}
+      RUST_TARGET: ${{ matrix.rust_target }}
+      PACKAGE_MANAGER: ${{ matrix.package_manager }}
+      RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=/build
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: openwrt-${{ matrix.rust_target }}
+      - name: Reuse the build.yml musl artifact
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # 优先复用同一 commit 上 build.yml 的产物；但它可能带着 flow（x86_64
+        # 行用默认 feature），而嵌入式面必须 no-flow / no-gui，所以先验后收。
+        run: |
+          set -uo pipefail
+          run_id="$(gh run list --workflow=build.yml --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
+          if [ -z "$run_id" ]; then
+            echo "no successful build.yml run for $GITHUB_SHA"
+            exit 0
+          fi
+          if ! gh run download "$run_id" -n "svcd-$RUST_TARGET" -D reused >/dev/null 2>&1; then
+            echo "build.yml run $run_id has no svcd-$RUST_TARGET artifact"
+            exit 0
+          fi
+          tar -xzf reused/*.tar.gz -C reused
+          binary="$(find reused -type f -name svcd | head -n 1)"
+          if [ -z "$binary" ]; then
+            echo "artifact $RUST_TARGET has no svcd binary"
+            exit 0
+          fi
+          if ! python3 tools/check_features.py --binary "$binary" --expect no-flow >/dev/null 2>&1; then
+            echo "reused binary carries flow; rebuilding the lean build"
+            exit 0
+          fi
+          if ! python3 tools/check_features.py --binary "$binary" --expect no-gui >/dev/null 2>&1; then
+            echo "reused binary carries the desktop shell; rebuilding"
+            exit 0
+          fi
+          echo "BINARY=$PWD/$binary" >> "$GITHUB_ENV"
+          echo "reused=true" >> "$GITHUB_OUTPUT"
+      - uses: goto-bus-stop/setup-zig@v2
+        if: ${{ steps.reuse.outputs.reused != 'true' }}
+        with:
+          version: 0.17.1
+      - name: Install cargo-zigbuild
+        if: ${{ steps.reuse.outputs.reused != 'true' }}
+        run: cargo install cargo-zigbuild --version 0.24.1 --locked
+      - name: Build (lean, http-only)
+        if: ${{ steps.reuse.outputs.reused != 'true' }}
+        # UI 与 MCP 保留（http），TLS 不链（flow 关闭 -> 无 rustls），WebView 不编。
+        run: |
+          set -euo pipefail
+          cargo zigbuild --locked --release --target "$RUST_TARGET" \
+            --no-default-features --features http
+          echo "BINARY=$PWD/target/$RUST_TARGET/release/svcd" >> "$GITHUB_ENV"
+      - name: Verify the binary features
+        run: |
+          set -euo pipefail
+          test -x "$BINARY"
+          python3 tools/check_features.py --binary "$BINARY" --expect no-flow
+          python3 tools/check_features.py --binary "$BINARY" --expect no-gui
+      - name: Size budget
+        run: |
+          set -euo pipefail
+          python3 tools/measure_size.py "$BINARY" \
+            --target "$RUST_TARGET" \
+            --limit 2000000 \
+            --report size-report.json
+      - name: Package
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          test -n "$version"
+          python3 tools/openwrt_package.py \
+            --binary "$BINARY" \
+            --target "$ARCH" \
+            --openwrt "$LINE" \
+            --version "$version" \
+            --outdir dist
+          count="$(find dist -maxdepth 1 -type f | wc -l)"
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected exactly one package for $LINE/$ARCH, got $count"
+            exit 1
+          fi
+          for package in dist/*.ipk dist/*.apk; do
+            [ -e "$package" ] || continue
+            python3 tools/openwrt_package.py --check "$package"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: svcd-openwrt-${{ matrix.line }}-${{ matrix.arch }}
+          path: |
+            dist/*.ipk
+            dist/*.apk
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,39 @@
+# OpenWrt 嵌入式发行目标（规格：docs/core-selection-spec.md §9；使用说明：
+# docs/openwrt.md）。本文件是打包与 CI 的唯一版本清单，`tools/openwrt_package.py`
+# 解析它，`node tools/check-openwrt.mjs` 校验它。
+#
+# 「版本线」是 OpenWrt 的 stable 系列（YY.MM）。这里 pin 当前 stable + 上一
+# stable；某条线 EOL 后把 `eol` 置 true，打包与 CI 都会跳过该线。EOL 行保留
+# 一个发布周期作记录，下一次刷新版本时删除（「EOL 即移出」）。
+#
+# `arch` 是仓库统一的三架构标签，映射到 rust target 见
+# `tools/openwrt_package.py` 的 RUST_TARGETS：
+#   x86_64  -> x86_64-unknown-linux-musl
+#   aarch64 -> aarch64-unknown-linux-musl
+#   armv7   -> armv7-unknown-linux-musleabihf
+# `kernel` 是该线承诺的最低内核（spec §9：kernel ≥ 5.15）。
+# `package_manager` 决定产物格式：opkg 出 .ipk（ar），apk 出 .apk（tar.gz）。
+
+[openwrt]
+
+# 当前 stable：apk。OpenWrt 25.12 起用 apk-tools 取代 opkg。
+[openwrt."25.12"]
+arch = ["x86_64", "aarch64", "armv7"]
+kernel = ">=5.15"
+package_manager = "apk"
+eol = false
+
+# 上一 stable：opkg（.ipk）。
+[openwrt."24.10"]
+arch = ["x86_64", "aarch64", "armv7"]
+kernel = ">=5.15"
+package_manager = "opkg"
+eol = false
+
+# EOL 墓碑：23.05 已过支持期，只为记录与验证「跳过 EOL 线」的生成逻辑；
+# 下一次刷新版本时删除整段。
+[openwrt."23.05"]
+arch = ["x86_64", "aarch64", "armv7"]
+kernel = ">=5.15"
+package_manager = "opkg"
+eol = true
