@@ -3913,8 +3913,9 @@ const CHECKS = [
       for (const needle of ["pre[data-clamped]", "noClampButton", "scrollHeight", "clampButton", "clampTitle"]) {
         if (!mount.includes(needle)) throw new Error("mountOutputClamps lost " + needle);
       }
-      for (const needle of ["button: '查看保留的输出'", "noButton: true"]) {
-        if (!nodes.includes(needle)) throw new Error("the node output clamp lost " + needle);
+      // #869：pruned 有 preview 时只画 preview，不再挂「查看保留的输出」。
+      if (!nodes.includes("noButton: true")) {
+        throw new Error("the node output clamp lost noButton");
       }
       const css = cssRule(page, ".preview.clamped");
       if (!css || !/box-sizing:\s*content-box/.test(css) || !/max-height:\s*7\.5em/.test(css)) {
@@ -4196,6 +4197,10 @@ const CHECKS = [
       // 点下去只能打到 404（文件已删，#801）。
       if (nodes.indexOf("source.pruned") > nodes.indexOf("source.blob")) {
         throw new Error("pruned 分支必须排在 blob 分支之前");
+      }
+      // 有 preview 就不再显示「已删除」（#869）。
+      if (nodes.indexOf("if (source.preview)") > nodes.indexOf("输出已按保留策略删除")) {
+        throw new Error("pruned 有 preview 时仍先报了「已删除」");
       }
       // #868：run 输出区不再显示「保留策略删除」汇总提示。
       const result = functionBody(page, "runResult");

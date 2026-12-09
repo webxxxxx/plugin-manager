@@ -2636,12 +2636,11 @@ function appendOutputBlocks(container, run, source, options) {
   if (source.error) {
     container.appendChild(flowEl('div', 'preview bad', (source.error.class ? source.error.class + '：' : '') + (source.error.detail || '')));
   } else if (source.pruned) {
-    container.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
+    // blob 被删、preview 还在：只画 preview，别再说「已删除」（#869）。
     if (source.preview) {
-      container.appendChild(clampedPreview(source.preview, {
-        button: '查看保留的输出',
-        title: '保留的输出'
-      }));
+      container.appendChild(clampedPreview(source.preview, { noButton: true }));
+    } else {
+      container.appendChild(flowEl('div', 'preview', '输出已按保留策略删除'));
     }
   } else if (source.blob) {
     container.appendChild(clampedPreview(source.preview || '', { noButton: true }));
