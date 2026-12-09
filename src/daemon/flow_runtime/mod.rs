@@ -774,15 +774,7 @@ impl FlowRuntime {
         };
         {
             let view = lock(&active.view);
-            match view.status {
-                RunStatus::Running => {}
-                RunStatus::Queued | RunStatus::Paused => {
-                    return Err(ControlError::NotRunning(run.to_string()))
-                }
-                RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
-                    return Err(ControlError::Finished(run.to_string()))
-                }
-            }
+            control::require_pausable(run, &view)?;
         }
         active.pause.pause();
         active

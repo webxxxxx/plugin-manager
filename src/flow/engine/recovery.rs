@@ -16,8 +16,8 @@ use crate::flow::runlog::RunLog;
 
 use super::subflow::reattached_child;
 use super::{
-    find_node, human_timeout, logical_node_id, wait_wake, Drive, EngineError, NodePlan, Pause,
-    Prepared,
+    append_manual_pause, find_node, human_timeout, logical_node_id, wait_wake, Drive, EngineError,
+    NodePlan, Pause, Prepared,
 };
 
 /// 把 `queued` / `paused` / `running` 收口到 `running`；返回 `false` 表示
@@ -113,6 +113,14 @@ pub(super) fn enter_running(
                     Ok(progressed)
                 }
                 Some(PauseReason::Wait) => {
+                    // 操作员在定时等待期间点了暂停（#870）：先收掉等待，再落
+                    // paused(manual)，之后只有 continue 能放行。
+                    if env.pause.as_ref().is_some_and(Pause::is_paused) {
+                        log.append(EventKind::RunResumed, env.clock.now_ms())?;
+                        append_manual_pause(log, env.clock.now_ms())?;
+                        log.commit()?;
+                        return Ok(false);
+                    }
                     let progressed = wait_wake(log, doc, env, env.clock.now_ms())?;
                     if progressed && log.view().status == RunStatus::Paused {
                         log.append(EventKind::RunResumed, env.clock.now_ms())?;

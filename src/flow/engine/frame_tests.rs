@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use crate::flow::binding::ResolvedBinding;
 use crate::flow::compile::{self, Plan};
 use crate::flow::doc::{Effect, FlowDoc};
+use crate::flow::engine::Pause;
 use crate::flow::engine::{
     approve, cancel, drive, recover, submit, Drive, EngineError, FlowCatalog,
 };
@@ -1152,4 +1153,34 @@ fn a_duration_wait_inside_two_regions_resumes_after_the_deadline() {
     assert_eq!(done.status, RunStatus::Succeeded);
     assert_eq!(done.output, Some(json!({"waited_ms": 5_000})));
     assert_eq!(done.nodes["w"].attempts, 1);
+}
+
+/// #870：定时等待中操作员点暂停，要把等待收掉并落 paused(manual)，
+/// 之后只有 continue 能放行。
+#[test]
+fn an_operator_pause_stops_a_duration_wait() {
+    let (doc, plan) = wait_doc(json!({"duration_ms": 5_000}));
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let now = clock.handle();
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+    let paused = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("wait pause");
+    assert_eq!(paused.status, RunStatus::Paused);
+    assert_eq!(paused.pause_reason, Some(PauseReason::Wait));
+
+    let token = Pause::new();
+    token.pause();
+    env.pause = Some(token.clone());
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("operator pause");
+    assert_eq!(view.status, RunStatus::Paused);
+    assert_eq!(view.pause_reason, Some(PauseReason::Manual), "{view:?}");
+
+    // 到点也不再自动唤醒：手动暂停优先。
+    now.set(AT + 10_000);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("still paused");
+    assert_eq!(view.pause_reason, Some(PauseReason::Manual), "{view:?}");
 }
