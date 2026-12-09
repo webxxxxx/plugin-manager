@@ -1,7 +1,7 @@
 #![cfg(test)]
 //! 调用队列：容量、busy、超时、取消、崩溃与协议违规。
 
-use super::super::calls::CallError;
+use super::super::calls::{call_error_failure, CallError};
 use super::*;
 use crate::kernel::contract::EventKind;
 
@@ -235,6 +235,101 @@ fn calls_are_counted_on_the_success_timeout_and_failure_paths() {
     assert!(line.contains("err.timeout=1"), "{line}");
     assert!(line.contains("err.implementation_error=1"), "{line}");
     assert!(line.contains("cap.echo=3"), "{line}");
+}
+
+/// 一次在发线前被拒绝的调用，返回它在回复里会投影成的失败类别。
+fn refused_class(slot: &mut Slot, capability: &str, arguments: Value, now: u64) -> Class {
+    let (tx, _rx) = mpsc::channel();
+    let error = slot
+        .request_capability(
+            capability,
+            arguments,
+            None,
+            now,
+            None,
+            crate::wire::control::channel::Reply::plain(tx),
+        )
+        .expect_err("call must be refused before dispatch");
+    call_error_failure(error).class
+}
+
+/// #886 / #180：派发前就失败的调用也要进统计。用真实槽路径逐一覆盖早退点
+/// （未知能力、服务未运行、帧过大、写失败、在途满），类别按内核 `Class` 记；
+/// 这些调用都没有发出，耗时必须是 0。
+#[test]
+fn refused_calls_are_counted_by_their_real_class() {
+    let mut slot = slot();
+    slot.contract = Some(crate::kernel::conformance::sample_contract(
+        crate::kernel::contract::Limits {
+            max_inline: 8,
+            ..crate::kernel::contract::Limits::default()
+        },
+    ));
+    slot.machine.state = State::Running;
+
+    assert_eq!(
+        refused_class(&mut slot, "nope", json!({}), 1_000),
+        Class::ImplementationError
+    );
+
+    slot.machine.state = State::Stopped;
+    assert_eq!(
+        refused_class(&mut slot, "status", json!({}), 2_000),
+        Class::NotRunning
+    );
+
+    slot.machine.state = State::Running;
+    assert_eq!(
+        refused_class(&mut slot, "status", json!({"payload": "0123456789"}), 3_000),
+        Class::FrameTooLarge
+    );
+
+    // 写失败：槽在跑，但 stdin 已经关掉（服务正在死）。
+    slot.contract = None;
+    slot.stdin = None;
+    assert_eq!(
+        refused_class(&mut slot, "echo", json!({}), 4_000),
+        Class::WriteFailed
+    );
+
+    // 在途满：busy 也发生在发线前，不能只记一次完成。
+    for id in 0..MAX_IN_FLIGHT as u64 {
+        slot.pending.insert(
+            id,
+            PendingCall {
+                capability: "echo".into(),
+                started_at_ms: 0,
+                deadline: u64::MAX,
+                progress_token: None,
+                trace: None,
+                client: None,
+                events: None,
+                sink: Box::new(|_| {}),
+            },
+        );
+    }
+    assert_eq!(
+        refused_class(&mut slot, "echo", json!({}), 5_000),
+        Class::Busy
+    );
+
+    let line = slot.stats_line(5_000);
+    assert!(line.contains("calls=5"), "{line}");
+    assert!(line.contains("errors=5"), "{line}");
+    assert!(line.contains("sum_ms=0"), "{line}");
+    assert!(line.contains("max_ms=0"), "{line}");
+    for bucket in [
+        "err.busy=1",
+        "err.frame_too_large=1",
+        "err.implementation_error=1",
+        "err.not_running=1",
+        "err.write_failed=1",
+    ] {
+        assert!(line.contains(bucket), "{line}");
+    }
+    assert!(line.contains("cap.echo=2"), "{line}");
+    assert!(line.contains("cap.nope=1"), "{line}");
+    assert!(line.contains("cap.status=2"), "{line}");
 }
 
 #[test]

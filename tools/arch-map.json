@@ -405,6 +405,7 @@
     "src/daemon/flow_runtime/host.rs": "daemon",
     "src/daemon/flow_runtime/log.rs": "daemon",
     "src/daemon/flow_runtime/mod.rs": "daemon",
+    "src/daemon/flow_runtime/pause_tests.rs": "daemon",
     "src/daemon/flow_runtime/recovery.rs": "daemon",
     "src/daemon/flow_runtime/runs.rs": "daemon",
     "src/daemon/flow_runtime/recovery_tests.rs": "daemon",

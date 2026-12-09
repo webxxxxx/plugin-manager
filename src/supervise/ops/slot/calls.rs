@@ -144,6 +144,28 @@ impl Slot {
         events: Option<EventSink>,
         sink: &mut Option<ReplySink>,
     ) -> Result<(), CallError> {
+        let capability = invocation.capability.as_str().to_string();
+        match self.try_request_invocation_sink(invocation, now, client, events, sink) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                // 派发前就失败的调用也要进统计（#886 / #180）：ADR-0024 要求按
+                // 内核失败类别计数，否则 unknown capability / not_running / busy /
+                // frame_too_large / write_failed 全都不进 calls 与 errors。
+                // 耗时记 0：没有发出的调用没有「从写帧到完成」的耗时。
+                self.note_rejected(&capability, error.stats_class(), now);
+                Err(error)
+            }
+        }
+    }
+
+    fn try_request_invocation_sink(
+        &mut self,
+        invocation: Invocation,
+        now: u64,
+        client: Option<crate::wire::control::channel::Reply>,
+        events: Option<EventSink>,
+        sink: &mut Option<ReplySink>,
+    ) -> Result<(), CallError> {
         if let Some(contract) = &self.contract {
             if contract.capability(&invocation.capability).is_none() {
                 return Err(CallError::Rejected(Rejection::UnknownCapability {
@@ -386,6 +408,22 @@ pub(crate) enum CallError {
     Failed(Failure),
 }
 
+impl CallError {
+    /// 统计口径的失败类别，与 [`call_error_failure`] 的回复投影保持一致。
+    ///
+    /// `Rejection` 在设计上没有 [`Class`]（调用没被尝试），但 ADR-0024 要求
+    /// 统计按内核失败类别分桶，所以被拒的调用沿用它在回复里会投影成的类别：
+    /// `BadArguments` → `FrameTooLarge`、`UnknownCapability` →
+    /// `ImplementationError`（#886）。
+    fn stats_class(&self) -> Class {
+        match self {
+            CallError::Failed(failure) => failure.class,
+            CallError::Rejected(Rejection::BadArguments { .. }) => Class::FrameTooLarge,
+            CallError::Rejected(Rejection::UnknownCapability { .. }) => Class::ImplementationError,
+        }
+    }
+}
+
 pub(crate) fn call_error_failure(error: CallError) -> Failure {
     match error {
         CallError::Failed(failure) => failure,
@@ -427,7 +465,25 @@ pub(super) fn test_reply_sink(
 
 #[cfg(test)]
 mod tests {
-    use super::timeout_line;
+    use super::{call_error_failure, timeout_line, CallError};
+    use crate::kernel::failure::Rejection;
+
+    /// 统计口径与回复投影不能各说一套（#886）：被拒的调用在 stats 里记的
+    /// `Class` 必须等于它回复给调用方的失败类别。
+    #[test]
+    fn the_stats_class_matches_the_failure_projection() {
+        for error in [
+            CallError::Rejected(Rejection::BadArguments {
+                detail: "too big".into(),
+            }),
+            CallError::Rejected(Rejection::UnknownCapability {
+                capability: "nope".into(),
+            }),
+        ] {
+            let class = error.stats_class();
+            assert_eq!(call_error_failure(error).class, class);
+        }
+    }
 
     #[test]
     fn a_named_call_leads_the_timeout_line_with_its_number() {

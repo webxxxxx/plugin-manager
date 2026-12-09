@@ -3785,6 +3785,25 @@ const CHECKS = [
     },
   },
   {
+    id: "map-dialog-row-keys-do-not-hijack-nested-actions",
+    run(page) {
+      // #886：map 行的 Enter/Space 只在事件目标就是行本身时转 click；行里
+      // 嵌套的「＋」「×」按钮与 input/select/textarea 有自己的键盘语义，
+      // 不能被整行点击吃掉。
+      const bind = functionBody(page, "bind");
+      if (!bind.includes("mapRow === event.target")) {
+        throw new Error("map 行仍会劫持嵌套控件的 Enter/Space");
+      }
+      if (!bind.includes("if (mapRow && mapRow === event.target")) {
+        throw new Error("map 行的键盘守卫没有接在 Enter/Space 上");
+      }
+      return "map 行的 Enter/Space 只对行本身生效";
+    },
+    mutate(page) {
+      return page.replace("mapRow === event.target", "true");
+    },
+  },
+  {
     id: "flow-editor-run-shares-the-sse-parser",
     run(page) {
       // 编辑器试运行与运行详情共用一份 SSE 帧解析；再写一份 TextDecoder
@@ -3887,7 +3906,7 @@ const CHECKS = [
       } catch (error) {
         multiple = error.message;
       }
-      if (!multiple.includes("先手动起 run 选 provider")) {
+      if (!multiple.includes("先手动执行一次选 provider")) {
         throw new Error("multiple providers are not refused with a manual-run hint");
       }
       let missing = "";
@@ -3896,7 +3915,7 @@ const CHECKS = [
       } catch (error) {
         missing = error.message;
       }
-      if (!missing.includes("先手动起 run 选 provider")) {
+      if (!missing.includes("先手动执行一次选 provider")) {
         throw new Error("a missing capability catalog is not refused with a manual-run hint");
       }
       const gather = functionBody(page, "gatherBindings");
@@ -3909,7 +3928,7 @@ const CHECKS = [
       if (!functionBody(page, "triggerFlowNow").includes("gatherBindings(definition, result[1])")) {
         throw new Error("立即触发 does not derive bindings from the definition");
       }
-      return "bindings 从 uses 推导：唯一 provider 预填、多/null 拒绝并提示先手动起 run，无外部调用传 {}";
+      return "bindings 从 uses 推导：唯一 provider 预填、多/null 拒绝并提示先手动执行一次，无外部调用传 {}";
     },
     mutate(page) {
       return page.replace(

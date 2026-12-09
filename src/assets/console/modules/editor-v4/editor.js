@@ -1387,11 +1387,13 @@
         return;
       }
       // 映射弹框的行现在是 div + role=button：补上 Enter/Space 与按钮等价。
+      // 只在事件目标就是行本身时转 click；行里嵌套的「＋」「×」按钮与
+      // input/select/textarea 有自己的键盘语义，不能被整行点击劫持（#886）。
       var mapRow =
         event.target && event.target.closest
           ? event.target.closest('[data-action="map-source"],[data-action="map-target"]')
           : null;
-      if (mapRow && (event.key === 'Enter' || event.key === ' ')) {
+      if (mapRow && mapRow === event.target && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault();
         mapRow.click();
         return;

@@ -1580,13 +1580,13 @@ function renderBindingRows(container, uses, targets) {
   });
 }
 
-// 试运行与「立即触发」没有起 run 表单可点：bindings 从文档的 uses 推导。
+// 试运行与「立即触发」没有「执行一次」表单可点：bindings 从文档的 uses 推导。
 // 唯一 provider 直接预填；多个或没有 provider 都拒绝——provider 是 run 的
-// 属性，控制台不替用户猜，提示先手动起 run 选。没有外部调用时传 {}。
+// 属性，控制台不替用户猜，提示先手动执行一次再选。没有外部调用时传 {}。
 function docBindings(doc, targets) {
   const uses = usesList(doc);
   if (!uses.length) return {};
-  if (!targets) throw new Error('能力目录加载失败，先手动起 run 选 provider');
+  if (!targets) throw new Error('能力目录加载失败，先手动执行一次选 provider');
   const bindings = {};
   uses.forEach(function (usesKey) {
     const candidates = targets.filter(function (row) { return targetMatchesUses(row, usesKey); });
@@ -1594,8 +1594,8 @@ function docBindings(doc, targets) {
       bindings[usesKey] = { provider: candidates[0].service };
       return;
     }
-    if (!candidates.length) throw new Error('找不到 ' + usesKey + ' 的 provider，先手动起 run 选 provider');
-    throw new Error(usesKey + ' 有多个 provider，先手动起 run 选 provider');
+    if (!candidates.length) throw new Error('找不到 ' + usesKey + ' 的 provider，先手动执行一次选 provider');
+    throw new Error(usesKey + ' 有多个 provider，先手动执行一次选 provider');
   });
   return bindings;
 }
@@ -1714,7 +1714,7 @@ function createFlowRunTransport(flowId, revision) {
     return transport.revision;
   };
 
-  // 起 run 失败交给编辑器消息区（onError 会把这次试运行标成 failed）。
+  // 试运行失败交给编辑器消息区（onError 会把这次试运行标成 failed）。
   transport.fail = function (detail) {
     const hooks = transport.hooks;
     if (hooks && typeof hooks.onError === 'function') hooks.onError({ detail: detail });
@@ -1744,7 +1744,7 @@ function createFlowRunTransport(flowId, revision) {
       transport.fail('先给 flow 起个 id');
       return;
     }
-    toast('试运行：先保存当前画布，再起 run', 'info');
+    toast('试运行：先保存当前画布，再执行', 'info');
     const revision = transport.currentRevision();
     saveFlowDefinition(doc, revision).then(function (saved) {
       if (transport.token !== token) return null;

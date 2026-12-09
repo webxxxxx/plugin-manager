@@ -127,10 +127,14 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
   `GET /api/v1/runs/{id}/blobs/{digest}` 在 face 直接读盘（run id 与 64 位 hex 都
   校验，路径穿越拒绝），返回完整 JSON，走 `SendFile` 流式发送、不整块读进内存，
   也不走控制帧。它支持单段 `Range: bytes=start-end` / `bytes=start-` /
-  `bytes=-suffix`：命中回 206 + `Content-Range` 且只发请求区间，越界、`start >
-  end` 与多段回 416 + `Content-Range: bytes */total`，200/206 都带
+  `bytes=-suffix`：命中回 206 + `Content-Range` 且只发请求区间，
+  `start >= total`、`end >= total`（显式给出的 `end` 越界）、`start > end`
+  与多段回 416 + `Content-Range: bytes */total`，200/206 都带
   `Accept-Ranges: bytes`；区间按偏移 seek 后交给 `SendFile`，不为切片整体读文件
-  （#864）。`flow.runs.get` 只有 preview + 引用，run 视图的内联输出合计受
+  （#864）。`end` 越界不按 RFC 截到 `total - 1`：静态下载（`face::blob`）为了
+  浏览器/播放器兼容仍截断，blob 下载则严格拒绝，免得客户端把短一截的字节当成
+  请求成功（#886）；suffix 形式的 `-N` 超过总长仍按 RFC 取整份。
+  `flow.runs.get` 只有 preview + 引用，run 视图的内联输出合计受
   `VIEW_INLINE_BUDGET_BYTES`（512 KiB）约束、节点 preview 合计受 256 KiB 预算
   约束，合起来保证视图装进 1 MiB 本机帧；`flow.runs.list` 是 roster，只带状态
   与 blob 引用，不带节点表、输入与输出。

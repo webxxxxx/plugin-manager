@@ -1369,24 +1369,14 @@ fn a_run_blob_download_honours_a_single_byte_range() {
     );
     assert_eq!(suffix.body, &expected[expected.len() - 64..]);
 
-    // end 超出总长按 RFC 截到 total - 1（与静态下载同一取舍），不是 416。
-    let clamped = blob_download(
-        &address,
-        &run,
-        &digest,
-        Some(&format!("bytes=0-{}", total + 1024)),
-    );
-    assert_eq!(clamped.status, 206);
-    assert_eq!(
-        raw_header(&clamped, "content-range"),
-        Some(format!("bytes 0-{}/{total}", total - 1).as_str())
-    );
-    assert_eq!(clamped.body, expected);
-
-    // 越界：start 等于总长、start > end、多段与语法错误都回 416 + `bytes */total`。
+    // end 越界按 416 拒绝，而不是截到 total - 1（#886）：这里与静态下载的
+    // 截断取舍不同，见 `src/face/asset.rs` 的 `parse_range` 注释。
+    // 越界：start 等于总长、end 大于等于总长、start > end、多段与语法错误都回
+    // 416 + `bytes */total`。
     for value in [
         format!("bytes={total}-"),
         format!("bytes={}-{}", total + 10, total + 20),
+        format!("bytes=0-{}", total + 1024),
         "bytes=200-100".to_string(),
         "bytes=0-1,4-5".to_string(),
         "bytes=not-a-range".to_string(),

@@ -13,8 +13,9 @@ use std::time::Duration;
 /// 实现或投递路径在**尝试之后**给出的失败类别。恰好八类。
 ///
 /// 类别是领域词汇，不是字符串；对外面的投影（HTTP 状态码、CLI 退出码、
-/// MCP 错误码）都从这张表出，所以增减类别是破坏性变更。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// MCP 错误码）都从这张表出，所以增减类别是破坏性变更。`Ord` 按声明顺序
+/// 排序，供统计按 `Class` 建 `BTreeMap`（#886）；对外输出仍按 [`Class::ALL`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Class {
     /// 服务没在运行：进程不在、已被停止、正在重启。
     NotRunning,

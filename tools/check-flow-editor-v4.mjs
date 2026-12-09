@@ -182,7 +182,11 @@ async function run() {
   // 顺序无关，排序后比较。Rust 侧 `flow::validate::mapping::tests` 读同一份。
   {
     const aligned = JSON.parse(
-      readFileSync(join(ROOT, "tests/fixtures/validation-aligned.json"), "utf8")
+      readFileSync(
+        process.env.FLOW_V4_FIXTURE_PATH ||
+          join(ROOT, "tests/fixtures/validation-aligned.json"),
+        "utf8"
+      )
     );
     assert.ok(Array.isArray(aligned) && aligned.length, "validation-aligned.json 不能为空");
     for (const item of aligned) {
@@ -522,7 +526,11 @@ async function run() {
   const user = doc.addNode("value", { id: "user", out: {} });
   doc.setNodeField(user.id, "out", { title: { $from: "/nodes/load/out" } });
   doc.renameNode("load", "load2");
-  assert.equal(JSON.stringify(doc.node("user").out), JSON.stringify({ title: { $from: "/nodes/load2/out" } }));
+  assert.equal(
+    JSON.stringify(doc.node("user").out),
+    JSON.stringify({ title: { $from: "/nodes/load2/out" } }),
+    "#872 改名搬指针"
+  );
   assert.ok(doc.renameNode("load2", "load"));
   doc.setNodeField(user.id, "out", { title: { $from: "/nodes/gate/out" } });
   const pointed = Validate.local(doc, { catalog: CATALOG });
@@ -641,56 +649,173 @@ await run();
 console.log("flow-editor-v4: ok");
 
 if (process.argv.includes("--self-test")) {
-  // 注入测试：改坏一份模块，子进程必须红；证明这些门不是永远绿。
-  // 临时目录放仓库内（AGENTS「落盘边界」），子进程用完即删。
+  // 注入测试：改坏一份模块或共享夹具，子进程必须红，而且红要来自目标断言
+  // （不是别的检查先炸）。临时目录放仓库内（AGENTS「落盘边界」），用完即删。
   const scratch = join(ROOT, ".scratch");
   mkdirSync(scratch, { recursive: true });
+  const spawnWith = function (env) {
+    return spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+      env: Object.assign({}, process.env, env),
+      encoding: "utf8"
+    });
+  };
   const spawnBroken = function (envKey, fileName, text) {
     const dir = mkdtempSync(join(scratch, "check-flow-editor-v4-"));
     const brokenPath = join(dir, fileName);
     writeFileSync(brokenPath, text);
-    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-      env: Object.assign({}, process.env, { [envKey]: brokenPath }),
-      encoding: "utf8"
-    });
+    const child = spawnWith({ [envKey]: brokenPath });
     rmSync(dir, { recursive: true, force: true });
     return child;
   };
+  const mutate = function (file, from, to) {
+    const source = readFileSync(file, "utf8");
+    const broken = source.replace(from, to);
+    if (broken === source) throw new Error("self-test: " + file + " 的注入没有命中: " + from);
+    return broken;
+  };
+  const injections = [];
+  const expectRed = function (label, child, marker) {
+    const output = String(child.stdout || "") + String(child.stderr || "");
+    if (child.status === 0) {
+      throw new Error("self-test: " + label + " 仍然通过（注入没生效或被绕过）");
+    }
+    if (marker && !output.includes(marker)) {
+      throw new Error(
+        "self-test: " + label + " 红了，但不是目标断言（缺 " + marker + "）：" + output.slice(-300)
+      );
+    }
+    injections.push(label);
+  };
 
   // 注入 1：把「必填字段」检查关掉。
-  const mappingSource = readFileSync(FILES.mapping, "utf8");
-  const brokenMapping = mappingSource.replace(
-    "if (!Object.prototype.hasOwnProperty.call(value, key)) {",
-    "if (false) {"
+  expectRed(
+    "mapping.js 关掉必填字段",
+    spawnBroken(
+      "FLOW_V4_MAPPING_PATH",
+      "mapping.js",
+      mutate(
+        FILES.mapping,
+        "if (!Object.prototype.hasOwnProperty.call(value, key)) {",
+        "if (false) {"
+      )
+    ),
+    "flow.mapping.required"
   );
-  if (brokenMapping === mappingSource) throw new Error("self-test mutation did not apply");
-  if (spawnBroken("FLOW_V4_MAPPING_PATH", "mapping.js", brokenMapping).status === 0) {
-    throw new Error("self-test: a broken validator still passed");
-  }
 
-  // 注入 2（#875）：删掉收起补全面板的函数，#866 的源码断言必须跟着红。
-  const rawEditor = readFileSync(editorPath, "utf8");
-  const brokenEditor = rawEditor.replace(/\bfunction hideExprSuggest\(\)/g, "function hideExprSuggestGone()");
-  if (brokenEditor === rawEditor) throw new Error("self-test: editor injection did not apply");
-  if (spawnBroken("FLOW_V4_EDITOR_PATH", "editor.js", brokenEditor).status === 0) {
-    throw new Error("self-test: editor without hideExprSuggest still passed");
-  }
+  // 注入 2（#866）：删掉收起补全面板的函数，源码断言必须跟着红。
+  expectRed(
+    "editor.js 删掉收起补全面板",
+    spawnBroken(
+      "FLOW_V4_EDITOR_PATH",
+      "editor.js",
+      mutate(editorPath, "function hideExprSuggest()", "function hideExprSuggestGone()")
+    ),
+    "#866 补全面板收不起来"
+  );
 
   // 注入 3（#873）：关掉「when 必须是布尔表达式」这一条。共享夹具里的
   // when-not-boolean 案例必须因此变红，而且红要来自夹具断言本身。
-  const validateSource = readFileSync(FILES.validate, "utf8");
-  const brokenWhen = validateSource.replace(
-    "if (!mapping().compatible(inferred.type, 'boolean')) {",
-    "if (false) {"
+  expectRed(
+    "validate.js 关掉 when 布尔规则",
+    spawnBroken(
+      "FLOW_V4_VALIDATE_PATH",
+      "validate.js",
+      mutate(
+        FILES.validate,
+        "if (!mapping().compatible(inferred.type, 'boolean')) {",
+        "if (false) {"
+      )
+    ),
+    "when-not-boolean"
   );
-  if (brokenWhen === validateSource) throw new Error("self-test: when mutation did not apply");
-  const whenChild = spawnBroken("FLOW_V4_VALIDATE_PATH", "validate.js", brokenWhen);
-  const whenOutput = String(whenChild.stdout || "") + String(whenChild.stderr || "");
-  if (whenChild.status === 0) {
-    throw new Error("self-test: 关掉 when 布尔规则后共享夹具仍然通过");
+
+  // 注入 4（#872）：关掉 renameNode 的指针重写——表达式指针不跟着改，
+  // 「改名搬指针」断言必须红。
+  expectRed(
+    "model.js 关掉 renameNode 指针重写",
+    spawnBroken(
+      "FLOW_V4_MODEL_PATH",
+      "model.js",
+      mutate(FILES.model, "rewriteIdRefs(this.doc.graph, id, next);", "void 0;")
+    ),
+    "#872 改名搬指针"
+  );
+
+  // 注入 5（#875）：把指针可见域退回「已见过的全部 id」——兄弟分支 body 里的
+  // 节点会误通过校验，跨分支指针的断言必须红。
+  expectRed(
+    "validate.js 关掉 pointerIssues 作用域",
+    spawnBroken(
+      "FLOW_V4_VALIDATE_PATH",
+      "validate.js",
+      mutate(
+        FILES.validate,
+        "var scope = Object.assign({}, options.scope || {}, byId);",
+        "var scope = Object.assign({}, options.scope || {}, byId, options.ids || {});"
+      )
+    ),
+    "跨分支指针必须报错"
+  );
+
+  // 注入 6（#876）：关掉边上 null 的 when/port 归一——加载后字段还在，
+  // 「null when is unset」断言必须红。
+  expectRed(
+    "model.js 关掉 null 归一",
+    spawnBroken(
+      "FLOW_V4_MODEL_PATH",
+      "model.js",
+      mutate(FILES.model, "if (edge[key] === null) delete edge[key];", "if (false) {}")
+    ),
+    "null when is unset"
+  );
+
+  // 注入 7（#881）：把原位重建换回 delete + 追加——名字对了但键序挪到末尾，
+  // 「rename does not move the key to the end」断言必须红。
+  expectRed(
+    "model.js 关掉 renameMappingKey 原位重建",
+    spawnBroken(
+      "FLOW_V4_MODEL_PATH",
+      "model.js",
+      mutate(
+        FILES.model,
+        "node[section] = rebuilt;",
+        "node[section] = mapping;\n    node[section][next] = mapping[from];\n    delete node[section][from];"
+      )
+    ),
+    "rename does not move the key to the end"
+  );
+
+  // 注入 8（#873）：从 mapping.js 的根集合里拿掉 map 的作用域根（/item）——
+  // 合法文档会被误报，共享夹具比较必须红。
+  expectRed(
+    "mapping.js 关掉作用域根",
+    spawnBroken(
+      "FLOW_V4_MAPPING_PATH",
+      "mapping.js",
+      mutate(FILES.mapping, "    'item',", "")
+    ),
+    "本地口径漂了：valid-scopes"
+  );
+
+  // 注入 9（#873）：把夹具的期望改坏——比较本身必须红，证明夹具不是摆设。
+  {
+    const fixture = JSON.parse(
+      readFileSync(join(ROOT, "tests/fixtures/validation-aligned.json"), "utf8")
+    );
+    fixture[0].expect.push("flow.fixture.selftest");
+    const dir = mkdtempSync(join(scratch, "check-flow-editor-v4-"));
+    const brokenPath = join(dir, "validation-aligned.json");
+    writeFileSync(brokenPath, JSON.stringify(fixture));
+    const child = spawnWith({ FLOW_V4_FIXTURE_PATH: brokenPath });
+    rmSync(dir, { recursive: true, force: true });
+    expectRed(
+      "validation-aligned.json 关掉夹具比较",
+      child,
+      "本地口径漂了：valid-aggregate"
+    );
   }
-  if (!whenOutput.includes("when-not-boolean")) {
-    throw new Error("self-test: 红不是来自共享夹具（when-not-boolean 没出现）");
-  }
-  console.log("flow-editor-v4: selftest ok");
+
+  console.log(
+    "flow-editor-v4: selftest ok（" + injections.length + " 条注入：" + injections.join("；") + "）"
+  );
 }
