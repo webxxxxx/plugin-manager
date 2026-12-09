@@ -19,7 +19,7 @@ const REPO = resolve(HERE, "..");
 const TOOL = join(HERE, "openwrt_package.py");
 const TARGETS = join(REPO, "targets.toml");
 const DOCS = join(REPO, "docs", "openwrt.md");
-const HOOKS_TEST = "hooks_are_allowed_by_default_only_with_the_http_feature";
+const HOOKS_TEST = "hooks_are_allowed_by_default_only_with_the_hooks_feature";
 
 /// CI 用 python3；Windows 开发机可能只有 python（商店版 python3 是 9009 桩）。
 function findPython() {
@@ -145,6 +145,17 @@ function selfTest() {
   expect("docs/openwrt.md 说明 --allow-hooks", docs.includes("--allow-hooks"));
   expect("docs/openwrt.md 说明 overlay 持久目录", docs.includes("/overlay/svcd"));
   expect("docs/openwrt.md 说明 8 MiB 门槛", docs.includes("8 MiB"));
+  // 门禁必须挂在独立的 hooks feature 上：挂在 http 上会让发售的 OpenWrt 包
+  // 默认放行 hooks（#43 的验收项）。
+  const cargo = readFileSync(join(REPO, "Cargo.toml"), "utf8");
+  expect("Cargo.toml 有独立的 hooks feature", /^hooks = \[\]$/m.test(cargo));
+  expect("hooks 在 default 里", /^default = \[.*"hooks".*\]/m.test(cargo));
+  expect("http 不隐含 hooks", /^http = \[\]$/m.test(cargo));
+  const gate = source.slice(source.indexOf("pub(crate) fn hooks_allowed"));
+  expect(
+    "hooks 门禁认 hooks feature 不认 http",
+    gate.indexOf('cfg!(feature = "hooks")') >= 0 && gate.slice(0, 400).indexOf('cfg!(feature = "http")') < 0
+  );
 
   if (failures.length) {
     console.error("self-test FAILED: " + failures.length + " case(s)");

@@ -10,6 +10,9 @@ pub const GUI: &str = "gui";
 pub const HTTP: &str = "http";
 /// `flow`（编排）：`flow` 服务的解析、校验与执行。
 pub const FLOW: &str = "flow";
+/// `hooks`：安装带生命周期钩子的包时默认放行（桌面构建）；嵌入式/lean 构建
+/// 不编这个特性，装这类包必须显式 `--allow-hooks`（#43）。
+pub const HOOKS: &str = "hooks";
 
 /// 一个可选特性，顺序即 `svcd version` 的打印顺序。
 pub struct Feature {
@@ -26,6 +29,10 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         name: GUI,
         enabled: cfg!(feature = "gui"),
+    },
+    Feature {
+        name: HOOKS,
+        enabled: cfg!(feature = "hooks"),
     },
     Feature {
         name: HTTP,
@@ -93,7 +100,11 @@ mod tests {
     fn the_table_lists_every_optional_feature_in_cargo_toml() {
         let mut declared = declared_in_cargo();
         declared.sort_unstable();
-        assert_eq!(declared, [FLOW, GUI, HTTP], "Cargo.toml [features] 变了");
+        assert_eq!(
+            declared,
+            [FLOW, GUI, HOOKS, HTTP],
+            "Cargo.toml [features] 变了"
+        );
         let listed: Vec<&str> = FEATURES.iter().map(|feature| feature.name).collect();
         assert!(
             listed.windows(2).all(|pair| pair[0] < pair[1]),
@@ -106,6 +117,7 @@ mod tests {
         assert_eq!(is_enabled(GUI), cfg!(feature = "gui"));
         assert_eq!(is_enabled(HTTP), cfg!(feature = "http"));
         assert_eq!(is_enabled(FLOW), cfg!(feature = "flow"));
+        assert_eq!(is_enabled(HOOKS), cfg!(feature = "hooks"));
         assert!(!is_enabled("no-such-feature"));
     }
 

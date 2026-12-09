@@ -168,24 +168,27 @@ free_kb >= 8192 (8 MiB 余量) + PAYLOAD_KB (本次写入的载荷)
 
 ## 8. hooks：默认拒绝与 `--allow-hooks`
 
-带 hooks 的 `.spk` 在**无 `http` 的嵌入式构建**里默认拒绝，必须
+带 hooks 的 `.spk` 在**嵌入式构建**里默认拒绝，必须
 `plugin install --allow-hooks`（或 HTTP `POST /api/v1/plugins?...&allow_hooks=true`）
 才放行。门禁在 `src/manage/check/plugin.rs::hooks_allowed`，由单测
-`hooks_are_allowed_by_default_only_with_the_http_feature` 固定：
+`hooks_are_allowed_by_default_only_with_the_hooks_feature` 固定：
 
 ```rust
-assert_eq!(hooks_allowed(false), cfg!(feature = "http"));
+assert_eq!(hooks_allowed(false), cfg!(feature = "hooks"));
 ```
 
-即 `--no-default-features` 构建里 `hooks_allowed(false) == false`，默认拒绝成立；
-桌面默认构建（带 `http`）默认放行。
+门禁挂在独立的 `hooks` feature 上，而不是 `http`：OpenWrt 包为保留 UI/MCP 必须编
+`http`，如果按 `http` 放行，发售的这个包就会默认允许 hooks。现在：
 
-> **注意（已知设计张力）**：上面的 OpenWrt 包为保留 UI/MCP 编了 `http`，因此
-> `cfg!(feature = "http")` 为真，`hooks_allowed(false)` 与桌面构建同路径——在这个
-> 包里 hooks 是**默认放行**的，`--allow-hooks` 不是必需项。票面「带 hooks 的包
-> 默认拒绝」目前只对真正 lean 的 `--no-default-features` 构建成立。要让 OpenWrt
-> 包也默认拒绝，需要把门禁从 `http` 拆成独立的构建标志（例如单独的 `embedded`
-> cfg），这不在 #43 的改动范围内，需另开票。
+| 构建 | `http` | `hooks` | 带 hooks 的包 |
+| --- | --- | --- | --- |
+| 桌面默认（`cargo build`） | 有 | 有 | 默认放行 |
+| OpenWrt / ARM（`--no-default-features --features http`） | 有 | 无 | 默认拒绝，`--allow-hooks` 才放行 |
+| lean supervisor（`--no-default-features`） | 无 | 无 | 默认拒绝，`--allow-hooks` 才放行 |
+
+`openwrt.yml` 用 `--no-default-features --features http` 构建，所以发售的 ipk/apk
+落在第二行；`docs/core-selection-spec.md` §7 的「嵌入式默认拒绝」因此在真正
+发售的那个构建上成立。
 
 ## 9. 体积预算与取舍
 

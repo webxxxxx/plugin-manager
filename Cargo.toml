@@ -12,10 +12,14 @@ unused_must_use = "deny"
 undocumented_unsafe_blocks = "warn"
 
 [features]
-default = ["http", "flow"]
+default = ["http", "flow", "hooks"]
 # HTTP management API, embedded console, plugin web UI, LAN auth and MCP HTTP.
 # Disable for a small embedded supervisor: `--no-default-features`.
 http = []
+# 生命周期钩子（`lifecycle.start|started|stop` 等脚本）。桌面构建编进来，安装
+# 声明 hooks 的包默认放行；嵌入式/lean 构建（`--no-default-features`，或只开
+# `http`）不编，装这类包必须显式 `--allow-hooks`（#43）。
+hooks = []
 # 编排 flow（#497）：解析、校验、编译并运行 flow/2.0 文档。有意不依赖 `http`：
 # 嵌入式 supervisor 可以只经控制通道提供编排，lean 构建则整个领域不编进来。
 # feature 名叫 `flow`；领域模块在 `src/flow/`（v4；v1 的 `orchestrate/` 已在

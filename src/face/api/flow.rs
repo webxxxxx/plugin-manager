@@ -575,90 +575,6 @@ impl ApiFace {
     }
 }
 
-/// A build without orchestration keeps the routes and answers 404, which is
-/// what the console's probe reads to hide the tab.
-#[cfg(not(feature = "flow"))]
-impl ApiFace {
-    pub(super) fn flow_list(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_logs(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_logs_clear(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_targets(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_validate(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_definition(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_definition_put(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_delete(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_armed(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_runs_clear_flow(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_run_start(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_runs(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_run(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_run_blob(&self, call: &ApiCall<'_>) -> Exchange {
-        Exchange::Response(absent(call))
-    }
-    pub(super) fn flow_run_content(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_cancel(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_pause(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_continue(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_compact(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_submit(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_approve(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_signal(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-    pub(super) fn flow_recover(&self, call: &ApiCall<'_>) -> Response {
-        absent(call)
-    }
-}
-
 /// One control round trip, rendered the same way the other management routes
 /// render theirs: 200 + the daemon's result, or the daemon's error status.
 #[cfg(feature = "flow")]
@@ -692,9 +608,4 @@ fn json_object(body: &[u8]) -> Result<Value, Response> {
 #[cfg(feature = "flow")]
 fn bad_request(message: &str) -> Response {
     error_response(400, "bad_request", message)
-}
-
-#[cfg(not(feature = "flow"))]
-fn absent(_call: &ApiCall<'_>) -> Response {
-    error_response(404, "not_found", "this build has no orchestration")
 }

@@ -218,7 +218,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 只接受 `hooks/` 下的可执行文件（Unix exec 位 + shebang，安装验包时校验；Windows `.exe` / `.cmd` / `.bat`，在执行 hook 时校验）；不解析内联命令。
 - 环境清空后只给 `PATH`、`SVCD_PLUGIN_ID`、`SVCD_PLUGIN_VERSION`、`SVCD_PLUGIN_DIR`（版本目录的父目录，即插件目录）、`SVCD_ACTION`、`SVCD_DATA_DIR`、`SVCD_CONFIG_DIR`；Windows 额外给 `SystemRoot` / `WINDIR`（启动 `cmd.exe` 必需）；cwd = 版本目录；stdout/stderr 进 `<logs>/<id>-hooks.log`；60s 超时杀进程组。
 - post-install 失败 → 报错；是否回滚由安装策略决定：replace 走既有回滚，keep-old 保留新旧两个版本（current 已切到新版本）。pre-remove 失败 → 记日志但继续卸载。
-- 嵌入式构建（`--no-default-features`）默认拒绝带 hooks 的包，`plugin install --allow-hooks` / HTTP `allow_hooks=true` 放行；桌面构建（默认 features）默认放行。
+- 嵌入式构建（`--no-default-features`，或只开 `http` 的 OpenWrt 构建）默认拒绝带 hooks 的包，`plugin install --allow-hooks` / HTTP `allow_hooks=true` 放行；桌面构建（默认 features，含 `hooks`）默认放行。门禁挂在独立的 `hooks` feature 上，不跟 `http` 走（#43）。
 - 多根安装（ADR-0030）：`plugin install --root <dir>` 与 HTTP `?root=` 都是"必须出现在 `plugins_dir` 里"的偏好；不给就按空闲字节升序挑第一个装得下的根。已装插件只在它被记录的根上升级，换根要先 `uninstall`（配置默认保留）。
 - 桌面交互安装应先列出 hooks 再确认（`--yes` 跳过）：**尚未实现**——当前 CLI/HTTP 安装默认放行且没有交互确认步骤。
 - **hooks 权限 = 安装者权限（root）**；信任只来自签名。
