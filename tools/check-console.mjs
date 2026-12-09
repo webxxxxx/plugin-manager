@@ -3862,12 +3862,12 @@ const CHECKS = [
       const nodes = functionBody(page, "nodeOutputCell");
       for (const needle of [
         "clampedPreview(node.preview",
-        "clampedPreview(JSON.stringify(node.output",
+        "node.truncated",
       ]) {
         if (!nodes.includes(needle)) throw new Error("a node output is not clamped: " + needle);
       }
       const result = functionBody(page, "runResult");
-      for (const needle of ["clampedPreview(run.preview", "clampedPreview(JSON.stringify(run.output"]) {
+      for (const needle of ["clampedPreview(run.preview", "run.truncated"]) {
         if (!result.includes(needle)) throw new Error("the run output is not clamped: " + needle);
       }
       const detail = functionBody(page, "renderRunDetail");
@@ -3894,22 +3894,22 @@ const CHECKS = [
   {
     id: "large-previews-are-truncated-before-render",
     run(page) {
-      // 大输出只把前 4000 字符放进 DOM，完整文本留在 JS 属性里（#838）。
-      const preview = functionBody(page, "clampedPreview");
-      if (!page.includes("const CLAMP_PREVIEW_CHARS = 500;")) {
-        throw new Error("预览截断阈值不是 500 字符");
+      // 后端只给 500 字符预览 + truncated 标记；前端按需走 content 接口（#840）。
+      const output = functionBody(page, "nodeOutputCell");
+      for (const needle of ["node.preview", "node.truncated", "fullNodeContentButton(run, nodeId)"]) {
+        if (!output.includes(needle)) throw new Error("nodeOutputCell lost " + needle);
       }
-      for (const needle of [
-        "CLAMP_PREVIEW_CHARS",
-        "slice(0, CLAMP_PREVIEW_CHARS)",
-        "clampedFull",
-        "clampedCut",
-      ]) {
-        if (!preview.includes(needle)) throw new Error("clampedPreview lost " + needle);
+      const result = functionBody(page, "runResult");
+      for (const needle of ["run.preview", "run.truncated", "fullNodeContentButton(run, null)"]) {
+        if (!result.includes(needle)) throw new Error("runResult lost " + needle);
       }
-      const mount = functionBody(page, "mountOutputClamps");
-      for (const needle of ["clampedCut", "pre.clampedFull", "scrollHeight"]) {
-        if (!mount.includes(needle)) throw new Error("mountOutputClamps lost " + needle);
+      const open = functionBody(page, "openFullNodeContent");
+      for (const needle of ["'/content'", "'?node='", "openContentValue(", "openFullOutput("]) {
+        if (!open.includes(needle)) throw new Error("openFullNodeContent lost " + needle);
+      }
+      const media = functionBody(page, "mediaKindOf");
+      for (const needle of ["data:image", "data:video", "url", "src"]) {
+        if (!media.includes(needle)) throw new Error("mediaKindOf lost " + needle);
       }
       const frame = functionBody(page, "handleRunFrame");
       if (!frame.includes("}, 350);")) throw new Error("SSE 刷新没有合并到 350ms");
@@ -3917,10 +3917,10 @@ const CHECKS = [
       for (const needle of ["const scrollTop = body.scrollTop", "body.scrollTop = scrollTop"]) {
         if (!detail.includes(needle)) throw new Error("renderRunDetail 没有保持滚动位置: " + needle);
       }
-      return "大输出截断进 DOM、SSE 350ms 合并刷新、重建后恢复滚动";
+      return "后端 500 字符预览 + truncated，前端按需 content 接口，媒体 URL 渲染";
     },
     mutate(page) {
-      return page.replace("const cut = full.slice(0, CLAMP_PREVIEW_CHARS);", "const cut = full;");
+      return page.replace("    if (node.truncated) cell.appendChild(fullNodeContentButton(run, nodeId));\n", "");
     },
   },
   {
@@ -3984,7 +3984,7 @@ const CHECKS = [
         "groupNodeRuns(nodes)",
         "isLoopGroup(entries, logical)",
         "nodeRunButton(run, entry",
-        "nodeOutputCell(run, node)",
+        "nodeOutputCell(run, entries[0].id, node)",
       ]) {
         if (!nodes.includes(needle)) throw new Error("节点表没有折叠循环轮次: " + needle);
       }
@@ -4066,7 +4066,7 @@ const CHECKS = [
         "nodeStateTag({ state: nodeGroupState(entries) })",
         "nodeStateTag(node)",
         "nodeRunButton(run, entry",
-        "nodeOutputCell(run, node)",
+        "nodeOutputCell(run, entries[0].id, node)",
       ]) {
         if (!nodes.includes(needle)) throw new Error("the node table lost " + needle);
       }

@@ -37,6 +37,15 @@ fn numbers_sum() -> i64 {
 }
 
 /// `total` 的期望：sum + serial + 5050 + 10 + 1000 + signal。
+fn view_output(view: &Value) -> Value {
+    if let Some(preview) = view["preview"].as_str() {
+        if let Ok(value) = serde_json::from_str(preview) {
+            return value;
+        }
+    }
+    view["output"].clone()
+}
+
 fn aggregate_output(sum: i64, signal: i64) -> Value {
     json!({
         "sum": sum,
@@ -285,7 +294,7 @@ fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
     let run = start_aggregate(&address);
     let finished = drive_aggregate_to_success(&sandbox, &address, &run);
     assert_eq!(
-        finished["output"],
+        view_output(&finished),
         aggregate_output(numbers_sum(), 7),
         "{}",
         finished
@@ -322,7 +331,7 @@ fn the_aggregate_sample_runs_with_the_configured_eval_limits() {
     let io = read_output(&address, &run, &finished["nodes"]["io"]);
     assert_eq!(io["numbers"]["text"], json!(numbers_text()));
     // 小输出（求和结果）仍内联，不制造无意义的 blob。
-    assert_eq!(finished["nodes"]["sum"]["output"], json!(numbers_sum()));
+    assert_eq!(view_output(&finished["nodes"]["sum"]), json!(numbers_sum()));
     assert!(finished["nodes"]["sum"]["blob"].is_null());
     let view_bytes = serde_json::to_vec(&finished).expect("run view").len();
     assert!(
@@ -356,12 +365,12 @@ fn the_aggregate_sample_tolerates_a_signal_without_payload() {
 
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
     assert_eq!(
-        finished["output"],
+        view_output(&finished),
         aggregate_output(numbers_sum(), 0),
         "{}",
         finished
     );
-    assert_eq!(finished["nodes"]["pause"]["output"], Value::Null);
+    assert_eq!(view_output(&finished["nodes"]["pause"]), Value::Null);
 }
 
 /// 显式 `{"amount": null}`：`$exists` 为真但值是 null，`$and` 里的 `$ne` 把它
@@ -392,7 +401,7 @@ fn the_aggregate_sample_tolerates_an_explicit_null_signal_field() {
 
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
     assert_eq!(
-        finished["output"],
+        view_output(&finished),
         aggregate_output(numbers_sum(), 0),
         "{}",
         finished
@@ -468,7 +477,7 @@ fn the_aggregate_sample_runs_on_the_pc_profile_with_configured_limits() {
     let run = start_aggregate(&address);
     let finished = drive_aggregate_to_success(&sandbox, &address, &run);
     assert_eq!(
-        finished["output"],
+        view_output(&finished),
         aggregate_output(numbers_sum(), 7),
         "{}",
         finished
@@ -519,7 +528,7 @@ fn a_killed_daemon_recovers_the_aggregate_at_the_human_gate() {
 
     let finished = drive_aggregate_to_success(&sandbox, &address, &run);
     assert_eq!(
-        finished["output"],
+        view_output(&finished),
         aggregate_output(numbers_sum(), 7),
         "{finished}"
     );
@@ -632,7 +641,7 @@ fn a_killed_daemon_reports_an_in_flight_call_as_interrupted() {
     );
     assert_eq!(recovered.status, 202, "{}", recovered.body);
     let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-    assert_eq!(finished["output"], json!({"ok": true}), "{finished}");
+    assert_eq!(view_output(&finished), json!({"ok": true}), "{finished}");
     assert_eq!(finished["nodes"]["slow"]["state"], "succeeded");
     assert_eq!(finished["nodes"]["slow"]["attempts"], 1);
 }
@@ -649,7 +658,7 @@ fn the_fibonacci_sample_computes_tail_recursion() {
         assert_eq!(started.status, 202, "{}", started.body);
         let run = started.body["run_id"].as_str().expect("run_id").to_string();
         let finished = wait_for_status(&sandbox, &address, &run, "succeeded");
-        assert_eq!(finished["output"], json!(expected), "fib({n})");
+        assert_eq!(view_output(&finished), json!(expected), "fib({n})");
         assert_eq!(finished["nodes"]["fib"]["state"], "succeeded");
         assert_eq!(finished["nodes"]["fib"]["attempts"], 1);
     }

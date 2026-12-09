@@ -125,7 +125,8 @@ impl RunSse {
     }
 
     fn push_snapshot(&mut self, view: &RunView) {
-        let json = serde_json::to_string(view).unwrap_or_else(|_| "{}".to_string());
+        // 控制台视图只带 500 字符预览（#840），完整输出走 content 接口。
+        let json = serde_json::to_string(&view.wire()).unwrap_or_else(|_| "{}".to_string());
         self.queue.push_back(Arc::new(
             format!("event: snapshot\ndata: {json}\n\n").into_bytes(),
         ));
