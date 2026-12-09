@@ -349,15 +349,15 @@ function renderFlows() {
 }
 
 function triggerChip(trigger) {
-  const parts = [trigger.id || trigger.kind];
-  if (trigger.kind) parts.push(trigger.kind);
-  if (trigger.cron) parts.push(trigger.cron);
-  if (trigger.tz) parts.push(trigger.tz);
-  if (trigger.every_secs) parts.push(trigger.every_secs + 's');
+  // 列表列宽有限：chip 文本只写 id，kind/cron/tz/every_secs 收进悬停提示。
+  // 否则一条 schedule 的 cron 就能把右侧操作列挤出可视区。
+  const detail = [trigger.kind, trigger.cron, trigger.tz,
+    trigger.every_secs ? trigger.every_secs + 's' : ''].filter(Boolean);
+  const label = trigger.id || trigger.kind;
   // chip 本身是编辑入口：点开触发器编辑器改这一条。
-  const chip = flowEl('button', 'trig trig-edit', parts.join(' · '));
+  const chip = flowEl('button', 'trig trig-edit', label);
   chip.type = 'button';
-  chip.title = '编辑触发器 ' + (trigger.id || '');
+  chip.title = '编辑触发器 ' + label + (detail.length ? '：' + detail.join(' · ') : '');
   return chip;
 }
 

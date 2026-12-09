@@ -4553,6 +4553,38 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-trigger-chip-shows-only-the-id",
+    run(page) {
+      // 触发器的完整语义（kind/cron/tz/every_secs）只进悬停提示，列里只写 id；
+      // 否则一条 schedule 的长 cron 就能把右侧操作列挤出可视区。
+      const chip = functionBody(page, "triggerChip");
+      for (const needle of [
+        "const label = trigger.id || trigger.kind",
+        "flowEl('button', 'trig trig-edit', label)",
+        "trigger.cron",
+        "trigger.tz",
+        "trigger.every_secs + 's'",
+        "detail.join(' · ')",
+      ]) {
+        if (!chip.includes(needle)) throw new Error("the roster chip lost " + needle);
+      }
+      if (chip.includes("parts.join(")) {
+        throw new Error("the roster chip still writes the whole trigger expression into the cell");
+      }
+      const strip = cssRule(page, ".flow-triggers");
+      if (!strip || !/max-width:\s*\d/.test(strip)) {
+        throw new Error("the trigger strip has no width ceiling; a long id can push the actions column away");
+      }
+      return "触发器列只写 id（无 id 回退 kind），kind/cron/tz/every_secs 只在悬停提示里，整列有宽度上限";
+    },
+    mutate(page) {
+      return page.replace(
+        "flowEl('button', 'trig trig-edit', label)",
+        "flowEl('button', 'trig trig-edit', [label, trigger.cron].filter(Boolean).join(' · '))",
+      );
+    },
+  },
+  {
     id: "flow-triggers-stack-one-per-line",
     run(page) {
       const strip = cssRule(page, ".flow-triggers");
