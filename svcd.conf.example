@@ -136,6 +136,9 @@ bind = 127.0.0.1:8787
 # thread entirely. Defaults: retention 7200s (2h), scan every 300s. A package
 # payload the store staged here is removed as soon as the install finishes,
 # successfully or not, so retention only covers blobs nothing consumed.
+# script.run's stdout/stderr captures live in <data>/temp/script/ and are
+# removed when the call ends; the retention sweep skips that subtree so it
+# cannot delete a capture that is still being written.
 # temp_retention_secs = 7200
 # temp_cleanup_interval_secs = 300
 
