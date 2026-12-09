@@ -55,11 +55,19 @@ fn slot() -> Slot {
 }
 
 fn queue(slot: &mut Slot, id: u64, deadline: u64) -> Receiver<String> {
+    queue_at(slot, id, deadline, 0)
+}
+
+/// 手动入队一条调用：`started_at_ms` 是「帧写给服务」的时刻，统计耗时从它算。
+fn queue_at(slot: &mut Slot, id: u64, deadline: u64, started_at_ms: u64) -> Receiver<String> {
     let (tx, rx) = mpsc::channel();
+    // 手动入队的调用也走一遍发线计数，统计的不变量（calls >= 完成数）因此成立。
+    slot.note_dispatched("echo", started_at_ms);
     slot.pending.insert(
         id,
         PendingCall {
             capability: "echo".into(),
+            started_at_ms,
             deadline,
             progress_token: None,
             trace: None,

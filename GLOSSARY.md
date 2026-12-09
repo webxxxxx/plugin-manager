@@ -178,6 +178,10 @@ _Avoid_: 日志记录、log event（会与结构化事件混淆）
 日志行的第二列，取 `ERROR`/`WARN`/`INFO`/`DEBUG`/`TRACE` 之一；默认 `INFO`，低于阈值的行在写侧就被丢弃、不落盘。
 _Avoid_: 优先级、verbosity
 
+**调用统计（Call stats）**:
+按服务累计在监督槽里的调用指标：调用次数、按内核失败类别的错误数、耗时总和与最大值、最后一次调用时刻，以及按能力的调用次数（只留最多的 32 个，其余进 `other`）；在飞数在发线时现读 pending 表，不另存计数器。监督循环按 `stats_interval_secs` 把每个服务写成一行 `stats.log`（来源列 `stats`），重启或服务重建后归零；耗时从槽把 `tools/call` 帧写给服务起算，**不含**控制通道排队。读取用 `svc stats`（按服务汇总，`--json` 供脚本）或 `svc logs stats`（原始行，支持 `--follow`）。内置 `svc` 不走槽，不统计。见 [ADR-0024](docs/adr/0024-call-stats-live-in-the-slot-and-land-in-the-log.md)。
+_Avoid_: 调用埋点、监控指标（那是外部采集器）、健康度
+
 **manual 安装**:
 `svcd --install --manual`：不注册 init 服务，按宿主系统生成 `svcd_daemon.sh`（Unix）或 `svcd_daemon.bat`（Windows），脚本导出 `PATH`、`SVCD_DATA_DIR`、`SVCD_LOG_DIR` 后启动 svcd；启动接入与手动运行时的环境变量由用户负责。
 _Avoid_: 无服务模式（那是 `--no-service`）

@@ -23,6 +23,7 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "profile",
     "temp_retention_secs",
     "temp_cleanup_interval_secs",
+    "stats_interval_secs",
     "rescan_interval_ms",
     "flow_max_runs",
     "flow_journal_fsync",

@@ -50,6 +50,7 @@ fn a_progress_notification_reaches_the_event_sink() {
         9,
         PendingCall {
             capability: "echo".into(),
+            started_at_ms: 0,
             deadline: u64::MAX,
             progress_token: Some("t1".into()),
             trace: None,
@@ -125,6 +126,7 @@ fn a_timed_out_completion_sink_is_called() {
         7,
         PendingCall {
             capability: "echo".into(),
+            started_at_ms: 0,
             deadline: 10,
             progress_token: None,
             trace: Some("7".into()),
@@ -189,6 +191,52 @@ fn a_timed_out_call_sends_a_cancellation_then_a_tool_error() {
     assert!(slot.pending.is_empty());
 }
 
+/// 成功、超时、失败三条完成路径各记一次；在飞数在完成前后各读一次。
+///
+/// 平台中立：pending 表直接入队，不依赖真实子进程。
+#[test]
+fn calls_are_counted_on_the_success_timeout_and_failure_paths() {
+    let mut slot = slot();
+    slot.machine.state = State::Running;
+
+    // 成功：1000 发出，1250 完成。
+    let _ = queue_at(&mut slot, 1, u64::MAX, 1_000);
+    let pending = slot.pending.remove(1).expect("successful call");
+    assert!(slot.stats_line(1_100).contains("in_flight=0"));
+    slot.finish_pending(pending, Ok(json!({"ok": true})), 1_250);
+
+    // 超时：2000 发出，2100 到期；完成前后各读一次在飞数。
+    let _ = queue_at(&mut slot, 2, 2_100, 2_000);
+    assert!(slot.stats_line(2_100).contains("in_flight=1"));
+    slot.expire_pending(2_100);
+    assert!(slot.stats_line(2_100).contains("in_flight=0"));
+
+    // 失败：3000 发出，3100 以实现错误结束。
+    let _ = queue_at(&mut slot, 3, u64::MAX, 3_000);
+    let pending = slot.pending.remove(3).expect("failing call");
+    slot.finish_pending(
+        pending,
+        Err(Failure::new(
+            Class::ImplementationError,
+            Retry::Never,
+            "boom",
+        )),
+        3_100,
+    );
+
+    let line = slot.stats_line(3_100);
+    assert!(line.contains("calls=3"), "{line}");
+    assert!(line.contains("errors=2"), "{line}");
+    assert!(line.contains("in_flight=0"), "{line}");
+    assert!(line.contains("sum_ms=450"), "{line}");
+    assert!(line.contains("max_ms=250"), "{line}");
+    assert!(line.contains("age_s=2"), "{line}");
+    assert!(line.contains("last_s_ago=0"), "{line}");
+    assert!(line.contains("err.timeout=1"), "{line}");
+    assert!(line.contains("err.implementation_error=1"), "{line}");
+    assert!(line.contains("cap.echo=3"), "{line}");
+}
+
 #[test]
 fn a_strict_plugin_rejects_non_protocol_stdout() {
     let mut slot = slot();
@@ -211,7 +259,7 @@ fn a_protocol_violation_fails_pending_calls() {
     slot.machine.state = State::Running;
     let rx = queue(&mut slot, 5, u64::MAX);
 
-    slot.protocol_violation("frame exceeds 1 MiB");
+    slot.protocol_violation("frame exceeds 1 MiB", 0);
 
     let line = rx.try_recv().expect("failure response");
     let response: rpc::Response = serde_json::from_str(&line).expect("json");
@@ -226,7 +274,7 @@ fn a_crashed_service_marks_pending_calls_as_tool_errors() {
     slot.machine.state = State::Running;
     let rx = queue(&mut slot, 3, u64::MAX);
 
-    slot.fail_pending("service exited");
+    slot.fail_pending("service exited", Some(0));
 
     let line = rx.try_recv().expect("failure response");
     let response: rpc::Response = serde_json::from_str(&line).expect("json");
@@ -366,6 +414,17 @@ done
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_ne!(slot.machine.state, State::Running);
+
+    // 四条真实调用各记一次：echo 成功、fail 是实现错误、hang 与 crash 在进程退出
+    // 时被判 not_running。内置 ping 不计入（它不是 tools/call）。
+    let line = slot.stats_line(0);
+    assert!(line.contains("calls=4"), "{line}");
+    assert!(line.contains("errors=3"), "{line}");
+    assert!(line.contains("err.implementation_error=1"), "{line}");
+    assert!(line.contains("err.not_running=2"), "{line}");
+    for capability in ["echo", "fail", "hang", "crash"] {
+        assert!(line.contains(&format!("cap.{}=1", capability)), "{line}");
+    }
 
     let _ = fs::remove_dir_all(&root);
 }

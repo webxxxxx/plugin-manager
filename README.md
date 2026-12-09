@@ -382,6 +382,7 @@ cpu_budget_percent = 90             # 软闸 + cgroup / Job Object 硬限
 | `log` | on | 总开关：off 时既不写文件也不写 stderr。 | 重启 daemon |
 | `temp_retention_secs` | 7200 秒（2 小时） | data/temp 下临时文件保留多久；0 关闭清理线程。 | 重启 daemon |
 | `temp_cleanup_interval_secs` | 300 秒 | 清理线程的扫描间隔。 | 重启 daemon |
+| `stats_interval_secs` | 300 秒（0 = 关闭） | 调用统计的落盘周期：每周期给每个服务写一行 `stats.log`（次数、失败分桶、在飞、耗时总和/最大、累计秒数；耗时从帧写给服务起算，不含控制通道排队）。0 不产生文件。读取用 `svc stats`（按服务汇总，`--json` 供脚本）或 `svc logs stats`（原始行，支持 `--follow`）。 | 重启 daemon |
 
 #### 生命周期
 
@@ -428,7 +429,7 @@ v4 只认上面 13 个 flow 键。v1 执行器的 19 个键（`flow_queue`、`fl
 | `plugins_dir` | 未设（派生 `<data_dir>/plugins`） | 插件根列表，逗号分隔、顺序即优先级：第一个是默认安装根；每个已装插件的落点记在 `<data_dir>/plugin-locations.json`。 | 重启 daemon |
 | `manual_install_root` | 开 | 安装时让用户挑插件根（只在可选根多于一个时弹选择器）；关掉则宿主自己选装得下的最小根。上传安装与插件商店共用。 | 重启 daemon |
 | `close_action` | tray/1 | 桌面客户端关窗行为：1 只关窗口保留托盘；2 关窗口并移除托盘项；3 连窗口、托盘和进程一起结束（插件停止插件，主窗口停止 svcd）。插件没有托盘菜单时 1 和 2 等效。 | 重启客户端 |
-| `logs_dir` | 平台默认（Linux /var/log/svcd） | 日志根：svcd.log、<id>.log、<id>-hooks.log。 | 重启 daemon |
+| `logs_dir` | 平台默认（Linux /var/log/svcd） | 日志根：svcd.log、<id>.log、<id>-hooks.log、stats.log。 | 重启 daemon |
 | `static_root` | 未设（关闭） | 只读静态站点根：目录下的文件通过 `/static/` 访问；带尾部斜杠的目录取 `index.html`。 | 重启 daemon |
 | `install_dir` | 未设（由 `svcd --install --prefix` 记录） | 安装前缀：初始化时补 config/data/logs 默认值，运行时不再从它推路径。 | 重启 daemon |
 

@@ -27,6 +27,7 @@ pub mod resources;
 #[cfg(feature = "flow")]
 pub(crate) mod schedule;
 pub mod settings;
+pub mod stats_line;
 pub mod storage;
 pub(crate) mod test_fault;
 #[cfg(test)]

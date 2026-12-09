@@ -199,11 +199,11 @@ impl Slot {
             match event {
                 FrameEvent::Frame(Ok(line)) => self.handle_frame(&line, now),
                 FrameEvent::Frame(Err(FrameError::TooLarge { max })) => {
-                    self.protocol_violation(&format!("frame exceeds {} bytes", max));
+                    self.protocol_violation(&format!("frame exceeds {} bytes", max), now);
                     break;
                 }
                 FrameEvent::Frame(Err(FrameError::InvalidUtf8)) => {
-                    self.protocol_violation("frame is not valid UTF-8");
+                    self.protocol_violation("frame is not valid UTF-8", now);
                     break;
                 }
                 FrameEvent::Frame(Err(FrameError::Io(_))) | FrameEvent::Closed => {
@@ -218,7 +218,7 @@ impl Slot {
             Ok(Value::Object(message)) => message,
             _ => {
                 if self.frames.protocol_only() {
-                    self.protocol_violation("stdout frame is not a JSON object");
+                    self.protocol_violation("stdout frame is not a JSON object", now);
                 } else {
                     // Core scripts may print to stdout; keep those lines in the
                     // service log for diagnosis.
@@ -242,6 +242,7 @@ impl Slot {
             if id.is_some() {
                 self.protocol_violation(
                     "plugin sent a request; only responses and notifications are allowed",
+                    now,
                 );
                 return;
             }
@@ -250,7 +251,7 @@ impl Slot {
         }
         let Some(id) = id.and_then(Value::as_u64) else {
             if self.frames.protocol_only() {
-                self.protocol_violation("stdout frame has no method or response id");
+                self.protocol_violation("stdout frame has no method or response id", now);
             } else {
                 self.note_frame_during_start("no method or response id", line);
                 self.log_service(line);
@@ -277,7 +278,7 @@ impl Slot {
                 self.id, id, self.ping_id
             );
         }
-        self.complete_pending(id, &message);
+        self.complete_pending(id, &message, now);
     }
 
     /// `svcd.call` from the plugin (#618): check the token the host issued at
@@ -501,13 +502,13 @@ impl Slot {
         }
     }
 
-    pub(super) fn protocol_violation(&mut self, reason: &str) {
+    pub(super) fn protocol_violation(&mut self, reason: &str, now: u64) {
         error!(
             "{}: protocol violation: {}; killing process",
             self.id, reason
         );
         self.log_service(&format!("protocol violation: {}", reason));
-        self.fail_pending("plugin protocol violation");
+        self.fail_pending("plugin protocol violation", Some(now));
         self.signal_force("protocol violation");
     }
 

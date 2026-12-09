@@ -15,6 +15,7 @@ use crate::supervise::check::stop_reason::StopReason;
 use crate::supervise::model::runtime::{self, Record};
 use crate::supervise::ops::factory::{Notifier, SlotFactory};
 use crate::supervise::ops::slot::Slot;
+use crate::supervise::ops::stats_log::StatsLog;
 use crate::wire::contract::reactor::Reactor;
 
 /// The supervisor loop's bounded wait when it has no earlier deadline. With a
@@ -53,6 +54,9 @@ pub(crate) struct Supervisor {
     pub(crate) reactor: Option<Arc<Reactor>>,
     /// One place that turns a definition into a slot.
     pub(crate) factory: SlotFactory,
+    /// 调用统计的定时发线（ADR-0024）：`stats_interval_secs = 0` 时 sink 为空，
+    /// 既不建文件也不占定时器。
+    pub(crate) stats: StatsLog,
     /// Inbound `svcd.call` requests (#618). Slots push, the daemon drains.
     bridge_rx: std::sync::mpsc::Receiver<crate::supervise::ops::slot::BridgeCall>,
 }
@@ -86,6 +90,14 @@ impl Supervisor {
         let temp_cleanup_interval_ms = config.settings.temp_cleanup_interval().as_millis() as u64;
         let definitions_fingerprint =
             crate::supervise::ops::rescan::definitions_fingerprint(&config.paths);
+        // 发线要在组合根派生完 `limits` 之后打开：轮转阈值与份数都从那里来，
+        // 统计不新增尺寸键（ADR-0024）。
+        let stats = StatsLog::open(
+            &config.paths,
+            &config.limits,
+            config.settings.stats_interval_secs(),
+            log::clock(),
+        );
         let mut launchers = Launchers::default();
         launchers.register(
             "builtin",
@@ -115,6 +127,7 @@ impl Supervisor {
             catalog_dirty: false,
             reactor: None,
             factory,
+            stats,
         }
     }
 
@@ -483,6 +496,24 @@ impl Supervisor {
             }
             log::note_slow("temp cleanup", started);
         }
+        self.flush_stats(now);
+    }
+
+    /// 到期就把每个槽的累计指标写成一行 `stats.log`（ADR-0024）。一个服务一行，
+    /// 写失败按日志汇的惯例静默丢弃；`stats_interval_secs = 0` 时不会走到这里。
+    fn flush_stats(&mut self, now: Now) {
+        if !self.stats.due(now.mono_ms) {
+            return;
+        }
+        let started = Instant::now();
+        let mut lines = Vec::with_capacity(self.slots.len());
+        for slot in self.slots.values_mut() {
+            lines.push(slot.stats_line(now.mono_ms));
+        }
+        for line in lines {
+            self.stats.write(&line);
+        }
+        log::note_slow("stats", started);
     }
 
     /// How long the loop may wait before the next timer is due, capped by the
@@ -496,6 +527,9 @@ impl Supervisor {
             if interval > 0 {
                 wait = wait.min(Duration::from_millis(next.saturating_sub(now.mono_ms)));
             }
+        }
+        if let Some(stats_wait) = self.stats.next_wait(now.mono_ms) {
+            wait = wait.min(stats_wait);
         }
         wait
     }

@@ -24,14 +24,17 @@ Accepted（2026-11-18）。修订 [ADR-0022](0022-log-lines-carry-time-level-and
   ```
 
   `age_s` 是这批计数的累计秒数：daemon 重启或服务重建后从 0 开始，行里自证清零。
-- **读取只加一条**：`svc logs stats`，沿用 `svc logs svcd` 的特殊 id 先例，不新增 CLI 动词、不新增 HTTP 路由、不进 `Status` 字段。
+- **读取分两个入口**：`svc logs stats` 沿用 `svc logs svcd` 的特殊 id 先例读原始
+  `stats.log`（支持 `--follow`）；`svc stats` 是汇总入口，每个服务取最后一行、
+  给一张可读表，`--json` 的字段名与日志键一致。不新增 HTTP 路由、不进 `Status`
+  字段。
 - **不持久化**：纯内存，重启归零。日志行本身就是时间序列。
 - **内置 `svc` 不计数**：它没有槽，进程内同步应答，耗时没有意义。
 
 ## Considered options
 
 - **记在契约边界**：所有载体统一，但要在内核里传时钟才能算耗时，而且看不到 in-flight；槽本就拥有 pending 表与循环里的 `now`。
-- **进 `Status.details.stats` 并暴露 HTTP**：能查“此刻多少”，但多一条真相来源，列表接口的 payload 还会变胖；选择日志后，`svc logs stats` 一条命令就够。
+- **进 `Status.details.stats` 并暴露 HTTP**：能查“此刻多少”，但多一条真相来源，列表接口的 payload 还会变胖；选择日志后，`svc stats` / `svc logs stats` 两条读取路径就够。
 - **写进 `svcd.log`**：最省一个文件，但按上面的算术会吃掉运维事件历史。
 
 ## Consequences
@@ -51,3 +54,20 @@ Accepted（2026-11-18）。修订 [ADR-0022](0022-log-lines-carry-time-level-and
 代价与边界：`stats` 行今天只统计通道调用，钩子调用不出现在 `calls` / `sum_ms` 里。这是有意的：
 钩子的耗时是「起一个进程 + 一次短命动作」，与常驻会话的调用不是一个量纲；要不要把进程启动算进
 耗时，是另一张票要先定的事。
+
+## 修订（2026-12-10，#180）
+
+维护者要求一个直接看统计的入口，所以在 `svc logs stats` 之外增加顶层动词：
+
+- `svc stats [--json]` 是**查看入口**：读 `stats.log`，每个服务取最后一行（最新一批累计
+  指标），输出服务 id、calls、错误分桶（未知类别折进 `err_other`）、in_flight、sum_ms /
+  max_ms、最后调用时间与累计秒数；`--json` 的字段名与日志键一一对应，供脚本使用。
+- `svc logs stats [--follow|-f] [--lines N]` 保持**原始日志 / 跟随入口**：逐行透出，
+  `--follow` 从当前尾部继续跟。
+
+行形状就是上面示例的键值对：六个固定列之后还有 `last_s_ago=<秒|->`（最后一次调用距今；
+`-` 表示窗口里还没有调用）与错误 / 能力分桶键 `err.<class>`、`err_other`、`cap.<name>`、
+`cap_other`；原示例只画了六个固定列，分桶键按存在与否追加。
+
+两条路径共用同一份读取代码（`platform::log` 的文件定位与 `platform::stats_line` 的行解析），
+没有第二套格式；仍然不新增 HTTP 路由、不改 `Status` 载荷。原文「不新增 CLI 动词」由本节取代。

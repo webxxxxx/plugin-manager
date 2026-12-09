@@ -169,6 +169,9 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                     )
                 })?);
             }
+            "stats_interval_secs" => {
+                settings.stats_interval_secs = Some(parse_u64(value, "stats_interval_secs", index)?)
+            }
             "rescan_interval_ms" => {
                 settings.rescan_interval_ms = Some(parse_u64(value, "rescan_interval_ms", index)?)
             }

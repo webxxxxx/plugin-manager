@@ -221,7 +221,7 @@ impl Slot {
         // The process exited first: apply that exit now. `Stopped` means the
         // stop action finished, not merely that the leader is gone.
         if let Some((pid, code)) = self.exit_awaiting_action.take() {
-            self.clear_process();
+            self.clear_process(now);
             self.apply(Event::Exited { pid, code }, now);
             return;
         }
@@ -347,7 +347,7 @@ impl Slot {
             // The action could not run; do not hold the stop hostage to it.
             self.exit_awaiting_action = None;
         }
-        self.clear_process();
+        self.clear_process(now);
         self.apply(Event::Exited { pid, code }, now);
     }
 
@@ -407,7 +407,7 @@ impl Slot {
         self.descendants.kill();
     }
 
-    pub(super) fn give_up(&mut self) {
+    pub(super) fn give_up(&mut self, now: u64) {
         if self.machine.unkillable {
             error!("{}: unkillable after stop timeout", self.id);
             // Only an unkillable process still needs terminating here. A
@@ -420,6 +420,6 @@ impl Slot {
                 self.id, self.machine.failures
             );
         }
-        self.clear_process();
+        self.clear_process(now);
     }
 }
