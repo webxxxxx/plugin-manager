@@ -1518,18 +1518,19 @@
         '<button type="button" class="fv4-map-addrow" data-action="map-field-add" title="在弹框里新增一个目标字段">＋ 新增字段</button>'
       );
     }
+    // 草稿行复用改名行的网格与 20px 按钮（#893）：来源写进输入框的 title，
+    // 不再独占第二行。
+    var source = draft.pointer || '/input';
     return (
-      '<div class="fv4-map-draft">' +
-      '<input class="fv4-inline" data-role="map-draft" data-type="string" placeholder="新字段名" aria-label="新字段名" value="' +
+      '<div class="fv4-map-item fv4-map-item-target fv4-map-key-edit fv4-map-draft">' +
+      mapIcon('field') +
+      '<input class="fv4-inline fv4-map-key-input" data-role="map-draft" data-type="string" placeholder="新字段名" aria-label="新字段名" title="引用 ' +
+      attr(source) +
+      '" value="' +
       attr(draft.name || '') +
       '">' +
-      '<button type="button" class="fv4-icon-btn" data-action="map-field-commit" title="确认新增" aria-label="确认新增">✓</button>' +
-      '<button type="button" class="fv4-icon-btn ghost" data-action="map-field-cancel" title="取消" aria-label="取消">✕</button>' +
-      '<span class="fv4-map-draft-src" title="' +
-      attr(draft.pointer || '/input') +
-      '">' +
-      (draft.pointer ? '引用 ' + esc(draft.pointer) : '默认引用 /input') +
-      '</span>' +
+      '<button type="button" class="fv4-map-btn ok" data-action="map-field-commit" title="确认新增" aria-label="确认新增">✓</button>' +
+      '<button type="button" class="fv4-map-btn danger" data-action="map-field-cancel" title="取消" aria-label="取消">✕</button>' +
       '</div>'
     );
   }

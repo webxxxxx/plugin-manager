@@ -3705,6 +3705,30 @@ const CHECKS = [
     },
   },
   {
+    id: "map-draft-row-uses-the-rename-styles",
+    run(page) {
+      // #893：新增字段的草稿行与改名行同一套：一行、字段图标、20px ✓/✕；来源
+      // 只在输入框的 title 里，不再独占第二行。
+      const draft = functionBody(page, "mapDraftRow");
+      for (const needle of [
+        "fv4-map-item-target",
+        "fv4-map-key-edit",
+        "mapIcon('field')",
+        'data-role="map-draft"',
+        "fv4-map-btn ok",
+        "fv4-map-btn danger",
+        'title="引用 ',
+      ]) {
+        if (!draft.includes(needle)) throw new Error("草稿行没有复用改名行: " + needle);
+      }
+      if (cssRule(page, ".fv4-map-draft")) throw new Error("草稿行还留着 36px 的旧样式");
+      if (cssRule(page, ".fv4-map-draft-src")) throw new Error("来源提示还占第二行");
+    },
+    mutate(page) {
+      return page.replace("fv4-map-key-edit fv4-map-draft", "fv4-map-draft");
+    },
+  },
+  {
     id: "form-mapping-row-is-a-text-box",
     run(page) {
       // #889：属性表单的字段名是常驻文本框（回车/失焦走 renameMapKey），旧的
@@ -3752,10 +3776,6 @@ const CHECKS = [
       }
       const mode = cssRule(page, ".fv4-map-mode");
       if (!mode || !/font-size:11px/.test(mode)) throw new Error("类型下拉没有收窄");
-      const draft = cssRule(page, ".fv4-map-draft input");
-      if (!draft || !/min-height:36px/.test(draft)) {
-        throw new Error("新增字段的输入框还太矮");
-      }
       if (!cssRule(page, ".fv4-map-item")) throw new Error("弹框行样式丢了");
     },
     mutate(page) {

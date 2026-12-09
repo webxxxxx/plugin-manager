@@ -274,10 +274,6 @@
 .fv4-map-plus:hover { border-color:var(--brand); color:var(--brand); background:var(--brand-soft); }
 .fv4-map-addrow { display:flex; align-items:center; justify-content:center; gap:6px; width:100%; min-height:34px; border:1px dashed #c8d4e8; border-radius:8px; background:#fbfcff; color:var(--muted); font:inherit; font-size:12px; cursor:pointer; }
 .fv4-map-addrow:hover { border-color:var(--brand); color:var(--brand); background:var(--brand-soft); }
-.fv4-map-draft { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:6px; padding:6px; border:1px solid #b9caf3; border-radius:8px; background:#f7faff; }
-.fv4-map-draft .fv4-icon-btn { width:36px; height:36px; }
-.fv4-map-draft input { min-width:0; min-height:36px; padding:8px 10px; font-size:13px; }
-.fv4-map-draft-src { grid-column:1 / -1; font-family:var(--mono); font-size:10.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .fv4-dialog.fv4-map-dialog { width:min(820px,94vw); }
 .fv4-map-wires { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; }
 .fv4-map-wire { fill:none; stroke:var(--brand); stroke-width:1.6; }
