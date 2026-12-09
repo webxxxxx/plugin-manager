@@ -48,6 +48,14 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
+    // 完整输出按需读回（#840）：视图只带 500 字符预览，完整文本走这里；
+    // 大输出仍回去 /blobs/{digest}（复用现有静态文件服务）。
+    routes::ApiRouteDef::api(
+        "GET",
+        "/api/v1/runs/{id}/content",
+        "flow_run_content",
+        false,
+    ),
     // 输出 blob：按需读回完整值，不走控制帧（#798）。
     routes::ApiRouteDef::api(
         "GET",
@@ -117,6 +125,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
         HandlerKind::Response(ApiFace::flow_run_input),
     ),
     ("flow_run_blob", HandlerKind::Stream(ApiFace::flow_run_blob)),
+    (
+        "flow_run_content",
+        HandlerKind::Response(ApiFace::flow_run_content),
+    ),
     ("flow_cancel", HandlerKind::Response(ApiFace::flow_cancel)),
     ("flow_pause", HandlerKind::Response(ApiFace::flow_pause)),
     (
@@ -316,6 +328,39 @@ impl ApiFace {
             "flow.runs.input",
             json!({ "id": call.param("id") }),
         )
+    }
+
+    /// `GET /api/v1/runs/{id}/content?node=<event id>`：按需读回完整输出（#840）。
+    ///
+    /// 文本输出返回 `{"kind":"json","value":...}`；大输出（blob）返回
+    /// `{"kind":"blob","digest":"..."}`，前端再走 `/blobs/{digest}`——复用现有
+    /// 静态文件服务，不另造媒体端点。`node` 缺省时取 run 的最终输出。
+    pub(super) fn flow_run_content(&self, call: &ApiCall<'_>) -> Response {
+        use crate::flow::journal::{JournalConfig, JournalStore};
+        let store = JournalStore::new(
+            &self.config.paths.flow_runs_dir(),
+            JournalConfig::from_flow(&self.config.flow),
+        );
+        let run = call.param("id");
+        let node = support::query_value(call.query(), "node");
+        let view = match crate::flow::runlog::replay(&store, &run) {
+            Ok(view) => view,
+            Err(_) => return Response::json(404, &json!({"error": "no such run"})),
+        };
+        let (output, blob) = match node.as_deref() {
+            Some(node) => match view.nodes.get(node) {
+                Some(entry) => (entry.output.clone(), entry.blob.clone()),
+                None => return Response::json(404, &json!({"error": "no such node"})),
+            },
+            None => (view.output.clone(), view.blob.clone()),
+        };
+        if let Some(blob) = blob {
+            return Response::json(200, &json!({"kind": "blob", "digest": blob.id}));
+        }
+        match output {
+            Some(value) => Response::json(200, &json!({"kind": "json", "value": value})),
+            None => Response::json(200, &json!({"kind": "empty"})),
+        }
     }
 
     /// `GET /api/v1/runs/{id}/blobs/{digest}`：按需读回一条输出 blob 的完整
@@ -579,6 +624,9 @@ impl ApiFace {
     }
     pub(super) fn flow_run_blob(&self, call: &ApiCall<'_>) -> Exchange {
         Exchange::Response(absent(call))
+    }
+    pub(super) fn flow_run_content(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
     }
     pub(super) fn flow_run_delete(&self, call: &ApiCall<'_>) -> Response {
         absent(call)

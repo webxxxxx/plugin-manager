@@ -106,6 +106,9 @@ pub struct NodeView {
     /// 可能为空，完整值仍在 `blob` 指向的文件里。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// 控制台视图里 `preview` 只是前 500 字符、完整输出要按需取（#840）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     /// 输出已按保留策略删除（#801）：`blob` 已清掉、`preview` 保留；旧 journal 为 false。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pruned: bool,
@@ -194,6 +197,9 @@ pub struct RunView {
     /// blob 投影时的输出预览（完整序列化文本的前 8 KiB）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// 控制台视图里 `preview` 只是前 500 字符、完整输出要按需取（#840）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     /// 至少一个节点输出被保留策略删掉（#801）；run 最终输出本身永不 prune。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pruned: bool,
@@ -256,6 +262,7 @@ impl RunView {
             output: None,
             blob: None,
             preview: None,
+            truncated: false,
             pruned: false,
             error: None,
             partial: false,
@@ -313,6 +320,49 @@ impl RunView {
             .map(len)
             .sum::<usize>()
             + self.output.as_ref().map_or(0, len)
+    }
+
+    /// 控制台视图（#840）：大输出只留前 500 字符预览 + `truncated` 标记，完整
+    /// 内容按需走 `/api/v1/runs/{id}/content`。内存视图保持不变（引擎 seed 仍要
+    /// 完整 output）。
+    pub fn wire(&self) -> RunView {
+        let mut view = self.clone();
+        for node in view.nodes.values_mut() {
+            wire_node(node);
+        }
+        if let Some(output) = view.output.take() {
+            let text = serde_json::to_string(&output).unwrap_or_default();
+            view.truncated = text.chars().count() > WIRE_PREVIEW_CHARS;
+            view.preview = Some(truncate_chars(&text, WIRE_PREVIEW_CHARS));
+        } else if let Some(preview) = view.preview.take() {
+            view.truncated = preview.chars().count() > WIRE_PREVIEW_CHARS;
+            view.preview = Some(truncate_chars(&preview, WIRE_PREVIEW_CHARS));
+        }
+        if view.blob.is_some() {
+            view.truncated = true;
+        }
+        view
+    }
+}
+
+/// 控制台视图的预览长度（#840）。
+pub const WIRE_PREVIEW_CHARS: usize = 500;
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+fn wire_node(node: &mut NodeView) {
+    if let Some(output) = node.output.take() {
+        let text = serde_json::to_string(&output).unwrap_or_default();
+        node.truncated = text.chars().count() > WIRE_PREVIEW_CHARS;
+        node.preview = Some(truncate_chars(&text, WIRE_PREVIEW_CHARS));
+    } else if let Some(preview) = node.preview.take() {
+        node.truncated = preview.chars().count() > WIRE_PREVIEW_CHARS;
+        node.preview = Some(truncate_chars(&preview, WIRE_PREVIEW_CHARS));
+    }
+    if node.blob.is_some() {
+        node.truncated = true;
     }
 }
 

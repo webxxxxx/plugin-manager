@@ -110,7 +110,7 @@ impl Harness {
                 (call.done)(Ok(Reply::Value(json!({"ok": true}))));
             }
             self.runtime.tick(&self.host);
-            if let Some(view) = self.runtime.view(run) {
+            if let Some(view) = self.runtime.raw_view(run) {
                 if until(&view) {
                     return view;
                 }
@@ -118,7 +118,7 @@ impl Harness {
             assert!(
                 Instant::now() < deadline,
                 "等不到期望状态；当前 {:?}",
-                self.runtime.view(run).map(|view| view.status)
+                self.runtime.raw_view(run).map(|view| view.status)
             );
             std::thread::sleep(Duration::from_millis(2));
         }

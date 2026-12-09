@@ -596,6 +596,19 @@ impl FlowRuntime {
         };
         // 本机管理帧预算：节点 preview 合计不能把整份视图推出 1 MiB。
         view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
+        // 控制台视图只带 500 字符预览 + truncated 标记（#840）；完整输出走
+        // `/api/v1/runs/{id}/content`。
+        Some(view.wire())
+    }
+
+    /// 测试用：不瘦身的完整投影（#840 之后 `view()` 只给控制台视图）。
+    #[cfg(test)]
+    pub fn raw_view(&self, run: &str) -> Option<RunView> {
+        let mut view = match self.runs.get(run) {
+            Some(active) => lock(&active.view).clone(),
+            None => crate::flow::runlog::replay(&self.journal, run).ok()?,
+        };
+        view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
         Some(view)
     }
 

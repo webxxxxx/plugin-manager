@@ -2322,19 +2322,13 @@ function fullOutputButton(run, blob) {
 // 溢出才补「查看完整输出」按钮；单行超长折行同样算没显示全。
 // 大输出只把前 500 字符放进 DOM：完整文本留在元素的 JS 属性里，点
 // 「查看完整输出」再展示（#838/#839）。CSS 的 5 行裁剪仍是第二道保险。
-const CLAMP_PREVIEW_CHARS = 500;
-
 function clampedPreview(text, options) {
   const settings = options || {};
   const full = text === undefined || text === null ? '' : String(text);
-  const cut = full.slice(0, CLAMP_PREVIEW_CHARS);
-  const pre = flowEl('pre', 'preview clamped', cut);
+  const pre = flowEl('pre', 'preview clamped', full);
   pre.dataset.clamped = '1';
-  if (cut.length < full.length) {
-    pre.clampedFull = full;
-    pre.dataset.clampedCut = '1';
-  }
-  // blob 投影自己就有「查看完整输出」（读完整值），不再挂第二个同名按钮。
+  // blob/truncated 输出自己就有「查看完整输出」（按需走 blob 或 content 接口），
+  // 不再挂第二个同名按钮。
   if (settings.noButton) pre.dataset.noClampButton = '1';
   if (settings.button) pre.dataset.clampButton = settings.button;
   if (settings.title) pre.dataset.clampTitle = settings.title;
@@ -2346,17 +2340,73 @@ function mountOutputClamps(root) {
   for (let index = 0; index < pres.length; index += 1) {
     const pre = pres[index];
     if (pre.dataset.noClampButton) continue;
-    // 截断过的 pre 一定需要按钮，不用测 scrollHeight（省一次强制布局）。
-    if (pre.dataset.clampedCut !== '1' && pre.scrollHeight <= pre.clientHeight + 1) continue;
+    if (pre.scrollHeight <= pre.clientHeight + 1) continue;
     const label = pre.dataset.clampButton || '查看完整输出';
     const title = pre.dataset.clampTitle || '完整输出';
     const full = flowEl('button', 'ghost', label);
     full.type = 'button';
     full.onclick = function () {
-      openOutputDialog(title, pre.clampedFull !== undefined ? pre.clampedFull : pre.textContent);
+      openOutputDialog(title, pre.textContent);
     };
     pre.parentNode.insertBefore(full, pre.nextSibling);
   }
+}
+
+// 完整输出按需读回（#840）：文本走 /content，blob 走现有 /blobs 静态服务。
+function fullNodeContentButton(run, nodeId) {
+  return button('查看完整输出', 'ghost', function () { openFullNodeContent(run, nodeId); });
+}
+
+function openFullNodeContent(run, nodeId) {
+  const url = '/api/v1/runs/' + encodeURIComponent(run.run_id) + '/content'
+    + (nodeId ? '?node=' + encodeURIComponent(nodeId) : '');
+  api(url).then(function (payload) {
+    if (!payload || payload.kind === 'empty') {
+      toast('这个输出没有可读内容', 'info');
+      return;
+    }
+    if (payload.kind === 'blob') {
+      openFullOutput(run, { id: payload.digest });
+      return;
+    }
+    openContentValue(nodeId ? '节点 ' + nodeId + ' 输出' : 'run 输出', payload.value);
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('读取完整输出失败：' + error.message, 'err');
+  });
+}
+
+// 媒体输出（图片/视频）只认可访问 URL 或 data URL；其余按 JSON 文本展示。
+function mediaKindOf(value) {
+  const text = typeof value === 'string'
+    ? value
+    : (value && typeof value === 'object'
+      ? (typeof value.url === 'string' ? value.url : (typeof value.src === 'string' ? value.src : ''))
+      : '');
+  if (!text) return null;
+  if (/^data:image\//i.test(text) || /^https?:\/\/.*\.(png|jpe?g|gif|webp|svg)(\?|$)/i.test(text)) return 'image';
+  if (/^data:video\//i.test(text) || /^https?:\/\/.*\.(mp4|webm|mov|m4v)(\?|$)/i.test(text)) return 'video';
+  return null;
+}
+
+function openContentValue(title, value) {
+  const kind = mediaKindOf(value);
+  if (!kind) {
+    openOutputDialog(title, typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+    return;
+  }
+  const src = typeof value === 'string' ? value : (value.url || value.src);
+  const dialog = openDialog({
+    title: title,
+    hint: kind === 'image' ? '图片输出（可访问 URL）' : '视频输出（可访问 URL）',
+    className: 'run-dialog',
+    width: '900px'
+  });
+  const media = flowEl(kind === 'image' ? 'img' : 'video', 'run-media');
+  media.src = src;
+  if (kind === 'video') media.controls = true;
+  dialog.body.appendChild(media);
+  dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
 }
 
 function openOutputDialog(title, text) {
@@ -2462,7 +2512,7 @@ function isLoopGroup(entries, logical) {
 }
 
 // 普通节点的输出单元格：错误/保留策略/blob/内联输出，与 #825/#829 一致。
-function nodeOutputCell(run, node) {
+function nodeOutputCell(run, nodeId, node) {
   const cell = flowEl('td');
   if (node.error) {
     cell.appendChild(flowEl('div', 'preview bad', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
@@ -2477,8 +2527,10 @@ function nodeOutputCell(run, node) {
   } else if (node.blob) {
     cell.appendChild(clampedPreview(node.preview || '', { noButton: true }));
     cell.appendChild(fullOutputButton(run, node.blob));
-  } else if (node.output !== undefined && node.output !== null) {
-    cell.appendChild(clampedPreview(JSON.stringify(node.output, null, 2)));
+  } else if (node.preview) {
+    // 后端只给前 500 字符预览（#840）；truncated 时按钮按需取完整内容。
+    cell.appendChild(clampedPreview(node.preview, node.truncated ? { noButton: true } : undefined));
+    if (node.truncated) cell.appendChild(fullNodeContentButton(run, nodeId));
   } else {
     cell.textContent = '--';
   }
@@ -2527,7 +2579,7 @@ function runNodes(run) {
       }
       row.appendChild(stateCell);
       row.appendChild(flowEl('td', 'run-node-attempts', String(node.attempts || 0)));
-      row.appendChild(nodeOutputCell(run, node));
+      row.appendChild(nodeOutputCell(run, entries[0].id, node));
     }
     body.appendChild(row);
   });
@@ -2575,8 +2627,9 @@ function openNodeRunDialog(run, entry, ordinal) {
   } else if (node.blob) {
     dialog.body.appendChild(clampedPreview(node.preview || '', { noButton: true }));
     dialog.body.appendChild(fullOutputButton(run, node.blob));
-  } else if (node.output !== undefined && node.output !== null) {
-    dialog.body.appendChild(clampedPreview(JSON.stringify(node.output, null, 2)));
+  } else if (node.preview) {
+    dialog.body.appendChild(clampedPreview(node.preview, node.truncated ? { noButton: true } : undefined));
+    if (node.truncated) dialog.body.appendChild(fullNodeContentButton(run, entry.id));
   } else {
     dialog.body.appendChild(flowEl('p', 'run-empty', '还没有输出。'));
   }
@@ -2601,8 +2654,9 @@ function runResult(run) {
   if (run.blob) {
     section.appendChild(clampedPreview(run.preview || '', { noButton: true }));
     section.appendChild(fullOutputButton(run, run.blob));
-  } else if (run.output !== undefined && run.output !== null) {
-    section.appendChild(clampedPreview(JSON.stringify(run.output, null, 2)));
+  } else if (run.preview) {
+    section.appendChild(clampedPreview(run.preview, run.truncated ? { noButton: true } : undefined));
+    if (run.truncated) section.appendChild(fullNodeContentButton(run, null));
   }
   if (run.error) {
     section.appendChild(flowEl('div', 'preview bad', (run.error.class ? run.error.class + '：' : '') + (run.error.detail || '')));
