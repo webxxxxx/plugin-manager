@@ -53,7 +53,14 @@ pub(super) fn show_stats(config: &Config, json: bool) -> i32 {
         }
         return EXIT_OK;
     }
-    print!("{}", render(&snapshots));
+    if snapshots.is_empty() {
+        print!(
+            "{}",
+            empty_hint(config, config.settings.stats_interval_secs)
+        );
+    } else {
+        print!("{}", render(&snapshots));
+    }
     EXIT_OK
 }
 
@@ -69,10 +76,30 @@ fn summarize(text: &str) -> Vec<Snapshot> {
     latest.into_values().collect()
 }
 
+/// 空视图的提示：只说「没有」帮不上忙，得告诉运维去哪里找、为什么可能没有（#885）。
+///
+/// 三种常见原因分别对应「配置目录不对」「daemon 还是旧构建」「还没到第一个
+/// 周期」，消息里给出实际路径与可执行的下一步。
+fn empty_hint(config: &Config, interval: Option<u64>) -> String {
+    let log_path = log::log_file(&config.paths.logs_dir, stats_line::SOURCE);
+    let conf = config.paths.config_dir.join("svcd.conf");
+    let cadence = match interval {
+        Some(0) => "stats are disabled (stats_interval_secs = 0)".to_string(),
+        Some(secs) => format!("stats are written every {secs}s after traffic"),
+        None => "stats are written every stats_interval_secs after traffic".to_string(),
+    };
+    format!(
+        "svc: no call statistics in {}\n     config: {}\n     {cadence}; a daemon built before the stats release, or one started with a different config, writes elsewhere\n",
+        log_path.display(),
+        conf.display()
+    )
+}
+
 /// 文本视图：一行一个服务；错误与能力的细目缩进列在表后，没有就不占行。
+/// 空视图返回空串：提示由 `show_stats` 的 `empty_hint` 负责（它知道路径与配置）。
 fn render(snapshots: &[Snapshot]) -> String {
     if snapshots.is_empty() {
-        return "svc: no call statistics yet; stats_interval_secs = 0 disables them, and a daemon with no calls has nothing to report\n".to_string();
+        return String::new();
     }
     let width = snapshots
         .iter()
@@ -208,10 +235,23 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_view_says_so_instead_of_printing_a_header() {
-        let text = render(&[]);
-        assert!(text.contains("no call statistics yet"), "{text}");
+    fn an_empty_view_names_the_file_and_the_config_it_read() {
+        // #885：空态必须告诉运维读的是哪个 stats.log、哪份配置，以及为什么可能没有。
+        let config = crate::platform::config::Config::with_paths(
+            crate::platform::settings::Settings::default(),
+            None,
+            crate::platform::paths::Paths::under(std::path::Path::new("/tmp/svcd-svc-stats")),
+        );
+        let text = empty_hint(&config, Some(300));
+        assert!(text.contains("no call statistics in"), "{text}");
+        assert!(text.contains("stats.log"), "{text}");
+        assert!(text.contains("svcd.conf"), "{text}");
+        assert!(text.contains("every 300s"), "{text}");
         assert!(!text.contains("SERVICE"), "{text}");
+        assert!(
+            empty_hint(&config, Some(0)).contains("disabled"),
+            "0 means off"
+        );
     }
 
     #[test]
@@ -229,7 +269,7 @@ mod tests {
     fn lines_from_other_logs_are_skipped_without_a_header() {
         let text = summarize("random line\n2023-11-14T22:13:20.123Z INFO  svcd not stats\n");
         assert!(text.is_empty());
-        assert!(render(&text).contains("no call statistics yet"));
+        assert!(render(&text).is_empty());
     }
 
     /// 动词与 `--json` 在顶层分派里解析；用例跟着统计模块走，给 `svc.rs`
