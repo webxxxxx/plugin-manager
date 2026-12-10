@@ -130,6 +130,9 @@ node tools/perf/http_concurrency.mjs --kind streams --budget 536870912 --levels 
    内存，而是 server loop 与 accept 的调度。4096 天花板是否要抬（fd / epoll /
    IOCP）是 ADR-0066 Open questions 里的独立决定，这次没有动。
 
+合并前用最终二进制复跑（level 512 / 2048 / 4096）：512 / 2048 全接受，4096 档
+4094 接受、峰值 18.3 MiB——与上表一致（差异在测量噪声内）。
+
 复跑：
 
 ```sh
