@@ -16,6 +16,8 @@ use crate::server::http::{
     StreamHandler, StreamStep,
 };
 
+use super::gate::package_cap;
+use super::gate::{global_gate, InstallGate, InstallPermit};
 use super::import_flow::{ImportFlow, ImportParams};
 use super::install_flow::InstallFlow;
 
@@ -79,6 +81,17 @@ pub fn exchange(
     lan: &Arc<Mutex<Lan>>,
     config: Arc<Config>,
 ) -> Result<Exchange, Vec<u8>> {
+    exchange_with_gate(head, lan, config, global_gate())
+}
+
+/// The same exchange against an explicit gate, so a test can run uploads in
+/// parallel without sharing the process-wide slot.
+pub(crate) fn exchange_with_gate(
+    head: &http::Head,
+    lan: &Arc<Mutex<Lan>>,
+    config: Arc<Config>,
+    gate: Arc<InstallGate>,
+) -> Result<Exchange, Vec<u8>> {
     let Some(target) = target(head) else {
         return Err(http::json_error(
             404,
@@ -107,6 +120,9 @@ pub fn exchange(
         ));
     }
     let limits = &config.limits;
+    // 包大小的上限不是启动时派生的常量：按这次安装开始前的可用存储算
+    // （最宽的那个插件根的 90%，与 `require_room` 同一条规则）。
+    let max_package_bytes = package_cap(&config);
     let framing = http::framing(&head.headers)
         .map_err(|message| http::json_error(400, "bad_request", &message))?;
     match &target {
@@ -120,7 +136,7 @@ pub fn exchange(
                         "Content-Type must be application/octet-stream",
                     ),
                     framing,
-                    limits.max_package_bytes,
+                    max_package_bytes,
                     config.paths.clone(),
                 ));
             }
@@ -128,7 +144,7 @@ pub fn exchange(
                 return Ok(reject_after_drain(
                     http::json_error(400, "bad_request", "strategy must be keep-old or replace"),
                     framing,
-                    limits.max_package_bytes,
+                    max_package_bytes,
                     config.paths.clone(),
                 ));
             }
@@ -136,7 +152,7 @@ pub fn exchange(
                 http::Framing::None | http::Framing::Length(0) => {
                     return Err(http::json_error(400, "bad_request", "empty package body"))
                 }
-                http::Framing::Length(length) if length > limits.max_package_bytes => {
+                http::Framing::Length(length) if length > max_package_bytes => {
                     // #286: answer, then drain. Closing while the client is
                     // still sending a 15 MiB body makes the kernel answer with
                     // RST, and the browser shows `TypeError: Failed to fetch`
@@ -161,20 +177,35 @@ pub fn exchange(
                 return Ok(reject_after_drain(
                     http::json_error(413, "payload_too_large", "import is too large"),
                     framing,
-                    limits.max_package_bytes,
+                    max_package_bytes,
                     config.paths.clone(),
                 ));
             }
             _ => {}
         },
     }
-    let max_package_bytes = config.limits.max_package_bytes;
+    let Some(permit) = gate.try_acquire() else {
+        // A second install would check the same free space and both would pass:
+        // the staged tree is the largest thing the daemon writes. Refuse it and
+        // drain so the client sees this answer instead of a reset (#286).
+        return Ok(reject_after_drain(
+            http::json_error(
+                409,
+                "conflict",
+                "another package is being installed; retry when it finishes",
+            ),
+            framing,
+            max_package_bytes,
+            config.paths.clone(),
+        ));
+    };
     let handler = PackageUploadStream::new(
         target,
         framing,
         http::expects_continue(head),
         config,
         max_package_bytes,
+        permit,
     );
     Ok(Exchange::Stream(Box::new(handler)))
 }
@@ -296,6 +327,8 @@ pub struct PackageUploadStream {
     /// An error response is ready, but the request body still has to be
     /// consumed so the server can close with a clean FIN instead of a RST.
     drain_after_response: bool,
+    /// The one-install-at-a-time slot; released when this stream drops.
+    _permit: InstallPermit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +411,7 @@ impl PackageUploadStream {
         expect_continue: bool,
         config: Arc<Config>,
         max_package: u64,
+        permit: InstallPermit,
     ) -> PackageUploadStream {
         let flow = match target {
             PackageTarget::Install {
@@ -420,6 +454,7 @@ impl PackageUploadStream {
             response: Vec::new(),
             response_sent: 0,
             drain_after_response: false,
+            _permit: permit,
         }
     }
 

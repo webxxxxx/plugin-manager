@@ -438,10 +438,11 @@ pub(crate) fn run_min_config_phase(phase: &str, streams: bool) {
         &started,
     );
 
-    // max_package_bytes clamps to 1 MiB. Package installs are a streaming
-    // takeover, so the gate is this key (not max_body_bytes, which only bounds
-    // the non-tar import body): an over-size Content-Length is refused before a
-    // single body byte is read. The compile-time defaults are 8/64/512 MiB.
+    // max_package_bytes clamps to 1 MiB when the operator sets it. Package
+    // installs are a streaming takeover, so the gate is this key (not
+    // max_body_bytes, which only bounds the non-tar import body): an over-size
+    // Content-Length is refused before a single body byte is read. Without the
+    // key the cap is the storage rule (90% of the free space at install time).
     let over_package = exchange_admitted(
         &mut sandbox,
         &address,

@@ -76,10 +76,11 @@ pub(crate) fn directory_size(path: &Path) -> Result<u64, ProblemError> {
 /// The failure a full disk produces. One message shape for both strategies.
 pub(super) fn out_of_space(package: &Package, free: u64, old_size: Option<u64>) -> ProblemError {
     Problem::Internal.error(format!(
-        "not enough space to install {} {}: need {} bytes, {} free{}",
+        "not enough space to install {} {}: the tree needs {} bytes and {}% of the volume stays free, {} free{}",
         package.manifest.id(),
         package.manifest.version,
         package.unpacked_size(),
+        super::root::KEEP_FREE_PERCENT,
         free,
         old_size
             .map(|size| format!(", current version uses {size} bytes"))

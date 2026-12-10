@@ -305,7 +305,7 @@ pub fn generated(settings: &Settings) -> String {
          # the target, so a small budget cannot starve the host. 90% is not\n\
          # 90% of capacity: queueing delay there is about nine times idle.\n\
          # http_idle_timeout_secs = 30 / 60 / 120\n\
-         # max_package_bytes = 8388608 / 67108864 / 536870912\n\
+         # max_package_bytes = auto (90% of the free space at install time)\n\
          # transfer_timeout_secs = 120 / 120 / 120\n\
          # control_timeout_secs = 30 (clamped 1..300). A management route's\n\
          # control round trip returns 504 when the supervisor does not answer\n\

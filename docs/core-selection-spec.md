@@ -151,7 +151,7 @@ core drop-in 脚本可以原样放进 `.spk` 变成 plugin：脚本不改，补 
 
 - `.spk` = **ustar 子集，不压缩**；压缩交给传输层（store/CDN 的 `Content-Encoding`）。
 - 条目顺序：`manifest.json` 第一、`signature.json` 第二，其余按路径排序；`mtime=0`、`uid/gid=0`、只允许普通文件与目录，可复现。
-- 解包器拒绝：绝对路径、`..`、反斜杠、符号/硬链接、设备/稀疏文件、重复路径、清单外条目、setuid/setgid；总解压体积上限 512 MiB。
+- 解包器拒绝：绝对路径、`..`、反斜杠、符号/硬链接、设备/稀疏文件、重复路径、清单外条目、setuid/setgid；体积不设固定上限，按安装开始时可用存储的 90% 计算（装完保留 10%）。
 - 不用 zip（要 seek）、不用 tar.zst（核心里加解码器）。
 
 ### 2.2 manifest
@@ -295,7 +295,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
   - `GET /api/v1/disk[?id=<插件 id>]` → `{roots:[{root,freeBytes,default,plugin,volume}], tempFreeBytes, tempVolume}`：`roots` 是**列表**，每个插件根一行，按优先级排列（`default=true` 是默认安装根）；根目录不存在就当**量不到**、给 `null`（不向上找祖先：那会把父目录所在文件系统的容量算成未挂载卷的）；拿不到数字的卷同样给 `null`。`?id=` 让每行多一个 `plugin` 字段（`{id,version,directory,bytes}`，没装为 `null`；`bytes` 是当前版本目录的实际占用，升级判断要用它，量不到给 `null`），调用方据此区分「原地升级」（这个根已经有它）和「新装」（挑一个装得下的根）；id 不合法 400，未知 id 不是错误。多根配置下每行就是一个候选根（ADR-0030）。`tempFreeBytes` 是 `<data>/temp` 的空闲字节，装包要经过它；`volume` / `tempVolume` 是所在卷的不透明标识（同一文件系统相等，量不到为 `null`），装前预检用它判断「下载目录与 temp 是不是同一块卷」——同卷是一次 rename，跨卷是整包复制，占两份空间
   - `GET /` → 内嵌 Web 控制台（静态 HTML；页面本身不需要认证，API 调用仍走同一鉴权）
   - `GET /assets/{*path}` → 控制台的其余静态文件（同样免认证；页面只在 `/`）
-  - `POST /api/v1/plugins`：body 为 `.spk` 原始字节（`application/octet-stream`），query `strategy` / `enable` / `allow_hooks` / `root`；流式解包到**选中的插件根**（`root` 显式指定，否则装得下且剩余空间最小的根，ADR-0030），512 MiB 上限；返回 `{id,version,state}`。`root` 不在 `plugins_dir` 里 → 400 并列出可选根；同一 id 已装在别的根 → 409（先卸载）；都装不下 → **507 `insufficient_space`**，消息里带 `need` 与每个根的空闲字节，`error.data` 里同一组数字是机读的：`{id, need, installed, root, roots:[{root, free}]}`（`installed` 是当前版本目录的实际占用，`root` 是这次检查的那个根、自动选根时为 `null`，`free` 量不到为 `null`）。`need` 只算这次要写入的新树：旧版在提交前仍在盘上，但它的字节已经不在 `free` 里，再加一次就是要求放下两份（#329）。控制台据此弹「卸载旧版并安装」：卸载用 `purge=false` 保住配置与数据，再用同一个文件重传（`.spkb` 导入走同一套空间检查，也弹同一个框，重传的仍是同一个文件）；能不能回收只按 `root` 那个根算——卸载只往这个根还空间，别的根再空也帮不上（`root` 为空时退回取最大值，#330）
+  - `POST /api/v1/plugins`：body 为 `.spk` 原始字节（`application/octet-stream`），query `strategy` / `enable` / `allow_hooks` / `root`；流式解包到**选中的插件根**（`root` 显式指定，否则装得下且剩余空间最小的根，ADR-0030），上限是安装开始时可用存储的 90%（装完保留 10%，`max_package_bytes` 写了再夹一层）；返回 `{id,version,state}`。`root` 不在 `plugins_dir` 里 → 400 并列出可选根；同一 id 已装在别的根 → 409（先卸载）；都装不下 → **507 `insufficient_space`**，消息里带 `need` 与每个根的空闲字节，`error.data` 里同一组数字是机读的：`{id, need, installed, root, roots:[{root, free}]}`（`installed` 是当前版本目录的实际占用，`root` 是这次检查的那个根、自动选根时为 `null`，`free` 量不到为 `null`）。`need` 只算这次要写入的新树：旧版在提交前仍在盘上，但它的字节已经不在 `free` 里，再加一次就是要求放下两份（#329）。控制台据此弹「卸载旧版并安装」：卸载用 `purge=false` 保住配置与数据，再用同一个文件重传（`.spkb` 导入走同一套空间检查，也弹同一个框，重传的仍是同一个文件）；能不能回收只按 `root` 那个根算——卸载只往这个根还空间，别的根再空也帮不上（`root` 为空时退回取最大值，#330）
   - `POST /api/v1/plugins/{id}/ui-token`：签发 1 小时、绑定该 plugin id 的 UI token；返回 `{token,url,expiresIn}`，`url` 形如 `/plugin-ui/{id}/{token}/`
   - `GET /api/v1/plugins/{id}/icon`：返回当前版本包声明的图标（优先 svg，其次 png / ico；`icns` 不供浏览器）；没有图标或读不到时 404。列表项的 `icon` 字段就是这个地址
   - `GET /api/v1/trust` → `{keys:[keyId], directory}`；`POST /api/v1/trust?key_id=<id>`：body 为 PEM SPKI 公钥，写入 `<config>/trust.d/<id>.pub`；`DELETE /api/v1/trust/{keyId}` 撤销
@@ -324,7 +324,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 认证：`Authorization: Bearer <password>`，或登录时下发的 `svcd_api` cookie（Path=`/api/v1/`）；cookie 的写请求必须带同源 `Origin` + `X-Svcd-Csrf: 1`。
 - **登录密码等价于 root / Administrator**：install、uninstall、import、editconfig 都通过它授权。默认 LAN 关闭、无 TLS；只用于可信网络（见 §6 / §13-C5）。
 - 语义映射 `svc.*`，与 CLI 同源；不写第二套状态。错误：`{error:{code,message}}`，400 / 401 / 403 / 404 / 409 / 413 / 500；start/stop 幂等。
-- 上传大小：`.spk` / `.spkb` 512 MiB（与解包上限一致）；配置 1 MiB；日志响应 1 MiB。
+- 上传大小：`.spk` / `.spkb` 按安装开始时可用存储的 90%（装完保留 10%；`max_package_bytes` 只是绝对策略上限）；同一时刻只允许一个包在装，第二个上传回 409；配置 1 MiB；日志响应 1 MiB。
 - HTTP/1.1 keep-alive：同一连接顺序处理多个请求；`Connection: close` 显式关闭；不支持 pipelining；每个连接仍占一个线程。
 - **嵌入式构建（#86）**：默认 feature `http`（HTTP 管理 API、内嵌控制台、插件 Web UI、LAN、MCP HTTP）。`cargo build --release --no-default-features` 移除这些，保留 daemon/supervisor、channel、CLI 与 MCP stdio；Windows 二进制约 1.14 MB → 1.00 MB，musl 约 1.36 MB → 1.21 MB。HTTP/channel/plugin reader/WS worker 线程使用 128–256 KB 显式栈（默认约 2 MB）；musl 下 daemon VM @30 插件由约 128 MB 降到约 11.6 MB，RSS 基本不变。
 - **实现状态（2026-11-13，#79/#83）**：HTTP 监听改为阻塞 accept；daemon 改用 condvar 唤醒控制通道和插件 stdout，事件循环只在 50ms 兜底等待中检查 shutdown/定时器，无 1ms 轮询；`/api/v1` 与 `/mcp` 支持 HTTP/1.1 keep-alive（顺序多请求，`Connection: close` 可关闭），WS/SSE 仍独占连接。性能对比见 `docs/research/2026-11-13-core-compat-and-performance.md`。

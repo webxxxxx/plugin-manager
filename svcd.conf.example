@@ -323,10 +323,11 @@ bind = 127.0.0.1:8787
 #   request_stack_bytes          131072       196608              262144
 #   io_stack_bytes               65536        98304               131072
 #   http_idle_timeout_secs       30           60                  120
-#   max_package_bytes            8388608      67108864            536870912
 #
-# Keys that cannot cost memory (timeouts, thread stacks, log sizes, package
-# size) keep their shape value instead of scaling with RAM.
+# Keys that cannot cost memory (timeouts, thread stacks, log sizes) keep their
+# shape value instead of scaling with RAM. `max_package_bytes` is not derived
+# from memory at all: leaving it unset means "90% of the free space measured
+# when the install starts", and an explicit value is an absolute policy cap.
 #
 # Every probe input can be stated instead of read. A stated item wins and the
 # matching OS read is skipped, which is how a container whose /proc lies — or a
@@ -461,7 +462,8 @@ bind = 127.0.0.1:8787
 # max_subscriptions also bounds the console realtime channel (`GET /api/v1/ws`);
 # those connections do not consume max_streams.
 # http_idle_timeout_secs = 60
-# max_package_bytes = 67108864
+# max_package_bytes = auto (90% of the free space at install time; the install
+#   keeps 10% of the volume free. An explicit value here is an absolute cap.)
 # transfer_timeout_secs = 120
 # control_timeout_secs = 30
 # Call timeout in milliseconds: default_timeout is the per-call budget,

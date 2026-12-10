@@ -213,6 +213,14 @@ fn chunked_bodies_work_for_management_json_routes() {
 #[test]
 fn oversized_upload_is_rejected_before_the_body() {
     let mut sandbox = Sandbox::new();
+    // 包体积不再有固定的 512 MiB 上限：默认是安装开始时可用存储的 90%。
+    // 这里钉一条显式的策略上限，验证的仍然是「超限的 Content-Length 在读 body
+    // 之前就被拒」，与上限怎么来无关。
+    fs::write(
+        sandbox.config.join("svcd.conf"),
+        "max_package_bytes = 8388608\n",
+    )
+    .expect("write svcd.conf");
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
 
@@ -220,12 +228,18 @@ fn oversized_upload_is_rejected_before_the_body() {
     let request = format!(
         "POST /api/v1/plugins HTTP/1.1\r\nHost: {}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         address,
-        512u64 * 1024 * 1024 + 1
+        8u64 * 1024 * 1024 + 1
     );
     stream.write_all(request.as_bytes()).expect("write headers");
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).expect("read response");
-    let head = String::from_utf8_lossy(&response);
+    // 声明了 body 却一个字节都不发：服务端应当已经把 413 写出来了（这正是
+    // 「读 body 之前就拒绝」的意思），所以只读第一段，不等它把声明的 8 MiB
+    // 排空。
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    let mut buf = [0u8; 1024];
+    let read = stream.read(&mut buf).unwrap_or(0);
+    let head = String::from_utf8_lossy(&buf[..read]);
     assert!(head.starts_with("HTTP/1.1 413"), "{}", head);
 }
 

@@ -192,9 +192,10 @@ fn settings_get_reports_values_sources_and_metadata() {
     // An environment override wins over the file and says so.
     assert_eq!(by_key("rescan_interval_ms")["source"], "env");
     // The http sandbox pins the memory probe (`Sandbox::env`), so the derived
-    // budget — and `max_package_bytes` with it — does not follow the host's
-    // free memory. Removing the pin makes the export-transfer cases 413 on a
-    // loaded host (#285).
+    // budget does not follow the host's free memory. Removing the pin makes the
+    // export-transfer cases 413 on a loaded host (#285). `max_package_bytes` is
+    // not derived from the budget any more: the install door measures the
+    // volume when the upload starts.
     let probe = by_key("probe_available_memory");
     assert_eq!(probe["source"], "env");
     assert_eq!(probe["effective"], json!(8589934592u64));

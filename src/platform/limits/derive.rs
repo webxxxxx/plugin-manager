@@ -292,7 +292,13 @@ impl Limits {
             .log_level
             .unwrap_or(crate::platform::log::Level::Info);
         let log_enabled = settings.log.unwrap_or(true);
-        let max_package_bytes = derivation.bytes(&MAX_PACKAGE_BYTES, settings.max_package_bytes);
+        // 没有固定上限：真正的约束是安装时可用空间的 90%
+        // （`manage::ops::install_plugin::storage_package_cap`）。operator 显式
+        // 写了才当绝对策略上限。
+        let max_package_bytes = match settings.max_package_bytes {
+            Some(_) => derivation.bytes(&MAX_PACKAGE_BYTES, settings.max_package_bytes),
+            None => u64::MAX,
+        };
         let transfer_timeout = derivation.secs(&TRANSFER_TIMEOUT, settings.transfer_timeout_secs);
         let control_timeout = derivation.secs(&CONTROL_TIMEOUT, settings.control_timeout_secs);
         let default_timeout = derivation.millis(&DEFAULT_TIMEOUT, settings.default_timeout_ms);
