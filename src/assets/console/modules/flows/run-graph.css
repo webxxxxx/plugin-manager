@@ -9,6 +9,7 @@ html.frg-open { overflow:hidden; }
 .frg-version { font-family:var(--mono); font-size:11.5px; color:var(--faint); }
 .frg-run { font-family:var(--mono); font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
 .frg-time { font-size:12px; color:var(--faint); }
+.frg-loading { font-size:12px; color:var(--faint); }
 .frg-pause { font-size:12px; color:#9a6700; }
 .frg-actions { margin-left:auto; display:flex; align-items:center; gap:8px; }
 .frg-btn { height:30px; }
@@ -24,9 +25,9 @@ html.frg-open { overflow:hidden; }
 .frg-crumb { border:0; background:none; padding:2px 6px; border-radius:7px; font:inherit; color:var(--brand); cursor:pointer; }
 .frg-crumb:hover { background:var(--brand-soft); }
 .frg-crumb.is-current { color:var(--text); font-weight:650; cursor:default; }
-.frg-crumb.is-back { margin-left:auto; color:var(--muted); }
-.frg-iter { height:26px; margin-left:4px; padding:0 6px; border:1px solid var(--line); border-radius:8px; background:var(--surface); font:inherit; font-size:12px; color:var(--text); }
-.frg-iter:first-of-type { margin-left:auto; }
+.frg-crumb-tail { display:inline-flex; align-items:center; gap:6px; margin-left:auto; }
+.frg-crumb.is-back { color:var(--muted); }
+.frg-iter { height:26px; padding:0 6px; border:1px solid var(--line); border-radius:8px; background:var(--surface); font:inherit; font-size:12px; color:var(--text); }
 .frg-canvas { display:block; flex:1 1 auto; min-height:0; width:100%; touch-action:none; cursor:grab; user-select:none; }
 .frg-canvas:active { cursor:grabbing; }
 .frg-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--faint); font-size:13px; pointer-events:none; }
@@ -41,6 +42,7 @@ html.frg-open { overflow:hidden; }
 .frg-legend-item i.is-pending { background:#b45309; }
 .frg-legend-item i.is-skipped { background:#94a3b8; }
 .frg-legend-item i.is-idle { background:#d9e1ee; }
+.frg-legend-enter { color:var(--brand); font-weight:650; }
 .frg-hint { margin:0; padding:6px 12px; border-top:1px solid var(--line-soft); background:rgba(255,255,255,.72); color:var(--faint); font-size:11px; }
 
 /* ---- 画布：节点与连线 --------------------------------------------------- */
@@ -54,7 +56,6 @@ html.frg-open { overflow:hidden; }
 .frg-id { fill:var(--text); font-family:var(--mono); font-size:13px; font-weight:650; }
 .frg-sub { fill:var(--faint); font-family:var(--mono); font-size:10.5px; }
 .frg-count { fill:var(--muted); font-family:var(--mono); font-size:10.5px; font-weight:650; }
-.frg-node.is-drillable .frg-box { stroke-dasharray:0; }
 .frg-node.is-drillable .frg-sub { fill:var(--brand); }
 .frg-badge circle { stroke:#fff; stroke-width:1.5; }
 .frg-badge text { fill:#fff; font-size:10px; font-weight:700; text-anchor:middle; }
@@ -91,6 +92,7 @@ html.frg-open { overflow:hidden; }
 .frg-side { flex:0 0 388px; display:flex; flex-direction:column; min-height:0; background:var(--surface); border-left:1px solid var(--line); }
 .frg-side.hidden { display:none; }
 .frg-side-head { display:flex; align-items:center; gap:8px; padding:14px 16px 8px; }
+.frg-side-head .frg-icon { margin-left:8px; }
 .frg-side-title { display:flex; align-items:center; gap:8px; min-width:0; }
 .frg-side-title strong { font-family:var(--mono); font-size:14px; overflow-wrap:anywhere; }
 .frg-icon { margin-left:auto; width:26px; height:26px; border:0; border-radius:7px; background:transparent; color:var(--muted); font-size:17px; cursor:pointer; }
@@ -104,7 +106,8 @@ html.frg-open { overflow:hidden; }
 .frg-json { margin:0; font-family:var(--mono); font-size:11.5px; line-height:1.6; color:#243146; white-space:pre; overflow-wrap:normal; }
 .frg-note { margin:0; color:var(--faint); font-size:12px; line-height:1.6; }
 .frg-caption { margin:10px 0 4px; color:var(--muted); font-size:11.5px; font-weight:650; }
-.frg-side-actions { display:flex; gap:8px; padding:0 16px 10px; }
+.frg-side-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
+.frg-side-actions .ghost { height:26px; font-size:12px; }
 .frg-kv { display:grid; grid-template-columns:76px minmax(0,1fr); gap:6px 8px; margin:0; font-size:12px; }
 .frg-kv dt { color:var(--faint); }
 .frg-kv dd { margin:0; color:var(--text); overflow-wrap:anywhere; }

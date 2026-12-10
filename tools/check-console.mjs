@@ -5627,14 +5627,69 @@ const CHECKS = [
       if (text !== "2 / 200") {
         throw new Error("the loop badge is not count/limit: " + text);
       }
-      if (canvas.stateKey(definition, ["loop"], { loop: 7 }, "step") !== "loop#7/step") {
-        throw new Error("a frame-qualified key is not built from the drill path");
+      if (canvas.eventKeyAt(run, definition, ["loop"], { loop: 7 }, "step") !== "loop#7/step") {
+        throw new Error("the subflow/child event key is not frame-qualified");
+      }
+      if (canvas.eventKeyAt(run, definition, ["loop"], { loop: "all" }, "step") !== "loop#7/step") {
+        throw new Error("a merged view must fall back to the latest frame");
       }
       if (canvas.stateAt(run, definition, ["loop"], { loop: 7 }, "step") !== "failed") {
         throw new Error("the per-frame state does not win over the merged one");
       }
       if (canvas.stateAt(run, definition, ["loop"], { loop: 1 }, "step") !== "succeeded") {
         throw new Error("switching the frame does not switch the state");
+      }
+      // 祖先选「全部」时，内在那一层的帧号仍然生效：不能把每一次实例混在一起。
+      const nestedRun = {
+        nodes: {
+          "outer#1/inner#1/leaf": { state: "succeeded" },
+          "outer#1/inner#2/leaf": { state: "failed" },
+        },
+      };
+      const nested = {
+        graph: {
+          nodes: [{
+            id: "outer",
+            kind: "recursion",
+            body: {
+              nodes: [{
+                id: "inner",
+                kind: "recursion",
+                body: { nodes: [{ id: "leaf", kind: "value" }], edges: [] },
+              }],
+              edges: [],
+            },
+          }],
+          edges: [],
+        },
+      };
+      const inside = ["outer", "inner"];
+      if (canvas.stateAt(nestedRun, nested, inside, { outer: "all", inner: 1 }, "leaf") !== "succeeded") {
+        throw new Error("a specific inner frame is ignored when an ancestor is merged");
+      }
+      if (canvas.stateAt(nestedRun, nested, inside, { outer: "all", inner: 2 }, "leaf") !== "failed") {
+        throw new Error("the inner frame does not select its own instance");
+      }
+      // region 的 map/loop 模式也会给 key 加帧段（`m#1/step`），和 recursion 一样
+      // 要算「会产帧的祖先」；parallel/sequence 不算。
+      const regionDef = {
+        graph: {
+          nodes: [
+            { id: "m", kind: "region", mode: "map", body: { nodes: [{ id: "step", kind: "value" }], edges: [] } },
+            { id: "p", kind: "region", mode: "parallel", body: { nodes: [], edges: [] } },
+            { id: "rec", kind: "recursion", body: { nodes: [], edges: [] } },
+          ],
+        },
+      };
+      const owners = function (path) {
+        return canvas.frameOwners(regionDef, path).map(function (entry) { return entry.node.id; }).join(",");
+      };
+      if (owners(["m"]) !== "m") throw new Error("a map region is not a frame owner: " + owners(["m"]));
+      if (owners(["p"]) !== "") throw new Error("a parallel region was counted as a frame owner");
+      if (owners(["rec"]) !== "rec") throw new Error("a recursion is not a frame owner");
+      if (owners(["m", "p"]) !== "m") throw new Error("a nested parallel region was counted");
+      if (canvas.eventKeyAt(nestedRun, nested, inside, { outer: 1, inner: 2 }, "leaf") !== "outer#1/inner#2/leaf") {
+        throw new Error("nested frames are not chained in the event key");
       }
       const rendered = canvas.render(definition, run, null, { path: [], iteration: {} });
       if (!rendered.html.includes("frg-count")) {
@@ -5717,15 +5772,18 @@ const CHECKS = [
       if (!crumbs.includes("frg-crumb")) {
         throw new Error("the breadcrumb does not render crumbs");
       }
-      if (!crumbs.includes("entry.node.kind !== 'recursion'")) {
-        throw new Error("nested loops get no iteration selector");
+      if (!crumbs.includes("FlowRunCanvas.frameOwners")) {
+        throw new Error("the iteration selectors do not follow the frame-producing ancestors");
       }
       const iter = cssRule(page, ".frg-iter");
       if (!iter) throw new Error("the iteration selector has no style");
       return "the page carries a breadcrumb and one iteration selector per loop";
     },
     mutate(page) {
-      return page.replace('  <div class="frg-crumbs" id="frgCrumbs" aria-label="下钻路径"></div>\n', "");
+      return page.replace(
+        '  <nav class="frg-crumbs" id="frgCrumbs" role="navigation" aria-label="下钻路径"></nav>\n',
+        "",
+      );
     },
   },
   {

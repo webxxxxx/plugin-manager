@@ -1432,7 +1432,9 @@ function renderRunGraph() {
   if (runId) runId.textContent = state.id;
   if (status) {
     status.textContent = '';
-    status.appendChild(runStateTag(state.run || { status: 'queued' }));
+    const record = state.run && state.run.status ? state.run : null;
+    if (record) status.appendChild(runStateTag(record));
+    else status.appendChild(flowEl('span', 'frg-loading', '读取中…'));
   }
   if (time) {
     time.textContent = state.run
@@ -1464,24 +1466,11 @@ function runGraphView() {
   return { path: RUN_GRAPH.path || [], iteration: RUN_GRAPH.iteration || {} };
 }
 
-/// 路径上每一层的定义节点：`[{ node, depth }]`，缺层为 null。
-function runGraphTrail(definition, path) {
-  const trail = [];
-  let body = definition ? window.FlowRunCanvas.bodyAt(definition, []) : { nodes: [] };
-  (path || []).forEach(function (id, depth) {
-    const node = (body.nodes || []).find(function (candidate) { return candidate.id === id; }) || null;
-    trail.push({ node: node, depth: depth });
-    body = node && node.body && Array.isArray(node.body.nodes) ? node.body : { nodes: [] };
-  });
-  return trail;
-}
-
 /// 面包屑的内容签名：路径、帧号、每层帧数、父 run。
 function runGraphCrumbsSignature(state) {
   const path = state.path || [];
   const parts = [state.id, path.join('/'), state.parent ? state.parent.id : ''];
-  runGraphTrail(state.definition, path).forEach(function (entry) {
-    if (!entry.node || entry.node.kind !== 'recursion') return;
+  window.FlowRunCanvas.frameOwners(state.definition, path).forEach(function (entry) {
     const frames = window.FlowRunCanvas.iterations(
       state.run, state.definition, path.slice(0, entry.depth), state.iteration, entry.node.id);
     const chosen = state.iteration && state.iteration[entry.node.id];
@@ -1500,8 +1489,9 @@ function renderRunGraphCrumbs(state) {
     if (state) state.crumbsSignature = '';
     return;
   }
-  // 运行中的 SSE 每帧都会重画；内容没变就不重建，否则打开着的迭代下拉框
-  // 会在下一帧被换掉。
+  // 运行中的 SSE 每帧都会重画；内容（路径 / 帧选择 / 帧列表）没变就不重建。
+  // 循环跑出新帧时内容确实变了，选择器会刷新——下拉框这时可能被关掉，是这
+  // 种「边跑边看」下可接受的代价。
   const signature = runGraphCrumbsSignature(state);
   if (state.crumbsSignature === signature) return;
   state.crumbsSignature = signature;
@@ -1513,6 +1503,7 @@ function renderRunGraphCrumbs(state) {
     const element = document.createElement(isLast ? 'span' : 'button');
     element.className = 'frg-crumb' + (isLast ? ' is-current' : '');
     element.textContent = label;
+    if (isLast) element.setAttribute('aria-current', 'step');
     if (!isLast) {
       element.type = 'button';
       element.title = '回到这一层';
@@ -1522,17 +1513,19 @@ function renderRunGraphCrumbs(state) {
   };
   crumb(state.flow || '流', 0);
   path.forEach(function (id, depth) { crumb(id, depth + 1); });
+  // 尾部（返回父 run + 迭代选择器）共用一个右对齐容器，别让两个
+  // `margin-left:auto` 抢同一段空白。
+  const tail = flowEl('span', 'frg-crumb-tail');
   if (state.parent) {
     const back = flowEl('button', 'frg-crumb is-back', '← ' + (state.parent.flow || '父 run'));
     back.type = 'button';
     back.title = '回到 ' + state.parent.id;
     back.onclick = function () { returnToParentRun(); };
-    box.appendChild(back);
+    tail.appendChild(back);
   }
 
   // 路径上每一层递归各给一个迭代选择器：嵌套循环要能分别选帧。
-  runGraphTrail(state.definition, path).forEach(function (entry) {
-    if (!entry.node || entry.node.kind !== 'recursion') return;
+  window.FlowRunCanvas.frameOwners(state.definition, path).forEach(function (entry) {
     const frames = window.FlowRunCanvas.iterations(
       state.run, state.definition, path.slice(0, entry.depth), state.iteration, entry.node.id);
     if (!frames.length) return;
@@ -1550,8 +1543,9 @@ function renderRunGraphCrumbs(state) {
     frames.forEach(function (frame) { add(frame, entry.node.id + '：第 ' + frame + ' 次'); });
     select.value = chosen === undefined || chosen === 'all' ? 'all' : String(chosen);
     select.onchange = function () { setRunGraphIteration(entry.node.id, select.value); };
-    box.appendChild(select);
+    tail.appendChild(select);
   });
+  if (tail.childNodes.length) box.appendChild(tail);
 }
 
 /// 当前路径 / 帧号下的节点视图；选「全部迭代」时退回按逻辑 id 聚合（#902）。
@@ -1631,9 +1625,14 @@ function openRunGraphChild(node) {
     flow: state.flow,
     path: state.path,
     iteration: state.iteration,
-    selection: state.selection
+    selection: state.selection,
+    // 从子 run 再进子 run 时，返回要能一层层退回去。
+    parent: state.parent,
+    status: state.run && state.run.status
   };
-  openRunGraph({ run_id: childId, flow: node.flow, status: 'queued' });
+  // 子 run 的真实状态还不知道：不带 status 打开，标题栏显示「读取中」，
+  // 第一次投影回来就换成真的（#902）。
+  openRunGraph({ run_id: childId, flow: node.flow });
   if (RUN_GRAPH) {
     RUN_GRAPH.parent = parent;
     renderRunGraph();
@@ -1645,23 +1644,23 @@ function returnToParentRun() {
   const state = RUN_GRAPH;
   if (!state || !state.parent) return;
   const parent = state.parent;
-  openRunGraph({ run_id: parent.id, flow: parent.flow, status: 'running' });
+  openRunGraph({
+    run_id: parent.id,
+    flow: parent.flow,
+    status: parent.status || 'running'
+  });
   if (!RUN_GRAPH) return;
   RUN_GRAPH.path = parent.path || [];
   RUN_GRAPH.iteration = parent.iteration || {};
   RUN_GRAPH.selection = parent.selection || null;
+  // 父 run 自己也可能是从子 run 进去的：把它的上一层接回来。
+  RUN_GRAPH.parent = parent.parent || null;
   renderRunGraph();
   requestAnimationFrameSafe(fitRunGraph);
 }
 
-/// 当前这一层里的定义节点：同一个 id 可能在别的 body 里也有，先按当前路径找。
-function runGraphDefinitionNode(state, nodeId) {
-  if (!state || !state.definition) return null;
-  const body = window.FlowRunCanvas.bodyAt(state.definition, state.path || []);
-  const found = (body.nodes || []).find(function (candidate) { return candidate.id === nodeId; });
-  return found || definitionNodeById(state.definition, nodeId);
-}
-
+/// 定义里的节点：flow/2.0 校验保证同一份定义里 id 唯一（`validate.rs`），
+/// 所以按 id 在整棵树里找就是这一层的那一个。
 function definitionNodeById(definition, nodeId) {
   const graph = (definition && definition.graph) || {};
   function find(nodes) {
@@ -1731,9 +1730,6 @@ function inputTabBody(container, run, nodeId, node, definition) {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按表单 schema 收集值。'));
   } else if (kind === 'region') {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按区域声明调度体内的节点。'));
-  } else if (kind === 'recursion' || kind === 'subflow') {
-    container.appendChild(flowEl('p', 'frg-note', '这条运行没有可显示的输入（输入求值失败，或运行早于输入记录功能）。'));
-    return;
   } else {
     container.appendChild(flowEl('p', 'frg-note', '该节点类型没有输入映射。'));
     return;
@@ -1793,32 +1789,19 @@ function renderRunGraphPanel() {
   const head = flowEl('div', 'frg-side-head');
   const title = flowEl('div', 'frg-side-title');
   title.appendChild(flowEl('strong', null, nodeId));
-  const definitionNode = runGraphDefinitionNode(state, nodeId);
+  const definitionNode = definitionNodeById(state.definition, nodeId);
   if (definitionNode) title.appendChild(flowTag(window.FlowRunCanvas.kindLabel(definitionNode.kind), 'off'));
-  head.appendChild(title);
-  const close = flowEl('button', 'frg-icon', '×');
-  close.type = 'button';
-  close.setAttribute('aria-label', '关闭节点详情');
-  close.onclick = function () { selectRunGraphNode(null); };
-  head.appendChild(close);
-  side.appendChild(head);
-
-  const meta = flowEl('div', 'frg-side-meta');
-  meta.appendChild(nodeStateTag({ state: nodeState }));
-  if (node && node.attempts !== undefined) meta.appendChild(flowEl('span', null, '尝试 ' + node.attempts + ' 次'));
-  // 这个节点所在的体属于哪次迭代：路径最后一段是递归时才有明确帧号。
+  // 这个节点所在的体跑在第几次迭代：取最深的、会产帧的祖先，中间的 region 不算。
   const view = runGraphView();
-  if (view.path.length) {
-    const body = window.FlowRunCanvas.bodyAt(state.definition, view.path.slice(0, -1));
-    const owner = (body.nodes || []).find(function (candidate) {
-      return candidate.id === view.path[view.path.length - 1];
-    });
-    const frame = owner && owner.kind === 'recursion' ? view.iteration[owner.id] : undefined;
-    if (typeof frame === 'number') meta.appendChild(flowEl('span', null, '第 ' + frame + ' 次迭代'));
+  const frames = window.FlowRunCanvas.frameOwners(state.definition, view.path);
+  if (frames.length) {
+    const deepest = frames[frames.length - 1].node;
+    const frame = view.iteration[deepest.id];
+    if (typeof frame === 'number') title.appendChild(flowTag(deepest.id + ' 第 ' + frame + ' 次', 'off'));
   }
-  side.appendChild(meta);
-
-  // 复合节点：能进到里面看，或跳到它的子 run（#902）。
+  head.appendChild(title);
+  // 复合节点：能进到里面看，或跳到它的子 run（#902）。放在标题栏，点开节点
+  // 抽屉就能看见下一步往哪走。
   if (definitionNode && window.FlowRunCanvas.drillable(definitionNode)) {
     const actions = flowEl('div', 'frg-side-actions');
     if (definitionNode.kind === 'subflow') {
@@ -1830,8 +1813,19 @@ function renderRunGraphPanel() {
       enter.title = '看这个' + window.FlowRunCanvas.kindLabel(definitionNode.kind) + '里的节点';
       actions.appendChild(enter);
     }
-    side.appendChild(actions);
+    head.appendChild(actions);
   }
+  const close = flowEl('button', 'frg-icon', '×');
+  close.type = 'button';
+  close.setAttribute('aria-label', '关闭节点详情');
+  close.onclick = function () { selectRunGraphNode(null); };
+  head.appendChild(close);
+  side.appendChild(head);
+
+  const meta = flowEl('div', 'frg-side-meta');
+  meta.appendChild(nodeStateTag({ state: nodeState }));
+  if (node && node.attempts !== undefined) meta.appendChild(flowEl('span', null, '尝试 ' + node.attempts + ' 次'));
+  side.appendChild(meta);
 
   if (node && node.error) {
     side.appendChild(flowEl('div', 'frg-side-error',
