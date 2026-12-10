@@ -5354,6 +5354,176 @@ const CHECKS = [
       );
     },
   },
+  {
+    id: "run-history-has-a-graph-entry",
+    run(page) {
+      const history = functionBody(page, "renderRunHistory");
+      if (!history.includes("icon: 'graph'")) {
+        throw new Error("the run history row has no graph entry");
+      }
+      if (!history.includes("openRunGraph(run)")) {
+        throw new Error("the graph icon does not open the run graph");
+      }
+      if (!history.includes("icon: 'detail'")) {
+        throw new Error("the detail (eye) entry disappeared");
+      }
+      return "the run history row keeps the eye and adds a graph entry";
+    },
+    mutate(page) {
+      return page.replace(
+        "icon: 'graph', label: '查看运行图 '",
+        "icon: 'detail', label: '查看运行图 '",
+      );
+    },
+  },
+  {
+    id: "run-graph-is-read-only",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const end = page.indexOf("})(typeof globalThis", start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const canvas = page.slice(start, end);
+      if (!canvas.includes("['frg-node', 'is-' + state]")) {
+        throw new Error("run nodes must use the read-only frg-node classes");
+      }
+      if (canvas.includes("fv4-node-tools") || canvas.includes("delete-selection")) {
+        throw new Error("the run canvas kept an editing tool");
+      }
+      return "the run canvas renders read-only nodes without editor tools";
+    },
+    mutate(page) {
+      return page.replace(
+        "var classes = ['frg-node', 'is-' + state];",
+        "var classes = ['fv4-node', 'is-' + state];",
+      );
+    },
+  },
+  {
+    id: "run-graph-node-panel-shows-input-and-output",
+    run(page) {
+      const input = functionBody(page, "inputTabBody");
+      if (!input.includes("node.input_blob")) {
+        throw new Error("the input tab does not handle blob inputs");
+      }
+      if (!input.includes("openFullOutput(run, node.input_blob, '完整输入')")) {
+        throw new Error("blob input has no full-value action");
+      }
+      if (!input.includes("这条运行没有记录输入")) {
+        throw new Error("old runs must say input was not recorded");
+      }
+      const output = functionBody(page, "outputTabBody");
+      if (!output.includes("appendOutputBlocks(container, run, node")) {
+        throw new Error("the output tab must reuse appendOutputBlocks");
+      }
+      return "the node panel shows input (inline/blob) and the shared output blocks";
+    },
+    mutate(page) {
+      return page.replace(
+        "openFullOutput(run, node.input_blob, '完整输入')",
+        "openFullOutput(run, node.input_blob, '完整输出')",
+      );
+    },
+  },
+  {
+    id: "run-graph-shares-the-run-stream",
+    run(page) {
+      const target = functionBody(page, "activeRunView");
+      if (!target.includes("RUN_GRAPH")) {
+        throw new Error("the graph is not a run-stream target");
+      }
+      const frame = functionBody(page, "handleRunFrame");
+      if (!frame.includes("activeRunView(state.id)")) {
+        throw new Error("handleRunFrame does not resolve the active run view");
+      }
+      if (!frame.includes("refreshRunGraph()")) {
+        throw new Error("the graph does not refresh from the shared stream");
+      }
+      return "the run graph reuses the single run stream";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (RUN_GRAPH && RUN_GRAPH.id === runId) return RUN_GRAPH;\n",
+        "",
+      );
+    },
+  },
+  {
+    id: "run-graph-status-colors-and-legend",
+    run(page) {
+      const succeeded = cssRule(page, ".frg-node.is-succeeded .frg-box");
+      const failed = cssRule(page, ".frg-node.is-failed .frg-box");
+      const started = cssRule(page, ".frg-node.is-started .frg-box");
+      if (!succeeded || !succeeded.includes("var(--ok)")) {
+        throw new Error("a succeeded node is not green");
+      }
+      if (!failed || !failed.includes("var(--danger)")) {
+        throw new Error("a failed node is not red");
+      }
+      if (!started || !started.includes("var(--brand)")) {
+        throw new Error("a running node is not blue");
+      }
+      const edge = cssRule(page, ".frg-edge.is-started .frg-edge-line");
+      if (!edge || !edge.includes("animation:")) {
+        throw new Error("a running edge does not animate");
+      }
+      const legend = (page.match(/frg-legend-item/g) || []).length;
+      if (legend < 6) throw new Error("the legend lost a state");
+      return "node/edge colors and the six-state legend are wired";
+    },
+    mutate(page) {
+      return page.replace(
+        ".frg-node.is-failed .frg-box { fill:var(--danger-soft); stroke:var(--danger); }",
+        ".frg-node.is-failed .frg-box { fill:var(--danger-soft); stroke:#999; }",
+      );
+    },
+  },
+  {
+    id: "run-graph-canvas-renders-status",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      if (!canvas) throw new Error("the run canvas module exports nothing");
+      const definition = {
+        graph: {
+          nodes: [
+            { id: "start", kind: "value" },
+            { id: "fetch", kind: "task", uses: "http.get@1" },
+          ],
+          edges: [{ from: "start", to: "fetch" }],
+        },
+        layout: { positions: { start: { x: 0, y: 0 }, fetch: { x: 240, y: 0 } } },
+      };
+      const run = { nodes: { start: { state: "succeeded" }, fetch: { state: "failed" } } };
+      const rendered = canvas.render(definition, run, "fetch");
+      if (!rendered.html.includes("frg-node is-succeeded")) {
+        throw new Error("a succeeded node lost its status class");
+      }
+      if (!rendered.html.includes("frg-node is-failed")) {
+        throw new Error("a failed node lost its status class");
+      }
+      if (!rendered.html.includes("is-selected")) {
+        throw new Error("the selected node is not marked");
+      }
+      if (!rendered.html.includes("frg-edge is-failed")) {
+        throw new Error("the edge into the failed node is not red");
+      }
+      const bounds = canvas.bounds(rendered.boxes);
+      if (!bounds || bounds.w !== 430) throw new Error("the canvas bounds are wrong");
+      return "the run canvas renders node/edge status and selection";
+    },
+    mutate(page) {
+      return page.replace(
+        "var classes = ['frg-node', 'is-' + state];",
+        "var classes = ['frg-node', 'is-idle'];",
+      );
+    },
+  },
 ];
 
 // The lazy README row only needs these five helpers from the page; the

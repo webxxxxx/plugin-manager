@@ -13,7 +13,7 @@
 
 控制台每个标签页只有一条实时通道 `GET /api/v1/ws`（#567 起不再有 SSE 回退）：协议是 JSON 信封 `{"type":"snapshot","snapshot":…}`，连接后先拿 `services` / `flows` / `runs` 的全量快照，之后每次列表状态变化推一份最新快照（`version` 递增）。`runs` 只含每个流最新一条和当前活跃 run 的摘要，历史由运行记录弹框按需拉取。页面首次进入仍走一次 `/api/v1/services` 查询；之后的启动、停止、安装、卸载不再回查，直接等同一份快照推回来，只有通道断开时才退回查询。控制台每个标签页只开一条连接，不需要逐页轮询。它走独立预算（复用 `max_subscriptions`），不占 `max_streams`，所以下载和插件 UI 的流不会把控制台挤掉。WebSocket 不受同源策略约束，所以跨站 `Origin` 一律 403。
 
-![控制台「编排」页：左边流列表（状态 / 触发器 / 运行状态），点流名称打开节点编辑器，操作列「编辑」打开定义弹框，运行详情打开时间线](docs/images/orchestration-console.png)
+![控制台「编排」页：左边流列表（状态 / 触发器 / 运行状态），点流名称打开节点编辑器，操作列「编辑」打开定义弹框；运行记录里眼睛开运行详情、图图标开只读运行图](docs/images/orchestration-console.png)
 
 ## 能力
 
@@ -647,7 +647,7 @@ flowchart TB
 
 | 方向 | 状态 | 要做成什么 | 现在的地基 |
 | --- | --- | --- | --- |
-| **工作流** flow | 已落地 v4（ADR-0057 / ADR-0065；v1 实现在 #726 删除） | `flow/2.0` 定义、DAG 调度、journal 恢复、触发器、人工节点与 v4 编辑器；run 不是注册表里的服务 | 见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) 与 [docs/flow-semantics.md](docs/flow-semantics.md) |
+| **工作流** flow | 已落地 v4（ADR-0057 / ADR-0065；v1 实现在 #726 删除） | `flow/2.0` 定义、DAG 调度、journal 恢复、触发器、人工节点与 v4 编辑器；运行记录可开只读运行图；run 不是注册表里的服务 | 见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md) 与 [docs/flow-semantics.md](docs/flow-semantics.md) |
 | **集群** cluster | 方向，无票 | 决定服务在哪台机器上跑；对编排透明——编排只认契约，不知道背后是本机还是远程 | 契约的 `ImplRef` 只差一个远程 adapter；远程节点的注册、健康、调度、跨机调用都还没有 |
 | **AI agent** | 方向，无票 | 两层：① 运维 agent——查状态、启停、读日志、定位失败、按预算调整；② 按需求生成插件——产出 manifest + payload，签好名再走安装 | ① 的地基已经在了：`/mcp`（modern Streamable HTTP）暴露 `tools/list`、`tools/call`、每个服务的 `<id>.start`，以及 `svcd.*` 管理工具（查状态、启停、日志、安装卸载等，[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)），接一个 agent 就能用；② 的地基是 `plugin verify` + `plugin install` 的校验链 |
 | **插件 GUI** | 已完成 [#41](https://github.com/webxxxxx/plugin-manager/issues/41) | 插件自带的状态面板、配置表单、能力调用界面；桌面侧用 WebView 窗口承载 | web 侧已实现：`.spk` 里的 `ui: {type: web, entry}` 由 daemon 托管在 `/plugin-ui/{id}/{token}/`，SSE / WebSocket / rpc 都通，浏览器侧 toolkit 在 [plugins/sdk/web](https://github.com/webxxxxx/plugins)；桌面 `svc ui`（`gui` feature）直接复用网页控制台、在独立窗口打开插件、带托盘与按需快捷方式，可自动拉起 svcd，关窗不退 daemon（ADR-0036） |
