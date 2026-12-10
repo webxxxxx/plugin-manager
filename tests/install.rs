@@ -199,7 +199,8 @@ fn a_reinstall_dry_run_names_the_stop_it_performs_first() {
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     let text = stdout(&output);
     assert!(
-        text.contains("  stop:    "),
+        text.lines()
+            .any(|line| line.trim_start().starts_with("stop:")),
         "a reinstall must name the stop it runs first:\n{}",
         text
     );
@@ -227,9 +228,8 @@ fn stop_asks_the_daemon_when_the_scm_has_no_registration() {
         command.env("SVCD_TEST_SCM_NAME", &name);
     });
 
-    // No daemon listens on this sandbox's control pipe either, so the answer is
-    // the control channel's "unreachable" (2) — proof that the SCM was never
-    // asked — not `sc`'s "no such service" (1).
+    // 这个沙箱的控制管道上也没有 daemon，于是答案是控制通道的 "unreachable"
+    // (2)——说明 SCM 根本没被问过——而不是 `sc` 的 "no such service" (1)。
     assert_eq!(
         output.status.code(),
         Some(2),

@@ -55,6 +55,21 @@ fn print_core_plan(executable: &Path, cores: &Path) {
     }
 }
 
+/// 请这次安装即将覆盖的 daemon 停下；停不掉就把安装挡在这里。
+///
+/// Windows 不允许替换运行中的映像，所以 daemon 没退出就没有下一步。注册和
+/// 文件都还没动，操作者停掉 daemon 再跑一遍即可（#899）。
+#[cfg(windows)]
+fn refuse_running_daemon(control_dir: &Path, target: &Path) -> Option<i32> {
+    let error = stop_daemon_at(control_dir).err()?;
+    eprintln!("svcd: {}", error);
+    eprintln!(
+        "svcd: refusing to replace {}; stop the daemon and rerun the install",
+        target.display()
+    );
+    Some(EXIT_ERROR)
+}
+
 /// Add the install prefix to the machine PATH: every install except
 /// `--manual`, whose launcher is started by an init script (#311).
 ///
@@ -252,16 +267,19 @@ pub fn self_install(args: &[String]) -> i32 {
         } else if request.manual {
             println!("  service:  skipped (--manual)");
         }
-        // A reinstall replaces a running image, so the dry run names the stop
-        // it performs first — the step that used to be an uninstall (#899).
+        // 覆盖安装要替换运行中的映像，所以 dry run 把它先执行的 stop 写出来
+        // ——这一步以前是一个卸载（#899）。
         if target.exists() {
-            match &stop_service {
-                Some(stop) => {
-                    for op in &stop.ops {
-                        println!("  stop:    {}", op);
-                    }
+            if let Some(stop) = &stop_service {
+                for op in &stop.ops {
+                    println!("  stop:    {}", op);
                 }
-                None => println!("  stop:    ask the daemon on the control channel"),
+            }
+            // 没有注册时，只有 Windows 还要额外请 daemon 停下：POSIX 的
+            // `rename` 能覆盖运行中的二进制（#899）。
+            #[cfg(windows)]
+            if stop_service.is_none() {
+                println!("  stop:    ask the daemon on the control channel");
             }
         }
         return EXIT_OK;
@@ -328,10 +346,9 @@ pub fn self_install(args: &[String]) -> i32 {
     }
 
     if target.exists() {
-        // Stop what this prefix already runs, and keep it registered: the
-        // install below rewrites the same registration. Replacing the file
-        // needs the process gone on Windows, so the wait is part of the stop,
-        // not an optimistic sleep (#899).
+        // 停掉这个前缀上已经在跑的东西，但保留注册：下面的安装要重写的就是
+        // 同一条注册。Windows 换文件要求进程先退出，所以等待属于 stop 本身，
+        // 不是一次乐观的睡眠（#899）。
         if let Some(stop) = &stop_service {
             if let Err(error) = execute(stop) {
                 eprintln!(
@@ -341,13 +358,8 @@ pub fn self_install(args: &[String]) -> i32 {
             }
         }
         #[cfg(windows)]
-        if let Err(error) = stop_daemon_at(config.paths.control_dir()) {
-            eprintln!("svcd: {}", error);
-            eprintln!(
-                "svcd: refusing to replace {}; stop the daemon and rerun the install",
-                target.display()
-            );
-            return EXIT_ERROR;
+        if let Some(code) = refuse_running_daemon(config.paths.control_dir(), &target) {
+            return code;
         }
     }
 
@@ -516,9 +528,9 @@ fn self_install_user(request: SelfRequest) -> i32 {
         } else {
             println!("  service: skipped (user mode; use svcd user start or systemd --user)");
         }
-        // A user install has no registration to stop; the running daemon is
-        // asked over its own control channel before the image is replaced
-        // (#899).
+        // 用户模式安装没有注册可停；Windows 换映像之前直接问它自己的控制
+        // 通道（#899）。
+        #[cfg(windows)]
         if target.exists() {
             println!("  stop:    ask the daemon on the control channel");
         }
@@ -584,18 +596,12 @@ fn self_install_user(request: SelfRequest) -> i32 {
         }
     }
 
-    // Nothing supervises a user install, so the running daemon is the only
-    // thing that can hold the image this install replaces. Windows will not
-    // replace one that is running; ask it to stop first (#899).
+    // 用户模式安装没有监督者，能占住这张待替换映像的就只有它自己的 daemon。
+    // Windows 不肯替换运行中的映像；先请它停下（#899）。
     if target.exists() {
         #[cfg(windows)]
-        if let Err(error) = stop_daemon_at(config.paths.control_dir()) {
-            eprintln!("svcd: {}", error);
-            eprintln!(
-                "svcd: refusing to replace {}; stop the daemon and rerun the install",
-                target.display()
-            );
-            return EXIT_ERROR;
+        if let Some(code) = refuse_running_daemon(config.paths.control_dir(), &target) {
+            return code;
         }
     }
     if current != target {

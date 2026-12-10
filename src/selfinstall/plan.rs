@@ -97,9 +97,10 @@ pub enum Action {
     Uninstall,
     /// Stop what is running without removing its registration (#899).
     ///
-    /// A reinstall needs the previous process gone; it does not need the unit
-    /// or service gone, and removing it first is what turned a failed file swap
-    /// into a host with nothing registered.
+    /// 只停、不卸。
+    ///
+    /// 覆盖安装要的是上一个进程消失，不是注册消失；先删注册，才会让一次
+    /// 换文件失败变成一台没有服务注册的机器。
     Stop,
 }
 
@@ -758,16 +759,16 @@ pub(crate) fn service_plan(
     match action {
         Action::Install => install_plan(target, layout),
         Action::Uninstall => uninstall_plan(target, layout, purge),
-        Action::Stop => stop_plan(target, layout),
+        Action::Stop => stop_plan(target),
     }
 }
 
-/// Stop the registration `target` owns, leaving it registered.
+/// 停掉 `target` 注册的东西，但保留注册。
 ///
-/// BusyBox has no stop verb for an inittab `::respawn:` line, so its plan is
-/// empty: the caller still asks the daemon itself over the control channel,
-/// which is what the line's `respawn` would otherwise undo (#899).
-pub fn stop_plan(target: Target, _layout: &Layout) -> InstallPlan {
+/// BusyBox 的 inittab `::respawn:` 行没有 stop 动词，所以它的计划是空的：
+/// 调用方仍会直接问 daemon（走控制通道），而 respawn 会把这行重新拉起来
+/// （#899）。
+pub fn stop_plan(target: Target) -> InstallPlan {
     InstallPlan {
         target,
         action: Action::Stop,
@@ -800,13 +801,11 @@ pub(crate) struct SelfInstallPlan {
     pub(crate) launcher: Option<PathBuf>,
     /// Registration plan; `None` for `--manual` and `--no-service`.
     pub(crate) service: Option<InstallPlan>,
-    /// The stop that runs before this install replaces a running image, with
-    /// the same target and layout as [`SelfInstallPlan::service`].
+    /// 换掉运行中的映像之前先执行的 stop，目标与 [`SelfInstallPlan::service`]
+    /// 相同。
     ///
-    /// It deliberately does not uninstall: `sc create` tolerates an existing
-    /// service (1073) and `sc config` rewrites the path, while a delete first
-    /// leaves the host with no registration when the swap that follows fails
-    /// (#899).
+    /// 它有意不做卸载：`sc create` 容忍已存在的服务（1073）、`sc config` 会改
+    /// 写路径，而先删注册会在随后的换文件失败时让机器上什么都没有（#899）。
     pub(crate) stop_service: Option<InstallPlan>,
 }
 

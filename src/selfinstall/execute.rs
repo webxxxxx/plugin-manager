@@ -443,28 +443,26 @@ fn copy_executable(source: &Path, target: &Path) -> io::Result<()> {
     result
 }
 
-/// How long a daemon being replaced gets to exit before the install gives up.
+/// 被替换的 daemon 退出前，安装最多等这么久。
 ///
-/// The daemon's own shutdown budget is 30 seconds (`STOP_WAIT_HINT_MS` in the
-/// SCM module), and the SCM gives a stop request the same window.
+/// daemon 自己的关闭预算是 30 秒（SCM 模块里的 `STOP_WAIT_HINT_MS`），SCM 给
+/// 一次 stop 请求的窗口也是 30 秒。
 #[cfg(windows)]
 const STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long the swap keeps retrying to delete the old executable.
+/// 换映像时删除旧文件的重试预算。
 #[cfg(windows)]
 const DELETE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Poll period for both waits below.
+/// 下面两处等待的轮询间隔。
 #[cfg(windows)]
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Put `temporary` in `target`'s place, waiting for a running image to be
-/// released.
+/// 把 `temporary` 放到 `target` 的位置，必要时等运行中的映像被释放。
 ///
-/// Windows refuses to delete an executing image, and a daemon this install
-/// already asked to stop may take a moment to exit, so the delete retries
-/// instead of failing the whole install on the first attempt (#899). POSIX
-/// `rename` replaces a running binary, so only this host needs the wait.
+/// Windows 不允许删除正在执行的映像，而被要求停下的 daemon 可能还要一会儿
+/// 才退出，所以删除要重试，而不是第一次失败就把整个安装判死（#899）。
+/// POSIX 的 `rename` 可以直接覆盖运行中的二进制，只有这台宿主需要等。
 #[cfg(not(windows))]
 fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
     replace_file(temporary, target).map_err(io::Error::other)
@@ -475,8 +473,8 @@ fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
     replace_executable_within(temporary, target, DELETE_BUDGET)
 }
 
-/// [`replace_executable`] with the wait made explicit, so a test can watch the
-/// delete succeed only after the holder releases it.
+/// [`replace_executable`] 的显式等待版本：测试据此观察「持有者释放后同一个
+/// 调用才成功」。
 #[cfg(windows)]
 fn replace_executable_within(
     temporary: &Path,
@@ -518,11 +516,10 @@ fn replace_executable_within(
     })
 }
 
-/// Wait until `ready` answers `true`, up to `budget`.
+/// 等到 `ready` 返回 `true`，最多等 `budget`。
 ///
-/// The one waiting primitive behind both reinstall waits: asking the daemon to
-/// stop, and swapping an image Windows still has mapped. Both are bounded so a
-/// wedged daemon fails the install instead of hanging it.
+/// 重装的两处等待都走这一个原语：请 daemon 停下、换掉 Windows 还映射着的
+/// 映像。两处都有界，卡住的 daemon 会让安装失败，而不是把安装挂在那里。
 #[cfg(windows)]
 fn wait_until(
     mut ready: impl FnMut() -> bool,
@@ -541,32 +538,29 @@ fn wait_until(
     }
 }
 
-/// Whether nothing answers on this control endpoint.
+/// 这个控制端点上没有 daemon 应答。
 ///
-/// `svcd.ping` is the user-tier probe: it costs the daemon nothing and every
-/// caller `--install` supports may send it.
+/// `svcd.ping` 是 user 层探测：对 daemon 没有副作用，`--install` 支持的任何
+/// 调用者都能发。
 #[cfg(windows)]
 fn control_dir_quiet(control_dir: &Path) -> bool {
     crate::wire::control::channel::request(control_dir, "svcd.ping", serde_json::json!({})).is_err()
 }
 
-/// Ask the daemon this install is about to overwrite to stop, then wait for it
-/// to go quiet.
+/// 请这次安装即将覆盖的 daemon 停下，并等它安静。
 ///
-/// The init system's stop is only a request: `sc stop` returns before the
-/// process exits, and a daemon installed with `--no-service`, or one whose
-/// registration an operator removed by hand, has no service to ask at all. All
-/// three are a running image, and Windows will not replace one, so the
-/// installer asks the control endpoint the document it is installing names
-/// (#899).
+/// init 系统的 stop 只是一次请求：`sc stop` 在进程退出之前就返回；而
+/// `--no-service` 装出来的 daemon、以及注册被人手工删掉的 daemon，根本没有
+/// 服务可问。这三种情况都占着一张运行中的映像，Windows 不肯替换它，所以
+/// 安装方直接问它正在安装的那份文档指名的控制端点（#899）。
 #[cfg(windows)]
 fn stop_daemon_at(control_dir: &Path) -> Result<(), String> {
     if control_dir_quiet(control_dir) {
         return Ok(());
     }
     println!("svcd: stopping the running daemon ...");
-    // A lost reply is the normal Windows ending: the frame reached a daemon
-    // that then exited. Either way the wait below decides.
+    // 回复丢了是 Windows 上的正常收尾：帧已经送到一个随后就退出的 daemon。
+    // 结论交给下面的等待。
     let _ =
         crate::wire::control::channel::request(control_dir, "svcd.shutdown", serde_json::json!({}));
     if wait_until(|| control_dir_quiet(control_dir), STOP_BUDGET, WAIT_POLL) {
@@ -886,8 +880,8 @@ mod tests {
                 let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str())
                     .chain(Some(0))
                     .collect();
-                // SAFETY: `wide` is NUL-terminated and outlives the call; the
-                // handle is closed below on every path.
+                // SAFETY: `wide` 以 NUL 结尾且活过这次调用；句柄在每个分支
+                // 上都会被关闭。
                 let handle = unsafe {
                     CreateFileW(
                         wide.as_ptr(),
@@ -899,7 +893,7 @@ mod tests {
                         std::ptr::null_mut(),
                     )
                 };
-                // SAFETY: `GetLastError` reads the calling thread's last error.
+                // SAFETY: `GetLastError` 读的是本线程的上一个错误码。
                 let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
                 assert_ne!(
                     handle,
@@ -908,12 +902,11 @@ mod tests {
                     path.display(),
                     error
                 );
-                // The swap starts only after the holder is in place: opening
-                // after the delete would find no file at all.
+                // 只有持有者先就位，换文件才开跑：在删除之后才打开会找不到文件。
                 opened.send(()).expect("the test is waiting");
                 std::thread::sleep(std::time::Duration::from_nanos(nanos));
-                // SAFETY: `handle` came from `CreateFileW` above and is closed
-                // exactly once, after the last use.
+                // SAFETY: `handle` 来自上面的 `CreateFileW`，在最后一次使用之后
+                // 恰好关闭一次。
                 unsafe { CloseHandle(handle) };
             })
         }
@@ -933,8 +926,7 @@ mod tests {
         swapped.expect("the swap waits for the holder");
         assert_eq!(fs::read(&target).expect("target"), b"new image");
 
-        // A holder that outlives the budget fails the install with the reason,
-        // and leaves the old image in place.
+        // 持有者活得比预算久时，安装带着原因失败，旧映像原地保留。
         fs::write(&temporary, b"newer image").expect("second payload");
         let (opened, in_place) = std::sync::mpsc::channel();
         let held = hold(&target, 500_000_000, opened);

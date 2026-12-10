@@ -124,16 +124,16 @@ pub fn service_status() -> ServiceStatus {
     ServiceStatus::Managed(EXIT_ERROR)
 }
 
-/// Whether this install has an init-system registration at all.
+/// 这个安装到底有没有 init 系统注册。
 ///
-/// `svcd stop` asks the daemon itself when it does not. A `--no-service`
-/// install, a `--manual` install, and an install whose registration an operator
-/// removed by hand all still run a daemon that has to be stopped; answering
-/// with the init system's "not an installed service" leaves a process no
-/// command can reach (#899).
+/// 没有注册时 `svcd stop` 去问 daemon 自己。`--no-service` 装的、`--manual`
+/// 装的、以及注册被人手工删掉的安装，都还跑着一个必须停掉的 daemon；拿 init
+/// 系统的「没有这个服务」回答，等于留下一个任何命令都够不到的进程（#899）。
 pub fn service_registered() -> bool {
     #[cfg(windows)]
     {
+        // 故意不复用 `service_status`：那条路会把 `sc` 的原始输出透给操作者，
+        // 而这里只是一次静默的探测，失败就该由调用方去问 daemon。
         std::process::Command::new("sc")
             .args(["query", &crate::selfinstall::service_win::scm_name()])
             .stdout(std::process::Stdio::null())

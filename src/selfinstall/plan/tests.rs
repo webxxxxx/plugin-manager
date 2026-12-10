@@ -630,7 +630,7 @@ fn a_reinstall_stops_the_previous_service_without_uninstalling_it() {
         program: root.join(if cfg!(windows) { "svcd.exe" } else { "svcd" }),
         ..layout()
     };
-    let stop = stop_plan(Target::Scm, &layout);
+    let stop = stop_plan(Target::Scm);
     assert_eq!(stop.action, Action::Stop);
     assert!(has_run(&stop, &["sc", "stop", SCM_NAME]));
     assert!(
@@ -649,17 +649,20 @@ fn a_reinstall_stops_the_previous_service_without_uninstalling_it() {
 /// 计划因此为空，由安装方直接问控制通道。
 #[test]
 fn every_target_stops_what_it_registered() {
-    let layout = layout();
     for (target, expected) in [
         (Target::Systemd, Some(&["systemctl", "stop", "svcd"][..])),
+        (Target::Launchd, Some(&["launchctl", "bootout"][..])),
         (Target::Scm, Some(&["sc", "stop", SCM_NAME][..])),
         (Target::Procd, Some(&[PROCD_SCRIPT, "stop"][..])),
         (Target::Busybox, None),
     ] {
-        let plan = stop_plan(target, &layout);
+        let plan = stop_plan(target);
         assert_eq!(plan.action, Action::Stop, "{target}");
         match expected {
-            Some(argv) => assert!(has_run(&plan, argv), "{target} stops itself"),
+            Some(prefix) => assert!(
+                find_run(&plan, prefix).is_some(),
+                "{target} stops itself with {prefix:?}"
+            ),
             None => assert!(plan.ops.is_empty(), "{target} has no stop verb"),
         }
     }

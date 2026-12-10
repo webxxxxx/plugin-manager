@@ -53,10 +53,9 @@ static STATE: AtomicU32 = AtomicU32::new(SERVICE_START_PENDING);
 /// Exit code of the daemon thread, returned once the dispatcher returns.
 static EXIT_CODE: AtomicI32 = AtomicI32::new(1);
 
-/// The service name registered by the install plan. Tests start a throwaway
-/// service under a unique name and pass it through the service environment, so
-/// the dispatcher, the control handler and the runtime verbs
-/// (`sc start|stop|query`) all name the service the SCM is actually running.
+/// 安装计划注册的服务名。测试用一个唯一名字跑一次性服务，并通过服务环境传进
+/// 来，于是 dispatcher、控制处理和运行期动词（`sc start|stop|query`）指名的
+/// 都是 SCM 真正在跑的那个服务。
 pub(crate) fn scm_name() -> String {
     std::env::var("SVCD_TEST_SCM_NAME").unwrap_or_else(|_| SCM_NAME.to_string())
 }

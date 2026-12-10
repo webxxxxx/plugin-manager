@@ -105,11 +105,10 @@ pub(crate) fn scm_install(layout: &Layout) -> Vec<Op> {
     ]
 }
 
-/// Stop the service without removing it (#899).
+/// 停掉服务，但不删掉注册（#899）。
 ///
-/// `sc stop` only posts the STOP control and returns; the caller waits for the
-/// process itself. Deleting the registration here is what turned a swap that
-/// failed one second later into a host with no service at all.
+/// `sc stop` 只是投递 STOP 控制就返回，进程本身由调用方等。在这里删注册，
+/// 才会让一秒后失败的那次换文件变成一台没有任何服务的机器。
 pub(crate) fn scm_stop() -> Vec<Op> {
     // 1051: not started, 1060: no such service, 1062: not active.
     vec![run_allowing(
