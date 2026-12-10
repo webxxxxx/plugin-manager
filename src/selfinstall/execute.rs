@@ -26,6 +26,7 @@ mod system_path;
 mod user_path;
 
 use plan_exec::execute;
+use plan_exec::execute_ops;
 pub(crate) use restart_route::{manual_hint, restart_now};
 pub use self_install::self_install;
 pub use self_uninstall::self_uninstall;
@@ -450,76 +451,35 @@ fn copy_executable(source: &Path, target: &Path) -> io::Result<()> {
 #[cfg(windows)]
 const STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// 换映像时删除旧文件的重试预算。
-#[cfg(windows)]
-const DELETE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+/// 一次探测的窗口：连不上会立刻知道；连上了不回话，最多等这么久再判「还活着」。
+const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// 下面两处等待的轮询间隔。
-#[cfg(windows)]
+/// 两次探测之间的间隔。
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// 把 `temporary` 放到 `target` 的位置，必要时等运行中的映像被释放。
+/// 把 `temporary` 放到 `target` 的位置。
 ///
-/// Windows 不允许删除正在执行的映像，而被要求停下的 daemon 可能还要一会儿
-/// 才退出，所以删除要重试，而不是第一次失败就把整个安装判死（#899）。
-/// POSIX 的 `rename` 可以直接覆盖运行中的二进制，只有这台宿主需要等。
+/// 「运行中的映像不能删、但可以改名让开」这件事和自升级是同一个问题，所以
+/// 走同一份 `replace_file`：先让开再落位，落位失败把旧映像放回去，让不开的
+/// 槽位留给启动清扫（#440、#899）。
+#[cfg(windows)]
+fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| target.display().to_string());
+    super::upgrade::swap::replace_file(temporary, target, &name).map_err(io::Error::other)
+}
+
 #[cfg(not(windows))]
 fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
     replace_file(temporary, target).map_err(io::Error::other)
 }
 
-#[cfg(windows)]
-fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
-    replace_executable_within(temporary, target, DELETE_BUDGET)
-}
-
-/// [`replace_executable`] 的显式等待版本：测试据此观察「持有者释放后同一个
-/// 调用才成功」。
-#[cfg(windows)]
-fn replace_executable_within(
-    temporary: &Path,
-    target: &Path,
-    budget: std::time::Duration,
-) -> io::Result<()> {
-    let mut refusal = None;
-    let removed = wait_until(
-        || match fs::remove_file(target) {
-            Ok(()) => true,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-            Err(error) => {
-                refusal = Some(error);
-                false
-            }
-        },
-        budget,
-        WAIT_POLL,
-    );
-    if !removed {
-        let detail = refusal
-            .map(|error| error.to_string())
-            .unwrap_or_else(|| "the file is still in use".into());
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "cannot remove {} after {} seconds: {} (a daemon that runs it has not exited)",
-                target.display(),
-                budget.as_secs(),
-                detail
-            ),
-        ));
-    }
-    fs::rename(temporary, target).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot replace {}: {}", target.display(), error),
-        )
-    })
-}
-
 /// 等到 `ready` 返回 `true`，最多等 `budget`。
 ///
-/// 重装的两处等待都走这一个原语：请 daemon 停下、换掉 Windows 还映射着的
-/// 映像。两处都有界，卡住的 daemon 会让安装失败，而不是把安装挂在那里。
+/// 等 daemon 退出走这一个原语：有界，卡住的 daemon 会让安装失败，而不是把
+/// 安装挂在那里。
 #[cfg(windows)]
 fn wait_until(
     mut ready: impl FnMut() -> bool,
@@ -538,39 +498,74 @@ fn wait_until(
     }
 }
 
-/// 这个控制端点上没有 daemon 应答。
+/// 这个控制端点上已经没有 daemon 了。
 ///
-/// `svcd.ping` 是 user 层探测：对 daemon 没有副作用，`--install` 支持的任何
-/// 调用者都能发。
-#[cfg(windows)]
-fn control_dir_quiet(control_dir: &Path) -> bool {
-    crate::wire::control::channel::request(control_dir, "svcd.ping", serde_json::json!({})).is_err()
+/// 一次探测本身有时间窗：连不上（管道/套接字不存在）或它在回话途中退出都算
+/// 走了；连上却不回话（被卡住）算还活着——否则一个卡死的 daemon 会被当成
+/// 已经停掉。`svcd.ping` 是 user 层探测，对 daemon 没有副作用。
+fn daemon_gone(control_dir: &Path, wait: std::time::Duration) -> bool {
+    use std::io::ErrorKind;
+    let response = crate::wire::control::channel::request_within(
+        control_dir,
+        "svcd.ping",
+        serde_json::json!({}),
+        std::time::Instant::now() + wait,
+        || false,
+    );
+    match response {
+        Ok(_) => false,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound
+                    | ErrorKind::ConnectionRefused
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+            ) =>
+        {
+            true
+        }
+        Err(_) => false,
+    }
 }
 
-/// 请这次安装即将覆盖的 daemon 停下，并等它安静。
+/// 请这次安装即将覆盖的 daemon 停下。
 ///
 /// init 系统的 stop 只是一次请求：`sc stop` 在进程退出之前就返回；而
 /// `--no-service` 装出来的 daemon、以及注册被人手工删掉的 daemon，根本没有
-/// 服务可问。这三种情况都占着一张运行中的映像，Windows 不肯替换它，所以
-/// 安装方直接问它正在安装的那份文档指名的控制端点（#899）。
-#[cfg(windows)]
+/// 服务可问。这三种情况都要直接问它正在安装的那份文档指名的控制端点（#899）。
+///
+/// Windows 上还要等它真的退出：换映像要进程先走，`sc start` 也不能和旧进程
+/// 抢端口。POSIX 的 `rename` 不要求进程退出，所以只送请求不等——那边等下去
+/// 反而会被 `::respawn:` 之类的监督者拖死。
 fn stop_daemon_at(control_dir: &Path) -> Result<(), String> {
-    if control_dir_quiet(control_dir) {
+    if daemon_gone(control_dir, PROBE_WAIT) {
         return Ok(());
     }
     println!("svcd: stopping the running daemon ...");
-    // 回复丢了是 Windows 上的正常收尾：帧已经送到一个随后就退出的 daemon。
-    // 结论交给下面的等待。
-    let _ =
-        crate::wire::control::channel::request(control_dir, "svcd.shutdown", serde_json::json!({}));
-    if wait_until(|| control_dir_quiet(control_dir), STOP_BUDGET, WAIT_POLL) {
-        return Ok(());
+    // 回复丢了是最后收尾时的正常现象：帧已经送到一个随后就退出的 daemon。
+    let _ = crate::wire::control::channel::request_within(
+        control_dir,
+        "svcd.shutdown",
+        serde_json::json!({}),
+        std::time::Instant::now() + PROBE_WAIT,
+        || false,
+    );
+    #[cfg(windows)]
+    if !wait_until(
+        || daemon_gone(control_dir, PROBE_WAIT),
+        STOP_BUDGET,
+        WAIT_POLL,
+    ) {
+        return Err(format!(
+            "the daemon at {} is still running after {} seconds",
+            control_dir.display(),
+            STOP_BUDGET.as_secs()
+        ));
     }
-    Err(format!(
-        "the daemon at {} is still running after {} seconds",
-        control_dir.display(),
-        STOP_BUDGET.as_secs()
-    ))
+    Ok(())
 }
 
 /// Give `target` a directory entry for `source`.
@@ -856,13 +851,13 @@ mod tests {
         );
     }
 
-    /// #899：映像被占用时换文件不立刻失败，占用解除后同一个调用成功。
+    /// #899：映像正在被跑（没有共享删除权限的句柄）也能完成换文件。
     ///
-    /// 一个不共享删除权限的句柄和映射中的映像在这一点上等价：两者都让
-    /// Windows 拒绝删除该文件，这正是覆盖安装失败的那个 `os error 5`。
+    /// 这就是覆盖安装要的那个性质：Windows 不许删运行中的映像，但允许给它
+    /// 改名，所以旧映像先让开、新映像再落位；让不开的槽位留给启动清扫。
     #[cfg(windows)]
     #[test]
-    fn the_swap_waits_for_the_image_holder_and_fails_loudly_when_it_does_not_exit() {
+    fn the_swap_lands_beside_a_running_image_instead_of_deleting_it() {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::Storage::FileSystem::{
             CreateFileW, FILE_SHARE_READ, OPEN_EXISTING,
@@ -880,8 +875,8 @@ mod tests {
                 let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str())
                     .chain(Some(0))
                     .collect();
-                // SAFETY: `wide` 以 NUL 结尾且活过这次调用；句柄在每个分支
-                // 上都会被关闭。
+                // SAFETY: `wide` 以 NUL 结尾且活过这次调用；句柄在每个分支上都会
+                // 被关闭。
                 let handle = unsafe {
                     CreateFileW(
                         wide.as_ptr(),
@@ -902,7 +897,7 @@ mod tests {
                     path.display(),
                     error
                 );
-                // 只有持有者先就位，换文件才开跑：在删除之后才打开会找不到文件。
+                // 只有持有者先就位，换文件才开跑。
                 opened.send(()).expect("the test is waiting");
                 std::thread::sleep(std::time::Duration::from_nanos(nanos));
                 // SAFETY: `handle` 来自上面的 `CreateFileW`，在最后一次使用之后
@@ -920,26 +915,18 @@ mod tests {
         let (opened, in_place) = std::sync::mpsc::channel();
         let held = hold(&target, 200_000_000, opened);
         in_place.recv().expect("the holder opened the image");
-        let swapped =
-            replace_executable_within(&temporary, &target, std::time::Duration::from_secs(5));
-        held.join().expect("holder");
-        swapped.expect("the swap waits for the holder");
+        replace_executable(&temporary, &target).expect("the swap lands beside a held image");
         assert_eq!(fs::read(&target).expect("target"), b"new image");
+        held.join().expect("holder");
 
-        // 持有者活得比预算久时，安装带着原因失败，旧映像原地保留。
+        // 第二次覆盖安装复用同一个让位槽位：旧映像让开、新映像落位。
         fs::write(&temporary, b"newer image").expect("second payload");
-        let (opened, in_place) = std::sync::mpsc::channel();
-        let held = hold(&target, 500_000_000, opened);
-        in_place.recv().expect("the second holder opened the image");
-        let swapped =
-            replace_executable_within(&temporary, &target, std::time::Duration::from_millis(50));
-        let error = swapped.expect_err("a holder that never exits");
-        held.join().expect("holder");
+        replace_executable(&temporary, &target).expect("the second swap lands");
+        assert_eq!(fs::read(&target).expect("target"), b"newer image");
         assert!(
-            error.to_string().contains("has not exited"),
-            "the error names the running daemon: {error}"
+            directory.0.join("svcd.exe.old").exists(),
+            "the replaced image waits aside for the startup sweep"
         );
-        assert_eq!(fs::read(&target).expect("target"), b"new image");
     }
 
     /// #303: `--uninstall` on a `--manual` host has no init script to stop.

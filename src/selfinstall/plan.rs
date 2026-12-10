@@ -95,13 +95,6 @@ impl fmt::Display for Target {
 pub enum Action {
     Install,
     Uninstall,
-    /// Stop what is running without removing its registration (#899).
-    ///
-    /// 只停、不卸。
-    ///
-    /// 覆盖安装要的是上一个进程消失，不是注册消失；先删注册，才会让一次
-    /// 换文件失败变成一台没有服务注册的机器。
-    Stop,
 }
 
 impl Action {
@@ -109,7 +102,6 @@ impl Action {
         match self {
             Action::Install => "install-service",
             Action::Uninstall => "uninstall-service",
-            Action::Stop => "stop-service",
         }
     }
 
@@ -117,7 +109,6 @@ impl Action {
         match self {
             Action::Install => "installed",
             Action::Uninstall => "uninstalled",
-            Action::Stop => "stopped",
         }
     }
 }
@@ -759,32 +750,28 @@ pub(crate) fn service_plan(
     match action {
         Action::Install => install_plan(target, layout),
         Action::Uninstall => uninstall_plan(target, layout, purge),
-        Action::Stop => stop_plan(target),
     }
 }
 
-/// 停掉 `target` 注册的东西，但保留注册。
+/// 停掉 `target` 注册的东西，但保留注册（#899）。
 ///
-/// BusyBox 的 inittab `::respawn:` 行没有 stop 动词，所以它的计划是空的：
-/// 调用方仍会直接问 daemon（走控制通道），而 respawn 会把这行重新拉起来
-/// （#899）。
-pub fn stop_plan(target: Target) -> InstallPlan {
-    InstallPlan {
-        target,
-        action: Action::Stop,
-        ops: match target {
-            Target::Systemd => vec![run_allowing(
-                &["systemctl", "stop", "svcd"],
-                &[0, 1, 3, 4, 5],
-            )],
-            Target::Launchd => vec![run_allowing(
-                &["launchctl", "bootout", &launchd_domain()],
-                &[0, 3, 5, 37, 112, 113],
-            )],
-            Target::Scm => scm_stop(),
-            Target::Busybox => Vec::new(),
-            Target::Procd => vec![run_allowing(&[PROCD_SCRIPT, "stop"], &[0, 1])],
-        },
+/// 它不是一份可执行的安装计划：没有 `Action` 可标、也没有成功/失败报告，
+/// 只是一串「换映像之前先跑」的宿主操作。BusyBox 的 inittab `::respawn:` 行
+/// 没有 stop 动词，所以它是空的——调用方会直接问 daemon（走控制通道），而
+/// respawn 会把这行重新拉起来。
+pub(crate) fn stop_ops(target: Target) -> Vec<Op> {
+    match target {
+        Target::Systemd => vec![run_allowing(
+            &["systemctl", "stop", "svcd"],
+            &[0, 1, 3, 4, 5],
+        )],
+        Target::Launchd => vec![run_allowing(
+            &["launchctl", "bootout", &launchd_domain()],
+            &[0, 3, 5, 37, 112, 113],
+        )],
+        Target::Scm => scm_stop(),
+        Target::Busybox => Vec::new(),
+        Target::Procd => vec![run_allowing(&[PROCD_SCRIPT, "stop"], &[0, 1])],
     }
 }
 
@@ -806,7 +793,7 @@ pub(crate) struct SelfInstallPlan {
     ///
     /// 它有意不做卸载：`sc create` 容忍已存在的服务（1073）、`sc config` 会改
     /// 写路径，而先删注册会在随后的换文件失败时让机器上什么都没有（#899）。
-    pub(crate) stop_service: Option<InstallPlan>,
+    pub(crate) stop: Option<Vec<Op>>,
 }
 
 /// The inputs of [`plan_self_install`]: every value that needs the environment
@@ -850,8 +837,7 @@ pub(crate) fn plan_self_install(input: SelfInstallInputs<'_>) -> SelfInstallPlan
     };
     let service = register_service
         .then(|| service_plan(Action::Install, input.service_target, &layout, false));
-    let stop_service =
-        register_service.then(|| service_plan(Action::Stop, input.service_target, &layout, false));
+    let stop = register_service.then(|| stop_ops(input.service_target));
     SelfInstallPlan {
         install_root: input.install_root.to_path_buf(),
         target,
@@ -860,7 +846,7 @@ pub(crate) fn plan_self_install(input: SelfInstallInputs<'_>) -> SelfInstallPlan
         record_install_dir: input.record_install_dir,
         launcher,
         service,
-        stop_service,
+        stop,
     }
 }
 

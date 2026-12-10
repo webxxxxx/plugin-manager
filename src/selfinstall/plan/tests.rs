@@ -78,7 +78,11 @@ fn write_mode(plan: &InstallPlan, path: &Path) -> Option<u32> {
 }
 
 fn has_run(plan: &InstallPlan, argv: &[&str]) -> bool {
-    plan.ops.iter().any(|op| match op {
+    has_run_ops(&plan.ops, argv)
+}
+
+fn has_run_ops(ops: &[Op], argv: &[&str]) -> bool {
+    ops.iter().any(|op| match op {
         Op::Run {
             argv: candidate, ..
         } => candidate.as_slice() == strings(argv).as_slice(),
@@ -87,7 +91,11 @@ fn has_run(plan: &InstallPlan, argv: &[&str]) -> bool {
 }
 
 fn find_run<'a>(plan: &'a InstallPlan, prefix: &[&str]) -> Option<&'a Op> {
-    plan.ops.iter().find(|op| match op {
+    find_run_ops(&plan.ops, prefix)
+}
+
+fn find_run_ops<'a>(ops: &'a [Op], prefix: &[&str]) -> Option<&'a Op> {
+    ops.iter().find(|op| match op {
         Op::Run { argv, .. } => {
             argv.len() >= prefix.len()
                 && argv
@@ -602,12 +610,12 @@ fn the_self_install_plan_is_the_only_decision() {
         plain.service.is_some(),
         "a plain install registers a service"
     );
-    assert!(plain.stop_service.is_some());
+    assert!(plain.stop.is_some());
     assert!(plain.launcher.is_none());
 
     let manual = planned(true, false);
     assert!(manual.service.is_none(), "--manual registers nothing");
-    assert!(manual.stop_service.is_none());
+    assert!(manual.stop.is_none());
     let expected_launcher = root.join(launcher);
     assert_eq!(
         manual.launcher.as_deref(),
@@ -630,11 +638,10 @@ fn a_reinstall_stops_the_previous_service_without_uninstalling_it() {
         program: root.join(if cfg!(windows) { "svcd.exe" } else { "svcd" }),
         ..layout()
     };
-    let stop = stop_plan(Target::Scm);
-    assert_eq!(stop.action, Action::Stop);
-    assert!(has_run(&stop, &["sc", "stop", SCM_NAME]));
+    let stop = stop_ops(Target::Scm);
+    assert!(has_run_ops(&stop, &["sc", "stop", SCM_NAME]));
     assert!(
-        !has_run(&stop, &["sc", "delete", SCM_NAME]),
+        !has_run_ops(&stop, &["sc", "delete", SCM_NAME]),
         "a stop must leave the registration the install is about to reuse"
     );
 
@@ -656,14 +663,13 @@ fn every_target_stops_what_it_registered() {
         (Target::Procd, Some(&[PROCD_SCRIPT, "stop"][..])),
         (Target::Busybox, None),
     ] {
-        let plan = stop_plan(target);
-        assert_eq!(plan.action, Action::Stop, "{target}");
+        let ops = stop_ops(target);
         match expected {
             Some(prefix) => assert!(
-                find_run(&plan, prefix).is_some(),
+                find_run_ops(&ops, prefix).is_some(),
                 "{target} stops itself with {prefix:?}"
             ),
-            None => assert!(plan.ops.is_empty(), "{target} has no stop verb"),
+            None => assert!(ops.is_empty(), "{target} has no stop verb"),
         }
     }
 }

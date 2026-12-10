@@ -22,7 +22,7 @@ use crate::platform::paths::Paths;
 use crate::wire::control::channel;
 use crate::wire::message::tool::{tools_call_result, ToolReply};
 
-mod swap;
+pub(super) mod swap;
 
 pub(crate) use self::swap::cleanup_old_files;
 

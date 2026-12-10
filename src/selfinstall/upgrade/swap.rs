@@ -102,8 +102,16 @@ const RENAME_ATTEMPTS: u32 = 3;
 #[cfg(windows)]
 const RENAME_BACKOFF_MS: u64 = 100;
 
+/// 把 `staged` 放到 `target` 上；Windows 上运行中的映像先改名让开。
+///
+/// 自升级（#440）和 `--install` 覆盖安装（#899）共用这一份：两边都面对「目标
+/// 可能正在被跑」，两套写法迟早会分叉。
 #[cfg(windows)]
-fn replace_file(staged: &Path, target: &Path, name: &str) -> Result<(), String> {
+pub(in crate::selfinstall) fn replace_file(
+    staged: &Path,
+    target: &Path,
+    name: &str,
+) -> Result<(), String> {
     if !target.exists() {
         return fs::rename(staged, target)
             .map_err(|error| format!("cannot install {}: {}", name, error));
@@ -175,7 +183,11 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn replace_file(staged: &Path, target: &Path, _name: &str) -> Result<(), String> {
+pub(in crate::selfinstall) fn replace_file(
+    staged: &Path,
+    target: &Path,
+    _name: &str,
+) -> Result<(), String> {
     fs::rename(staged, target)
         .map_err(|error| format!("cannot install {}: {}", target.display(), error))
 }

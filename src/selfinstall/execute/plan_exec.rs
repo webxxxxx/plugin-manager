@@ -32,9 +32,6 @@ pub(super) fn dispatch(action: Action, args: &[String]) -> i32 {
     let plan = match action {
         Action::Install => install_plan(target, &layout),
         Action::Uninstall => uninstall_plan(target, &layout, request.purge),
-        // The CLI exposes install and uninstall; stop is a step `--install`
-        // runs on its own, not a command an operator asks for.
-        Action::Stop => return EXIT_USAGE,
     };
 
     if request.dry_run {
@@ -67,12 +64,16 @@ fn usage(action: Action) {
         Action::Uninstall => eprintln!(
             "usage: svcd uninstall-service [--target systemd|launchd|scm|busybox|procd] [--program <path>] [--purge] [--dry-run]"
         ),
-        Action::Stop => eprintln!("usage: svcd install-service|uninstall-service"),
     }
 }
 
 pub(super) fn execute(plan: &InstallPlan) -> Result<(), String> {
-    for op in &plan.ops {
+    execute_ops(&plan.ops)
+}
+
+/// 一串宿主操作按顺序执行。安装计划与「换映像前先停」共用这一条执行路径。
+pub(super) fn execute_ops(ops: &[Op]) -> Result<(), String> {
+    for op in ops {
         execute_op(op).map_err(|error| format!("{}: {}", describe(op), error))?;
     }
     Ok(())
