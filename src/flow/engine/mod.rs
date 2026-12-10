@@ -2096,6 +2096,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
 
     /// `iterate`：单帧循环。`until` 或 self-edge 的 `when` 二选一作为终止；
     /// self-edge 不进入准入/join，只在这里被消费。
+    #[allow(clippy::too_many_arguments)]
     fn recursion_iterate(
         &mut self,
         doc: &FlowDoc,
@@ -2168,6 +2169,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
 
     /// `recurse`：帧栈线性递归。`base` 命中返回 `base_out`；否则 body → next →
     /// 子帧 → combine。`/child/out` 只在 combine 可见。
+    #[allow(clippy::too_many_arguments)]
     fn recursion_recurse(
         &mut self,
         doc: &FlowDoc,
@@ -2202,7 +2204,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         Ok(NodeOutput { value, partial })
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     fn recurse_frame(
         &mut self,
