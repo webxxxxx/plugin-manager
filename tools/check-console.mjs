@@ -4248,8 +4248,13 @@ const CHECKS = [
         if (!nodes.includes(needle)) throw new Error("失败节点行没有重试入口: " + needle);
       }
       const retry = functionBody(page, "retryNodeButton");
-      for (const needle of ["ROW_ACTION_ICONS.retry", "run-node-retry", "confirmAction(", "'/retry'", "node: nodeId", "controlDone("]) {
+      for (const needle of ["ROW_ACTION_ICONS.retry", "run-node-retry", "retryRunFromNode(run, nodeId)"]) {
         if (!retry.includes(needle)) throw new Error("retryNodeButton lost " + needle);
+      }
+      // 动作本身抽到 retryRunFromNode，运行图的抽屉共用同一份（#906）。
+      const action = functionBody(page, "retryRunFromNode");
+      for (const needle of ["confirmAction(", "'/retry'", "node: nodeId", "controlDone("]) {
+        if (!action.includes(needle)) throw new Error("retryRunFromNode lost " + needle);
       }
       const icon = cssRule(page, ".run-node-retry");
       if (!icon || !/width:\s*24px/.test(icon) || !/border-radius:\s*7px/.test(icon)) {
@@ -4901,7 +4906,10 @@ const CHECKS = [
       return "a running run offers 暂停, a manually paused run offers 恢复, both through actRun, and the manual pause has its own panel";
     },
     mutate(page) {
-      return page.replace("actRun(run.run_id, 'pause')", "cancelRun(run)");
+      return page.replace(
+        "button('暂停运行', '', function () { actRun(run.run_id, 'pause'); })",
+        "button('暂停运行', '', function () { cancelRun(run); })",
+      );
     },
   },
   {
@@ -5377,7 +5385,7 @@ const CHECKS = [
     },
   },
   {
-    id: "run-graph-is-read-only",
+    id: "run-graph-controls-runs-without-editing",
     run(page) {
       const start = page.indexOf("// 只读运行图的 SVG 生成");
       const end = page.indexOf("})(typeof globalThis", start);
@@ -5389,16 +5397,60 @@ const CHECKS = [
       if (canvas.includes("fv4-node-tools") || canvas.includes("delete-selection")) {
         throw new Error("the run canvas kept an editing tool");
       }
-      const panel = functionBody(page, "renderRunGraphPanel");
-      if (panel.includes("retryNodeButton(") || panel.includes("flowPost(")) {
-        throw new Error("the read-only graph page kept a run write action");
+      // 图页可以操作 run（#906），但只能走弹框那套共享 helper。
+      const render = functionBody(page, "renderRunGraph");
+      if (!render.includes("frg-pause-action") || !render.includes("runGraphContinue()")) {
+        throw new Error("the pause hint has no 继续 / 审批 action");
       }
-      return "the run canvas renders read-only nodes without editor or run tools";
+      const cont = functionBody(page, "openRunContinue");
+      if (!cont.includes("pausePanel(run)")) {
+        throw new Error("the continue dialog does not reuse the pause form");
+      }
+      const panel = functionBody(page, "renderRunGraphPanel");
+      if (panel.includes("flowPost(")) {
+        throw new Error("the graph drawer posts its own control requests");
+      }
+      if (!panel.includes("retryRunFromNode(state.run, nodeId)")) {
+        throw new Error("a failed node cannot be retried from the graph");
+      }
+      return "the graph drives runs through the shared helpers and never edits the flow";
     },
     mutate(page) {
       return page.replace(
-        "function renderRunGraphPanel() {",
-        "function renderRunGraphPanel() { retryNodeButton(null, null);",
+        "  dialog.body.appendChild(pausePanel(run));",
+        "  dialog.body.appendChild(document.createElement('div'));",
+      );
+    },
+  },
+  {
+    id: "run-graph-actions-refresh-every-view",
+    run(page) {
+      for (const name of ["actRun", "controlDone", "controlFailed"]) {
+        const body = functionBody(page, name);
+        if (!body.includes("refreshRunGraph()")) {
+          throw new Error(name + " does not refresh the graph after acting");
+        }
+      }
+      const del = functionBody(page, "deleteRun");
+      if (!del.includes("closeRunGraph()")) {
+        throw new Error("deleting the open run leaves the graph on a missing run");
+      }
+      // 继续弹框是独立 DOM，图页轮询只重画标题与画布，不会把里面填了一半的
+      // 表单清掉。
+      const refresh = functionBody(page, "refreshRunGraph");
+      if (refresh.includes("RUN_CONTINUE")) {
+        throw new Error("the graph poll touches the continue dialog");
+      }
+      const actions = functionBody(page, "renderRunGraphActions");
+      if (!actions.includes("isTerminalStatus(run.status)")) {
+        throw new Error("the header actions ignore the run status");
+      }
+      return "acting on a run refreshes the graph and the continue form survives";
+    },
+    mutate(page) {
+      return page.replace(
+        "      if (RUN_GRAPH && RUN_GRAPH.id === run.run_id) closeRunGraph();",
+        "",
       );
     },
   },
@@ -5517,6 +5569,17 @@ const CHECKS = [
       }
       if (!rendered.html.includes("is-selected")) {
         throw new Error("the selected node is not marked");
+      }
+      // 选中用一圈细浅蓝，不靠浏览器默认的黑色 focus 框（#906）。
+      if (!rendered.html.includes("frg-select-ring")) {
+        throw new Error("the selected node has no light-blue ring");
+      }
+      const ring = cssRule(page, ".frg-select-ring");
+      if (!ring || !ring.includes("#a8c7ff")) {
+        throw new Error("the selection ring is not thin light blue");
+      }
+      if (!page.includes(".frg-node:focus { outline:none; }")) {
+        throw new Error("the black focus outline is still there");
       }
       if (!rendered.html.includes("frg-edge is-succeeded")) {
         throw new Error("the edge from the succeeded node is not green");

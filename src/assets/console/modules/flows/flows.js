@@ -1459,12 +1459,93 @@ function renderRunGraph() {
       ? '暂停：' + (PAUSE_TEXT[reason] || reason) +
         (state.run.pause_node ? ' · ' + state.run.pause_node : '')
       : '';
+    // 提示末尾直接给下一步动作（#906）：gate 是「审批」，其余暂停是「继续」。
+    if (reason && state.run && state.run.status === 'paused') {
+      const action = button(reason === 'gate' ? '审批' : '继续', 'frg-pause-action', function () {
+        runGraphContinue();
+      });
+          action.title = reason === 'gate'
+        ? '提交这次审批后继续'
+        : '继续这条暂停的运行';
+      pause.appendChild(action);
+    }
   }
   runGraphCanvasHtml(state);
   renderRunGraphCrumbs(state);
+  renderRunGraphActions(state);
   renderRunGraphPanel();
   if (state.selection) ensureRunGraphNodeVisible(state.selection);
 }
+
+/// 图页顶部与标题条上的操作（#906）。
+///
+/// 设计：状态徽标旁边只在暂停时出现「继续」，有表单就弹框填；暂停 / 取消 /
+/// 删除这类一次性动作放右侧动作组，和「定位 / 运行详情 / 关闭」同排。表单与
+/// 提交逻辑复用运行详情那份 `pausePanel`，只有一份实现。
+function renderRunGraphActions(state) {
+  const run = state.run;
+  const pauseBtn = document.getElementById('frgPauseBtn');
+  const cancelBtn = document.getElementById('frgCancelBtn');
+  const deleteBtn = document.getElementById('frgDeleteBtn');
+  if (pauseBtn) pauseBtn.hidden = !(run && run.status === 'running');
+  if (cancelBtn) cancelBtn.hidden = !(run && (run.status === 'running' || run.status === 'queued'));
+  if (deleteBtn) deleteBtn.hidden = !(run && isTerminalStatus(run.status));
+}
+
+/// 这次暂停是不是「有数据要填」：gate / 等数据 / 等信号 / 中断裁决 / journal 超限。
+function hasPauseForm(run) {
+  if (!run || run.status !== 'paused') return false;
+  return run.pause_reason === 'gate' ||
+    run.pause_reason === 'wait_input' ||
+    run.pause_reason === 'wait' ||
+    run.pause_reason === 'interrupted' ||
+    run.pause_reason === 'journal_limit';
+}
+
+function runGraphContinue() {
+  const state = RUN_GRAPH;
+  const run = state && state.run;
+  if (!run) return;
+  if (!hasPauseForm(run)) {
+    actRun(run.run_id, 'continue');
+    return;
+  }
+  openRunContinue(run);
+}
+
+/// 「继续」弹框：复用运行详情的暂停面板（表单 + 提交动作），提交后图自动刷新。
+function openRunContinue(run) {
+  if (RUN_CONTINUE && RUN_CONTINUE.active) RUN_CONTINUE.close();
+  const dialog = openDialog({
+    title: '继续运行',
+    hint: 'run ' + run.run_id + (run.pause_node ? ' 停在节点 ' + run.pause_node : ' 已暂停') + '，填好后提交即可继续。',
+    className: 'run-continue-dialog',
+    width: '560px',
+    onClose: function () {
+      if (RUN_CONTINUE && RUN_CONTINUE.close === dialog.close) RUN_CONTINUE = null;
+    }
+  });
+  dialog.body.appendChild(pausePanel(run));
+  dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
+  RUN_CONTINUE = { active: true, close: dialog.close };
+}
+
+function runGraphPause() {
+  const run = RUN_GRAPH && RUN_GRAPH.run;
+  if (run) actRun(run.run_id, 'pause');
+}
+
+function runGraphCancel() {
+  const run = RUN_GRAPH && RUN_GRAPH.run;
+  if (run) cancelRun(run);
+}
+
+function runGraphDelete() {
+  const run = RUN_GRAPH && RUN_GRAPH.run;
+  if (run) deleteRun(run);
+}
+
+let RUN_CONTINUE = null;
 
 /// 当前的观察位置：路径与帧号。
 function runGraphView() {
@@ -1840,9 +1921,16 @@ function renderRunGraphPanel() {
     if (typeof frame === 'number') title.appendChild(flowTag(deepest.id + ' 第 ' + frame + ' 次', 'off'));
   }
   head.appendChild(title);
-  // 复合节点：能进到里面看，或跳到它的子 run（#902）。放在标题栏，点开节点
-  // 抽屉就能看见下一步往哪走。
-  if (definitionNode && window.FlowRunCanvas.drillable(definitionNode)) {
+  // 失败节点：图页里直接重试，不用回弹框（#906）。
+  if (node && node.state === 'failed' && state.run) {
+    const retry = button('从这个节点重试', 'ghost', function () {
+      retryRunFromNode(state.run, nodeId);
+    });
+    retry.title = '从 ' + nodeId + ' 继续：重跑它和下游，已成功的节点不重跑';
+    const actions = flowEl('div', 'frg-side-actions');
+    actions.appendChild(retry);
+    head.appendChild(actions);
+  } else if (definitionNode && window.FlowRunCanvas.drillable(definitionNode)) {
     const actions = flowEl('div', 'frg-side-actions');
     if (definitionNode.kind === 'subflow') {
       const open = button('打开子 run', 'ghost', function () { openRunGraphChild(definitionNode); });
@@ -2057,6 +2145,7 @@ function actRun(runId, kind) {
     // refreshRuns 会顺带刷新详情与运行记录（都只在打开时发请求）。
     refreshRuns();
     refreshRunDialog();
+    refreshRunGraph();
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
     toast(label + '失败：' + error.message, 'err');
@@ -2840,12 +2929,14 @@ function controlDone(message) {
   toast(message, 'ok');
   refreshRuns();
   refreshRunDialog();
+  refreshRunGraph();
 }
 
 function controlFailed(prefix, error) {
   if (String(error.message) === '需要登录') return;
   runError(prefix + '：' + error.message);
   refreshRunDialog();
+  refreshRunGraph();
 }
 
 function waitIdOf(run) {
@@ -2983,6 +3074,7 @@ function deleteRun(run) {
     flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id), undefined, 'DELETE').then(function () {
       toast('已删除 run ' + run.run_id, 'ok');
       if (RUN_DIALOG && RUN_DIALOG.run && RUN_DIALOG.run.run_id === run.run_id) RUN_DIALOG.dialog.close();
+      if (RUN_GRAPH && RUN_GRAPH.id === run.run_id) closeRunGraph();
       refreshRuns();
     }).catch(function (error) { controlFailed('删除失败', error); });
   });
@@ -3127,24 +3219,31 @@ function openOutputDialog(title, text) {
 
 // 失败节点重试（#829）：同一 run 从该节点继续，复用已成功节点的输出；只对
 // failed run 的顶层失败节点给入口，嵌套节点的错误由后端拒绝。
+/// 从失败节点继续同一条 run；弹框的节点行与运行图的抽屉共用这一份。
+function retryRunFromNode(run, nodeId, options) {
+  const settings = options || {};
+  const ask = settings.confirm === false
+    ? Promise.resolve(true)
+    : confirmAction({
+      title: '从失败节点重试？',
+      message: 'run ' + run.run_id + ' 会从节点 ' + nodeId + ' 继续：重跑该节点及其下游，已成功的节点不重跑。',
+      confirmLabel: '重试'
+    });
+  ask.then(function (ok) {
+    if (!ok) return;
+    flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/retry', { node: nodeId }).then(function () {
+      controlDone('已重试节点 ' + nodeId);
+    }).catch(function (error) { controlFailed('重试失败', error); });
+  });
+}
+
 function retryNodeButton(run, nodeId) {
   const retry = flowEl('button', 'run-node-retry');
   retry.innerHTML = ROW_ACTION_ICONS.retry;
   retry.type = 'button';
   retry.title = '从这个失败节点继续执行';
   retry.setAttribute('aria-label', '重试');
-  retry.onclick = function () {
-    confirmAction({
-      title: '从失败节点重试？',
-      message: 'run ' + run.run_id + ' 会从节点 ' + nodeId + ' 继续：重跑该节点及其下游，已成功的节点不重跑。',
-      confirmLabel: '重试'
-    }).then(function (ok) {
-      if (!ok) return;
-      flowPost('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/retry', { node: nodeId }).then(function () {
-        controlDone('已重试节点 ' + nodeId);
-      }).catch(function (error) { controlFailed('重试失败', error); });
-    });
-  };
+  retry.onclick = function () { retryRunFromNode(run, nodeId); };
   return retry;
 }
 
