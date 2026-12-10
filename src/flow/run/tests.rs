@@ -50,6 +50,9 @@ fn started(node: &str, attempt: u32) -> EventKind {
         input: None,
         input_blob: None,
         input_preview: None,
+        frame: None,
+        frame_blob: None,
+        frame_preview: None,
     })
 }
 
@@ -718,6 +721,9 @@ fn input_previews_share_the_view_frame_budget() {
                 input: None,
                 input_blob: Some(blob.clone()),
                 input_preview: Some(preview.clone()),
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
         ));
     }

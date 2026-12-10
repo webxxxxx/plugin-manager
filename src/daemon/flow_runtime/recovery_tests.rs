@@ -242,6 +242,9 @@ fn a_child_of_a_terminal_parent_is_failed_parent_gone() {
                     input: None,
                     input_blob: None,
                     input_preview: None,
+                    frame: None,
+                    frame_blob: None,
+                    frame_preview: None,
                 }),
                 AT,
             )

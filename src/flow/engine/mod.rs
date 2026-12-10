@@ -35,6 +35,8 @@ use super::doc::{
     Edge, EdgeOn, Effect, FlowDoc, Graph, HumanNode, Join, Node, OnError, OnTimeout, RecursionDecl,
     RecursionMode, RecursionNode, RegionMode, RegionNode, SubflowNode, TaskNode, WaitFor, WaitNode,
 };
+use frame::Frame;
+
 use super::event::{
     EventKind, NodeAttemptFailed, NodeFailed, NodeRecovered, NodeSkipped, NodeStarted,
     NodeSucceeded, RecoveryAction, RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
@@ -1235,25 +1237,10 @@ fn graph_has_pause(graph: &Graph) -> bool {
     })
 }
 
-/// 表达式作用域里的节点值 + 区域变量。
-#[derive(Clone)]
-struct Frame {
-    input: Value,
-    params: Value,
-    consts: BTreeMap<String, Value>,
-    item: Option<Value>,
-    index: Option<usize>,
-    state: Option<Value>,
-    /// recursion 帧上下文：`/frame/input`、`/frame/output`、`/frame/depth`。
-    frame: Option<Value>,
-    /// recursion 的最终结果：`/result`，只在 `out` 里可见。
-    result: Option<Value>,
-    /// recurse 的子帧结果：`/child/out`，只在 `combine` 里可见。
-    child: Option<Value>,
-}
-
 /// 递归深度的默认上限（文档未声明时）；档位夹取仍以 `Caps::max_depth` 为准。
 const DEFAULT_RECURSION_MAX_DEPTH: u32 = 64;
+
+mod frame;
 
 struct Engine<'a, R: CapabilityRouter> {
     log: &'a mut RunLog,
@@ -1708,8 +1695,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     partial: false,
                 })
             }
-            Node::Human(_) => self.exec_human(node, admission),
-            Node::Wait(_) => self.exec_wait(doc, node, admission),
+            Node::Human(_) => self.exec_human(node, frame, admission),
+            Node::Wait(_) => self.exec_wait(doc, node, frame, admission),
             Node::Region(region) => {
                 self.exec_region(doc, prepared, region, frame, nodes, admission)
             }
@@ -1725,14 +1712,19 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         }
     }
 
-    fn exec_human(&mut self, node: &Node, admission: Value) -> Result<NodeOutput, NodeError> {
+    fn exec_human(
+        &mut self,
+        node: &Node,
+        frame: &Frame,
+        admission: Value,
+    ) -> Result<NodeOutput, NodeError> {
         let Node::Human(human) = node else {
             return Err(NodeError::Fatal(EngineError::Invalid(
                 "exec_human 收到的不是 human".into(),
             )));
         };
         let id = human.common.id.clone();
-        let attempt = self.start_node(&id, admission, None)?;
+        let attempt = self.start_node(&id, admission, None, Some(frame))?;
         let event = self.event_id(&id);
         let wait_id = format!("{event}#{attempt}");
         let deadline_ms = human.timeout_secs.map(|secs| {
@@ -1756,6 +1748,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         &mut self,
         doc: &FlowDoc,
         node: &Node,
+        frame: &Frame,
         admission: Value,
     ) -> Result<NodeOutput, NodeError> {
         let Node::Wait(wait) = node else {
@@ -1764,7 +1757,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             )));
         };
         let id = wait.common.id.clone();
-        let attempt = self.start_node(&id, admission, None)?;
+        let attempt = self.start_node(&id, admission, None, Some(frame))?;
         let event = self.event_id(&id);
         let wait_id = format!("{event}#{attempt}");
         match &wait.wait_for {
@@ -1804,7 +1797,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         nodes: &BTreeMap<String, Value>,
         admission: Value,
     ) -> Result<NodeOutput, NodeError> {
-        self.start_node(&region.common.id, admission, None)?;
+        self.start_node(&region.common.id, admission, None, Some(frame))?;
         let result = match region.mode {
             RegionMode::Sequence | RegionMode::Parallel => {
                 self.region_once(doc, prepared, region, frame, nodes)
@@ -2051,7 +2044,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             eval(&recursion.input, frame, nodes, None, &self.eval_limits)
         };
         let recorded = initial.as_ref().ok().cloned();
-        self.start_node(&id, admission, recorded)?;
+        self.start_node(&id, admission, recorded, Some(frame))?;
         let initial = match initial {
             Ok(value) => value,
             Err(failure) => {
@@ -2437,7 +2430,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Some(child) => (child.attempt, Some(child.run_id)),
                 None => {
                     let recorded = input.as_ref().ok().cloned();
-                    (self.start_node(&id, admission.clone(), recorded)?, None)
+                    (
+                        self.start_node(&id, admission.clone(), recorded, Some(frame))?,
+                        None,
+                    )
                 }
             };
             let input = match input {
@@ -2756,6 +2752,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         id: &str,
         admission: Value,
         input: Option<Value>,
+        frame: Option<&Frame>,
     ) -> Result<u32, NodeError> {
         let event = self.event_id(id);
         let attempt = next_attempt(self.log, &event);
@@ -2767,6 +2764,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 input,
                 input_blob: None,
                 input_preview: None,
+                frame: frame.and_then(Frame::context),
+                frame_blob: None,
+                frame_preview: None,
             }),
             self.clock.now_ms(),
         )?;
@@ -3034,6 +3034,9 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 input,
                 input_blob: None,
                 input_preview: None,
+                frame: self.frame.context(),
+                frame_blob: None,
+                frame_preview: None,
             }),
             self.clock.now_ms(),
         )?;

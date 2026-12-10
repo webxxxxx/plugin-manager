@@ -5771,6 +5771,38 @@ const CHECKS = [
     },
   },
   {
+    id: "the-input-tab-reads-the-recorded-dispatch-context",
+    run(page) {
+      // journal 记了 /frame、/item、/index（#913）：面板必须先看 node.frame，
+      // 而不是一律回「本轮循环上下文没有记录」。
+      const source = functionBody(page, "pointerSource");
+      if (!source.includes("nodeView.frame !== undefined")) {
+        throw new Error("the input tab ignores the recorded dispatch context");
+      }
+      if (!source.includes("frame_preview")) {
+        throw new Error("a blob-backed context shows no preview");
+      }
+      if (!source.includes("旧 journal")) {
+        throw new Error("an old run is not distinguished from a missing record");
+      }
+      const inputs = functionBody(page, "inputSources");
+      if (!inputs.includes("nodeView")) {
+        throw new Error("inputSources does not pass the node view");
+      }
+      const tab = functionBody(page, "inputTabBody");
+      if (!tab.includes("definitionNode, node)")) {
+        throw new Error("the input tab does not pass the node view");
+      }
+      return "the input tab resolves /frame, /item, /index from the journal";
+    },
+    mutate(page) {
+      return page.replace(
+        "      var context = nodeView && nodeView.frame !== undefined ? nodeView.frame : null;",
+        "      var context = null;",
+      );
+    },
+  },
+  {
     id: "a-list-row-is-never-an-unchanged-projection",
     run(page) {
       // 运行记录的行是列表投影（没有 nodes）：打开图的第一帧不能因为

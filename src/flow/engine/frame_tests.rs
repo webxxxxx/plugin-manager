@@ -419,6 +419,9 @@ fn a_crash_before_the_pause_event_repauses_the_human_node() {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
@@ -869,6 +872,9 @@ fn a_child_interrupted_crash_is_decided_through_the_parent() {
                     input: None,
                     input_blob: None,
                     input_preview: None,
+                    frame: None,
+                    frame_blob: None,
+                    frame_preview: None,
                 }),
                 AT,
             )
@@ -934,6 +940,9 @@ fn a_crashed_subflow_is_unsafe_and_waits_for_a_decision() {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
@@ -1056,6 +1065,60 @@ fn a_subflow_inside_a_map_body_gets_one_child_per_item() {
         assert_eq!(child.status, RunStatus::Succeeded);
         assert_eq!(child.output, Some(json!({"v": expected})));
     }
+}
+
+/// 派发上下文进 journal（#913）：map 里的 value 节点要记下 `/item` 与 `/index`，
+/// 根层节点什么都不记——运行图的输入页靠它显示真实值，而不是显示时现推。
+#[test]
+fn a_value_node_inside_a_map_records_its_dispatch_context() {
+    let (parent, plan) = doc(
+        json!([{
+            "id": "m",
+            "kind": "region",
+            "mode": "map",
+            "over": {"$from": "/input/items"},
+            "body": {
+                "nodes": [{"id": "v", "kind": "value", "out": {"v": {"$from": "/item"}}}],
+                "edges": []
+            }
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = RunLog::create(
+        &store,
+        "r-ctx",
+        RunQueued {
+            flow: "demo".into(),
+            version: "1.0.0".into(),
+            input: Some(json!({"items": ["a", "b"]})),
+            params: None,
+            trigger: None,
+            bindings: None,
+            parent: None,
+        },
+        AT,
+    )
+    .expect("run log");
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    drive(&mut log, &parent, &plan, &mut set, &mut env).expect("run");
+    let view = crate::flow::runlog::replay(&store, "r-ctx").expect("view");
+    // `/index` 是表达式里那个 0 起的序号（与 map 的语义一致），帧号另算。
+    for (node, item, index) in [("m#1/v", "a", 0), ("m#2/v", "b", 1)] {
+        let seen = view.nodes.get(node).expect(node);
+        assert_eq!(
+            seen.frame,
+            Some(json!({"item": item, "index": index})),
+            "{node} 的派发上下文"
+        );
+    }
+    // 根层的区域节点自身没有上下文：不写空对象。
+    assert!(view.nodes["m"].frame.is_none());
 }
 
 /// N10：depth=2 的 region 里 human 超时 `fail`。暂停点带正确 deadline，

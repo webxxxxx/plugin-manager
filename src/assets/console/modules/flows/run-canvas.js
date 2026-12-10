@@ -495,7 +495,7 @@
   /// 「它读到了什么」：`/nodes/<id>/out/...` 用同一帧的节点输出解析，
   /// `/input`、`/params` 取 run 起点，`/frame/*`、`/item`、`/index` 这些本轮
   /// 循环上下文 run 视图里没有，只能说明未记录（#903）。
-  function pointerSource(run, definition, path, iteration, pointer) {
+  function pointerSource(run, definition, path, iteration, pointer, nodeView) {
     var text = String(pointer == null ? '' : pointer);
     var source = { pointer: text };
     var parts = text.split('/').filter(function (part) { return part !== ''; });
@@ -565,8 +565,29 @@
     }
     if (root === 'frame' || root === 'item' || root === 'index' || root === 'state' ||
         root === 'result' || root === 'child') {
+      // journal 在派发时记下了 `frame` / `item` / `index`（#913）：优先用真实值；
+      // 大上下文转 blob 时只剩预览，旧 run 则确实没有记录。
+      var context = nodeView && nodeView.frame !== undefined ? nodeView.frame : null;
+      if (context && typeof context === 'object' && Object.prototype.hasOwnProperty.call(context, root)) {
+        var base = context[root];
+        var restPath = parts.slice(1).join('/');
+        var resolved = valueAtPath(base, restPath);
+        source.label = text;
+        if (resolved === undefined) {
+          source.note = '记录的上下文里没有这个路径';
+          return source;
+        }
+        source.value = resolved;
+        return source;
+      }
+      if (nodeView && nodeView.frame_preview) {
+        source.label = text;
+        source.note = '上下文在 blob 里，这里只留预览';
+        source.value = nodeView.frame_preview;
+        return source;
+      }
       source.label = text;
-      source.note = '本轮循环上下文没有记录（run 视图不含 frame / item / index）';
+      source.note = '这条 run 没有记录本轮的 frame / item / index（旧 journal）';
       return source;
     }
     if (root === 'acc') {
@@ -580,12 +601,12 @@
   }
 
   /// 一个没有 `in` 的节点读到的上游值：`{ sources, pointers }`。
-  function inputSources(run, definition, path, iteration, node) {
+  function inputSources(run, definition, path, iteration, node, nodeView) {
     if (!node) return { sources: [], pointers: [] };
     var mapping = node.out !== undefined ? node.out : (node.for !== undefined ? node.for : node.value);
     var pointers = collectPointers(mapping, []);
     var sources = pointers.map(function (pointer) {
-      return pointerSource(run, definition, path, iteration, pointer);
+      return pointerSource(run, definition, path, iteration, pointer, nodeView);
     });
     return { sources: sources, pointers: pointers };
   }

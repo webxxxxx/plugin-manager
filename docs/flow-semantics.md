@@ -113,6 +113,11 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 - 每条 run 一个或多个 append-only 事件段（`<data>/run/flow/<run>.journal.<seq>.jsonl`），
   加 `<run>.journal.meta` 与 `<run>.snapshot.<seq>.json`；单条事件上限由
   `flow_journal_max_event_bytes` 配置（默认 64 KiB，run 创建时写进 meta）。
+- 派发上下文（#913）：`node.started` 还记 `frame: {frame, item, index}`——递归帧的
+  `/frame`（含 `input`/`output`/`depth`）、map/loop 的 `/item` 与 `/index`，有几个
+  记几个；根层节点不写空对象。`value` / `wait` / `human` / `region` 没有 `in`，
+  它们读到的就是这几个根，运行图的输入页直接显示这份记录，不再按上游输出现推。
+  它和 `input` 走同一套内联/blob 预算（`frame` / `frame_blob` / `frame_preview`）。
 - 大对象 blob 投影（#798 / #897）：`node.started` 的输入、`node.succeeded` /
   `run.succeeded` 的输出序列化后超过 `flow_output_inline_bytes`（默认 8 KiB，
   0 = 一律 blob）时，完整值先写成内容寻址 blob

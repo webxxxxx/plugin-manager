@@ -105,6 +105,15 @@ pub struct NodeView {
     /// blob 投影时的输入预览。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_preview: Option<String>,
+    /// 派发时的求值上下文（`/frame`、`/item`、`/index`）；blob 投影时是 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Value>,
+    /// 上下文超过内联预算时的 blob 引用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_blob: Option<BlobRef>,
+    /// blob 投影时的上下文预览。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_preview: Option<String>,
     /// 未超内联上限时的完整输出；blob 投影时是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
@@ -312,6 +321,15 @@ impl RunView {
                 node.input_preview = Some(preview);
             }
         }
+        for node in self.nodes.values_mut() {
+            let Some(preview) = node.frame_preview.take() else {
+                continue;
+            };
+            if used + preview.len() <= budget {
+                used += preview.len();
+                node.frame_preview = Some(preview);
+            }
+        }
     }
 
     /// 列表投影：只留状态、暂停元数据、触发器与 blob 引用。
@@ -395,6 +413,14 @@ fn wire_node(node: &mut NodeView) {
         node.blob.as_ref(),
         &mut node.truncated,
     );
+    // 输入与派发上下文的预览同样是控制面文本：和输出一样只留前 500 字符，
+    // 完整值仍在 blob 里（#840 / #913）。
+    if let Some(preview) = node.input_preview.take() {
+        node.input_preview = Some(truncate_chars(&preview, WIRE_PREVIEW_CHARS));
+    }
+    if let Some(preview) = node.frame_preview.take() {
+        node.frame_preview = Some(truncate_chars(&preview, WIRE_PREVIEW_CHARS));
+    }
 }
 
 /// 大输出只留前 [`WIRE_PREVIEW_CHARS`] 个字符并标 `truncated`：run 视图与
