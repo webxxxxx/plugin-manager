@@ -860,6 +860,15 @@
     "src/wire/sse.rs": "wire",
     "src/wire/ws/accept.rs": "wire",
     "src/wire/ws/frame.rs": "wire",
-    "src/wire/ws/mod.rs": "wire"
+    "src/wire/ws/mod.rs": "wire",
+    "src/flow/engine/frame.rs": "flow",
+    "src/flow/engine/schema.rs": "flow",
+    "src/flow/engine/crash_tests.rs": "flow",
+    "src/flow/engine/map_tests.rs": "flow",
+    "src/flow/engine/pause_child_tests.rs": "flow",
+    "src/flow/runlog/started.rs": "flow",
+    "src/selfinstall/execute/replace.rs": "execute",
+    "src/selfinstall/plan/stop.rs": "plan",
+    "src/selfinstall/plan/tree.rs": "plan"
   }
 }

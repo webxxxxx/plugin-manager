@@ -303,40 +303,29 @@ impl RunView {
     /// 按需从 `/blobs/{digest}` 读回。只影响控制面投影，不改 journal 与恢复用的完整值。
     pub fn trim_previews(&mut self, budget: usize) {
         let mut used = self.preview.as_ref().map_or(0, String::len);
+        // 三类 preview 共用一份预算：输出、输入、派发上下文（先到先得）。
         for node in self.nodes.values_mut() {
-            let Some(preview) = node.preview.take() else {
-                continue;
-            };
-            if used + preview.len() <= budget {
-                used += preview.len();
-                node.preview = Some(preview);
-            }
+            Self::trim_one(&mut node.preview, budget, &mut used);
         }
         for node in self.nodes.values_mut() {
-            let Some(preview) = node.input_preview.take() else {
-                continue;
-            };
-            if used + preview.len() <= budget {
-                used += preview.len();
-                node.input_preview = Some(preview);
-            }
+            Self::trim_one(&mut node.input_preview, budget, &mut used);
         }
         for node in self.nodes.values_mut() {
-            let Some(preview) = node.frame_preview.take() else {
-                continue;
-            };
-            if used + preview.len() <= budget {
-                used += preview.len();
-                node.frame_preview = Some(preview);
-            }
+            Self::trim_one(&mut node.frame_preview, budget, &mut used);
         }
     }
 
-    /// 列表投影：只留状态、暂停元数据、触发器与 blob 引用。
-    ///
-    /// `flow.runs.list` 是 roster，不是详情：一页 `limit` 可到 1000，节点表、
-    /// input/params 与输出都会把 1 MiB 本机管理帧撑破。完整投影用
-    /// `flow.runs.get`（或具体 blob 端点）。
+    /// 预算够就留下这一条 preview，不够就丢掉（blob 引用仍在）。
+    fn trim_one(preview: &mut Option<String>, budget: usize, used: &mut usize) {
+        let Some(text) = preview.take() else {
+            return;
+        };
+        if *used + text.len() <= budget {
+            *used += text.len();
+            *preview = Some(text);
+        }
+    }
+
     pub fn trim_for_list(&mut self) {
         self.nodes.clear();
         self.input = None;

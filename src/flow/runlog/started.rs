@@ -44,7 +44,6 @@ pub(super) fn project(
         return Ok(kind);
     }
     // 内联放不下：两份都按 blob 重做（预算 0 = 一律写 blob），再看预览能不能塞进去。
-    let mut started = started;
     let mut budget = 0;
     started.input = fit_inline(
         input,
@@ -68,7 +67,7 @@ pub(super) fn project(
     if envelope.fits(&kind) {
         return Ok(kind);
     }
-    // 预览也放不下：只留 blob 引用。
+    // 预览也放不下：只留 blob 引用（blob 已写好，不必再写一次）。
     started.input_preview = None;
     started.frame_preview = None;
     Ok(EventKind::NodeStarted(started))

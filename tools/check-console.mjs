@@ -5805,12 +5805,15 @@ const CHECKS = [
   {
     id: "a-list-row-is-never-an-unchanged-projection",
     run(page) {
-      // 运行记录的行是列表投影（没有 nodes）：打开图的第一帧不能因为
-      // last_seq 相同就跳过渲染，否则画布停在全灰（#912）。
+      // 判定集中在 projectionUnchanged（#916）：列表行的 nodes 是空对象，不能算
+      // 完整投影；图页与运行详情都走这一条。
+      const body = functionBody(page, "projectionUnchanged");
+      if (!body.includes("Object.keys(previous.nodes).length > 0")) {
+        throw new Error("an empty node map counts as a complete projection");
+      }
       for (const name of ["refreshRunGraph", "refreshRunDialog"]) {
-        const body = functionBody(page, name);
-        if (!body.includes("Object.keys(previous.nodes).length > 0")) {
-          throw new Error(name + " treats an empty node map as a complete projection");
+        if (!functionBody(page, name).includes("projectionUnchanged(")) {
+          throw new Error(name + " does not use the shared projection check");
         }
       }
       return "list rows never count as an unchanged projection";
@@ -5826,16 +5829,17 @@ const CHECKS = [
     id: "run-detail-poll-does-not-clear-the-form",
     run(page) {
       const refresh = functionBody(page, "refreshRunDialog");
-      if (!refresh.includes("previous.last_seq === run.last_seq")) {
+      if (!refresh.includes("projectionUnchanged(")) {
         throw new Error("the run dialog rebuilds on every poll");
       }
       if (!refresh.includes("if (!unchanged)")) {
         throw new Error("the dialog does not skip an unchanged projection");
       }
-      if (!refresh.includes("JSON.stringify(previous.form || null)")) {
+      const shared = functionBody(page, "projectionUnchanged");
+      if (!shared.includes("JSON.stringify(previous.form || null)")) {
         throw new Error("a pause form arriving later does not rebuild the dialog");
       }
-      if (!refresh.includes("wait_id")) {
+      if (!shared.includes("wait_id")) {
         throw new Error("the dialog signature ignores the pause token");
       }
       return "the run dialog keeps a stable form while the poll runs";
@@ -5861,7 +5865,7 @@ const CHECKS = [
       }
       // 投影没变就不重画。
       const refresh = functionBody(page, "refreshRunGraph");
-      if (!refresh.includes("previous.last_seq === run.last_seq")) {
+      if (!refresh.includes("projectionUnchanged(")) {
         throw new Error("the poll redraws an unchanged projection");
       }
       if (!refresh.includes("if (unchanged) return;")) {
@@ -5914,7 +5918,7 @@ const CHECKS = [
         if (body.includes("RUN_DIALOG.")) {
           throw new Error(name + " still reads the run dialog directly");
         }
-        if (!body.includes("pausePanel")) {
+        if (!body.includes("panel")) {
           throw new Error(name + " does not take the pause panel");
         }
       }
@@ -6069,7 +6073,7 @@ const CHECKS = [
   {
     id: "run-graph-keeps-up-when-the-stream-stalls",
     run(page) {
-      const poll = functionBody(page, "startRunViewPoll");
+      const poll = functionBody(page, "startRunViewPoll") + functionBody(page, "tickRunViewPoll");
       if (!poll.includes("refreshRunGraph()") || !poll.includes("refreshRunDialog()")) {
         throw new Error("the fallback poll does not refresh both run views");
       }

@@ -127,13 +127,6 @@
     });
     return trail;
   }
-
-  /// 路径上会产出帧段的祖先。region 的 map/loop 模式和 recursion 都会给节点
-  /// key 加 `id#帧号`，所以不按 kind 猜，而是按 run 里出现过的帧段判断。
-  function frameAncestors(definition, path) {
-    return walkPath(definition, path);
-  }
-
   /// 路径上会产出帧段（`id#帧号`）的祖先：recursion，以及 map/loop 模式的
   /// region。面包屑的迭代选择器、抽屉的「第几次」、子 run id 的兜底都用它。
   function frameOwners(definition, path) {
@@ -186,7 +179,7 @@
   /// 本层 `id` 在当前路径 / 帧选择下的实例（可能多条：祖先选了「全部」时）。
   function instances(run, definition, path, iteration, id) {
     var nodes = (run && run.nodes) || {};
-    var ancestors = frameAncestors(definition, path);
+    var ancestors = walkPath(definition, path);
     var out = [];
     Object.keys(nodes).forEach(function (key) {
       var split = splitKey(key);
@@ -203,7 +196,7 @@
   /// （它自己的帧号不受选择约束，否则选择器只会剩一个选项）。
   function iterations(run, definition, path, iteration, recId) {
     var nodes = (run && run.nodes) || {};
-    var ancestors = frameAncestors(definition, path);
+    var ancestors = walkPath(definition, path);
     var owner = logicalId(recId);
     var seen = {};
     var out = [];
@@ -295,7 +288,7 @@
     } else {
       parts.push('已跑 ' + frames.length + ' 次');
       if (typeof node.max === 'number') parts.push('上限 ' + node.max + ' 次');
-      if (node.until !== undefined && node.until !== null) parts.push('结束条件 until 已满足');
+      if (node.until !== undefined && node.until !== null) parts.push('满足 until 即停');
     }
     return parts.join(' · ');
   }
