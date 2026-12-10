@@ -413,6 +413,169 @@
     return '';
   }
 
+  /// 从截断的预览文本里抠一个标量字段：预览被保留策略截断后不是合法 JSON，
+  /// 但 `"key": true` 这类片段通常还在。只认最后一层字段名，取不到就算了。
+  function loosePreviewValue(preview, rest) {
+    var parts = String(rest == null ? '' : rest).split('/').filter(function (part) { return part !== ''; });
+    var key = parts[parts.length - 1];
+    if (!key) return undefined;
+    var quoted = '"' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"';
+    var pattern = new RegExp(quoted + '\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|true|false|null|-?\\d+(?:\\.\\d+)?)');
+    var content = String(preview == null ? '' : preview);
+    var match = pattern.exec(content);
+    if (match) {
+      try {
+        return JSON.parse(match[1]);
+      } catch (_) {
+        return undefined;
+      }
+    }
+    // 字符串值本身把预览撑破了：把引号之后的内容原样给出（明显是截断的）。
+    var head = new RegExp(quoted + '\\s*:\\s*"').exec(content);
+    if (!head) return undefined;
+    var tail = content.slice(head.index + head[0].length);
+    return tail.length > 400 ? tail.slice(0, 400) + '…' : tail;
+  }
+
+  /// 收集一个值映射里所有 `$from` 指针（去重、保序）。
+  function collectPointers(mapping, out) {
+    var list = out || [];
+    if (mapping === null || mapping === undefined) return list;
+    if (Array.isArray(mapping)) {
+      mapping.forEach(function (item) { collectPointers(item, list); });
+      return list;
+    }
+    if (typeof mapping !== 'object') return list;
+    if (typeof mapping.$from === 'string') {
+      if (list.indexOf(mapping.$from) < 0) list.push(mapping.$from);
+      return list;
+    }
+    Object.keys(mapping).forEach(function (key) { collectPointers(mapping[key], list); });
+    return list;
+  }
+
+  /// 沿 `/a/b/0/c` 取一个 JSON 里的值；取不到返回 `undefined`。
+  function valueAtPath(value, rest) {
+    if (!rest) return value;
+    var current = value;
+    var parts = String(rest).split('/');
+    for (var index = 0; index < parts.length; index += 1) {
+      var key = parts[index];
+      if (key === '') continue;
+      if (current === null || current === undefined || typeof current !== 'object') return undefined;
+      if (Array.isArray(current)) {
+        var at = Number(key);
+        if (!Number.isInteger(at) || at < 0 || at >= current.length) return undefined;
+        current = current[at];
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(current, key)) return undefined;
+      current = current[key];
+    }
+    return current;
+  }
+
+  /// 一个 `$from` 指针指向的东西：能解析就带值，不能就带原因。
+  ///
+  /// `value` / `wait` / `human` / `region` 没有 `in`，面板要回答的其实是
+  /// 「它读到了什么」：`/nodes/<id>/out/...` 用同一帧的节点输出解析，
+  /// `/input`、`/params` 取 run 起点，`/frame/*`、`/item`、`/index` 这些本轮
+  /// 循环上下文 run 视图里没有，只能说明未记录（#903）。
+  function pointerSource(run, definition, path, iteration, pointer) {
+    var text = String(pointer == null ? '' : pointer);
+    var source = { pointer: text };
+    var parts = text.split('/').filter(function (part) { return part !== ''; });
+    var root = parts[0] || '';
+    if (root === 'nodes') {
+      var nodeId = parts[1] || '';
+      var rest = parts.slice(3).join('/');
+      var view = nodeAt(run, definition, path, iteration, nodeId);
+      source.label = nodeId + '.out' + (rest ? '.' + rest.replace(/\//g, '.') : '');
+      if (!view) {
+        source.note = '上游节点 ' + nodeId + ' 在本帧没有执行记录';
+        return source;
+      }
+      if (view.output === undefined) {
+        if (view.blob) {
+          source.note = '上游输出在 blob 里，按需展开';
+          return source;
+        }
+        if (view.preview) {
+          // 预览是完整输出的前缀：能解析就按路径取值，否则把开头原样给出来。
+          var parsed;
+          try {
+            parsed = JSON.parse(view.preview);
+          } catch (_) {
+            parsed = undefined;
+          }
+          var sliced = parsed === undefined ? undefined : valueAtPath(parsed, rest);
+          var loose = false;
+          if (sliced === undefined) {
+            sliced = loosePreviewValue(view.preview, rest);
+            loose = true;
+          }
+          if (sliced === undefined) {
+            source.note = '上游输出已按保留策略删除，保留的预览里取不到这个字段';
+            return source;
+          }
+          source.value = sliced;
+          source.note = loose
+            ? '上游输出已按保留策略删除，值取自保留的预览（可能被截断）'
+            : '上游输出已按保留策略删除，值取自保留的预览';
+          return source;
+        }
+        source.note = '上游节点 ' + nodeId + ' 没有输出记录';
+        return source;
+      }
+      var value = valueAtPath(view.output, rest);
+      if (value === undefined) {
+        source.note = '上游输出里没有这个路径';
+        return source;
+      }
+      source.value = value;
+      return source;
+    }
+    if (root === 'input') {
+      source.label = 'run input' + (parts.length > 1 ? '.' + parts.slice(1).join('.') : '');
+      var fromInput = valueAtPath(run && run.input, parts.slice(1).join('/'));
+      if (fromInput === undefined) source.note = 'run 起点没有这个字段';
+      else source.value = fromInput;
+      return source;
+    }
+    if (root === 'params') {
+      source.label = 'contract.params' + (parts.length > 1 ? '.' + parts.slice(1).join('.') : '');
+      var params = valueAtPath(run && run.params, parts.slice(1).join('/'));
+      if (params === undefined) source.note = '这条 run 没有这个参数';
+      else source.value = params;
+      return source;
+    }
+    if (root === 'frame' || root === 'item' || root === 'index' || root === 'state' ||
+        root === 'result' || root === 'child') {
+      source.label = text;
+      source.note = '本轮循环上下文没有记录（run 视图不含 frame / item / index）';
+      return source;
+    }
+    if (root === 'acc') {
+      source.label = '/acc';
+      source.note = 'reduce 的累加器：求值过程的内部变量，没有记录';
+      return source;
+    }
+    source.label = text;
+    source.note = '这个作用域没有记录在 run 视图里';
+    return source;
+  }
+
+  /// 一个没有 `in` 的节点读到的上游值：`{ sources, pointers }`。
+  function inputSources(run, definition, path, iteration, node) {
+    if (!node) return { sources: [], pointers: [] };
+    var mapping = node.out !== undefined ? node.out : (node.for !== undefined ? node.for : node.value);
+    var pointers = collectPointers(mapping, []);
+    var sources = pointers.map(function (pointer) {
+      return pointerSource(run, definition, path, iteration, pointer);
+    });
+    return { sources: sources, pointers: pointers };
+  }
+
   /// 这个节点点进去能不能继续走：region/recursion 有体内节点，subflow 有子 run。
   function drillable(node) {
     if (!node) return false;
@@ -537,6 +700,8 @@
     iterationText: iterationText,
     drillable: drillable,
     childRunId: childRunId,
-    eventKeyAt: eventKeyAt
+    eventKeyAt: eventKeyAt,
+    inputSources: inputSources,
+    collectPointers: collectPointers
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

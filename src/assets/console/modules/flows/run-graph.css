@@ -89,7 +89,7 @@ html.frg-open { overflow:hidden; }
 @keyframes frg-dash { to { stroke-dashoffset:-22; } }
 
 /* ---- 右侧节点抽屉 ------------------------------------------------------- */
-.frg-side { flex:0 0 388px; display:flex; flex-direction:column; min-height:0; background:var(--surface); border-left:1px solid var(--line); }
+.frg-side { flex:0 0 388px; display:flex; flex-direction:column; min-height:0; min-width:0; max-width:388px; background:var(--surface); border-left:1px solid var(--line); }
 .frg-side.hidden { display:none; }
 .frg-side-head { display:flex; align-items:center; gap:8px; padding:14px 16px 8px; }
 .frg-side-head .frg-icon { margin-left:8px; }
@@ -106,6 +106,13 @@ html.frg-open { overflow:hidden; }
 .frg-json { margin:0; font-family:var(--mono); font-size:11.5px; line-height:1.6; color:#243146; white-space:pre; overflow-wrap:normal; }
 .frg-note { margin:0; color:var(--faint); font-size:12px; line-height:1.6; }
 .frg-caption { margin:10px 0 4px; color:var(--muted); font-size:11.5px; font-weight:650; }
+.frg-sources { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.frg-source { border:1px solid var(--line-soft); border-radius:10px; padding:8px 10px; background:#fbfcff; }
+.frg-source-label { display:block; margin-bottom:4px; color:var(--brand); font-family:var(--mono); font-size:11.5px; overflow-wrap:anywhere; }
+.frg-source .frg-json { margin:0; max-height:200px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.frg-details { margin-top:14px; }
+.frg-details summary { cursor:pointer; color:var(--muted); font-size:11.5px; }
+.frg-details .frg-json { margin-top:6px; }
 .frg-side-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
 .frg-side-actions .ghost { height:26px; font-size:12px; }
 .frg-kv { display:grid; grid-template-columns:76px minmax(0,1fr); gap:6px 8px; margin:0; font-size:12px; }
