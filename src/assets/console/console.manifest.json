@@ -11,6 +11,7 @@
     "modules/base/logs.css",
     "modules/settings/settings.css",
     "modules/flows/flows.css",
+    "modules/flows/run-graph.css",
     "modules/editor-v4/editor.css",
     "modules/base/responsive.css"
   ],
@@ -30,6 +31,7 @@
     "modules/settings/settings.js",
     "modules/plugins/export.js",
     "modules/flows/flows.js",
+    "modules/flows/run-canvas.js",
     "modules/editor-v4/util.js",
     "modules/editor-v4/schema.js",
     "modules/editor-v4/mapping.js",

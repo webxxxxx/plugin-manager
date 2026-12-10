@@ -29,6 +29,9 @@ let FLOW_QUERY = '';
 // 能力目录只取一次；编辑器保存新能力后刷新页面即可，控制台不做后台重拉。
 let FLOW_TARGETS = null;
 let RUN_DIALOG = null;
+// 只读运行图：与运行详情弹框并列，从「运行记录」的行操作打开。
+let RUN_GRAPH = null;
+let RUN_GRAPH_BOUND = false;
 // 「运行记录」对话框：单独拉这个流的运行，不与列表那份 200 条共用。
 let RUN_HISTORY = null;
 let RUN_STREAM = null;
@@ -37,12 +40,12 @@ let FLOW_EVENTS_LIVE = false;
 const FLOW_RUN_LIMIT = 200;
 const RUN_STREAM_BACKOFF = [1000, 2000, 5000];
 const RUN_TAG = { queued:'warn', running:'info', paused:'warn', succeeded:'on', failed:'bad', cancelled:'off' };
-const NODE_TAG = { started:'info', succeeded:'on', failed:'bad', skipped:'off', pending:'warn', cancelled:'off' };
+const NODE_TAG = { started:'info', succeeded:'on', failed:'bad', skipped:'off', pending:'warn', cancelled:'off', idle:'off' };
 const RUN_STATE_TEXT = {
   queued: '排队中', running: '运行中', paused: '暂停', succeeded: '成功', failed: '失败', cancelled: '已取消'
 };
 const NODE_STATE_TEXT = {
-  started: '运行中', succeeded: '成功', failed: '失败', skipped: '跳过', pending: '待重试', cancelled: '已取消'
+  started: '运行中', succeeded: '成功', failed: '失败', skipped: '跳过', pending: '待重试', cancelled: '已取消', idle: '未执行'
 };
 const PAUSE_TEXT = {
   gate: '等待审批', wait_input: '等待填写表单', wait: '等待信号', interrupted: '中断待恢复', manual: '手动暂停',
@@ -1234,7 +1237,11 @@ function renderRunHistory() {
     const actions = flowEl('td');
     const buttons = flowEl('div', 'flow-actions');
     buttons.appendChild(rowActionButton({
-      icon: 'detail', label: '查看运行详情 ' + run.run_id, title: '查看详情',
+      icon: 'graph', label: '查看运行图 ' + run.run_id, title: '查看运行图',
+      run: function () { openRunGraph(run); }
+    }));
+    buttons.appendChild(rowActionButton({
+      icon: 'detail', label: '查看运行详情 ' + run.run_id, title: '查看运行详情',
       run: function () { openRunDetail(run.run_id); }
     }));
     const lifecycle = runLifecycle(run);
@@ -1262,6 +1269,475 @@ function renderRunHistory() {
   table.appendChild(body);
   state.box.appendChild(table);
 }
+
+// ---- 只读运行图（#898） ----------------------------------------------------
+//
+// 入口在「运行记录」的行操作：眼睛是运行详情弹框，图图标是这张只读图。图页
+// 不做任何写操作，只把定义画出来、按 run 状态着色、点节点看输入/输出；要
+// 审批/暂停/删除仍然回运行详情弹框。
+
+const RUN_GRAPH_ZOOM_MIN = 0.25;
+const RUN_GRAPH_ZOOM_MAX = 2.5;
+let RUN_GRAPH_DRAG = null;
+
+function openRunGraph(run) {
+  if (!run || !run.run_id) return;
+  // 运行详情弹框和运行图共用一条 run 事件流：先关掉另一侧，避免两条流。
+  if (RUN_DIALOG && RUN_DIALOG.active) RUN_DIALOG.close();
+  closeRunGraph();
+  const page = document.getElementById('flowRunGraph');
+  if (!page) return;
+  RUN_GRAPH = {
+    id: run.run_id,
+    flow: run.flow,
+    run: run,
+    definition: null,
+    selection: null,
+    tab: null,
+    viewport: { x: 20, y: 20, zoom: 1 },
+    boxes: null,
+    error: '',
+    refreshing: false
+  };
+  page.classList.remove('hidden');
+  document.documentElement.classList.add('frg-open');
+  bindRunGraphCanvas();
+  renderRunGraph();
+  loadRunGraphDefinition();
+  // 终态 run 不会再有事件，直接拉一次完整投影即可。
+  if (!isTerminalStatus(run.status)) startRunStream(run.run_id);
+  // 运行记录的行是列表投影（没有 nodes）；先拉一次完整投影，SSE 快照到了再覆盖。
+  refreshRunGraph();
+}
+
+function closeRunGraph() {
+  if (!RUN_GRAPH) return;
+  RUN_GRAPH = null;
+  RUN_GRAPH_DRAG = null;
+  stopRunStream();
+  const page = document.getElementById('flowRunGraph');
+  if (page) page.classList.add('hidden');
+  const side = document.getElementById('frgSide');
+  if (side) {
+    side.classList.add('hidden');
+    side.textContent = '';
+  }
+  document.documentElement.classList.remove('frg-open');
+}
+
+function openRunGraphDetail() {
+  if (!RUN_GRAPH) return;
+  const runId = RUN_GRAPH.id;
+  closeRunGraph();
+  openRunDetail(runId);
+}
+
+function loadRunGraphDefinition() {
+  const state = RUN_GRAPH;
+  if (!state || !state.flow) {
+    if (state) {
+      state.error = '这条运行没有流 id，读不到定义';
+      renderRunGraph();
+    }
+    return;
+  }
+  api('/api/v1/flows/' + encodeURIComponent(state.flow) + '/definition').then(function (record) {
+    if (!RUN_GRAPH || RUN_GRAPH !== state) return;
+    state.definition = record && record.definition !== undefined ? record.definition : record;
+    state.error = '';
+    renderRunGraph();
+    requestAnimationFrameSafe(function () {
+      if (RUN_GRAPH === state) fitRunGraph();
+    });
+  }).catch(function (error) {
+    if (!RUN_GRAPH || RUN_GRAPH !== state) return;
+    if (String(error.message) === '需要登录') return;
+    state.error = '定义读取失败：' + error.message;
+    renderRunGraph();
+  });
+}
+
+function refreshRunGraph() {
+  const state = RUN_GRAPH;
+  if (!state || state.refreshing) return Promise.resolve();
+  state.refreshing = true;
+  return api('/api/v1/runs/' + encodeURIComponent(state.id)).then(function (run) {
+    if (!RUN_GRAPH || RUN_GRAPH !== state || !run) return;
+    state.run = run;
+    mergeRunIntoList(run);
+    renderRunGraph();
+    if (isTerminalStatus(run.status)) stopRunStream();
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    if (!RUN_GRAPH || RUN_GRAPH !== state) return;
+    state.error = '运行刷新失败：' + error.message;
+    renderRunGraph();
+  }).finally(function () {
+    state.refreshing = false;
+  });
+}
+
+function requestAnimationFrameSafe(callback) {
+  if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(callback);
+  else setTimeout(callback, 0);
+}
+
+function runGraphViewportTransform(viewport) {
+  const target = viewport || RUN_GRAPH && RUN_GRAPH.viewport || { x: 0, y: 0, zoom: 1 };
+  return 'translate(' + target.x + ',' + target.y + ') scale(' + target.zoom + ')';
+}
+
+function applyRunGraphViewport() {
+  const group = document.getElementById('frgViewport');
+  if (group && RUN_GRAPH) group.setAttribute('transform', runGraphViewportTransform(RUN_GRAPH.viewport));
+}
+
+function runGraphCanvasHtml(state) {
+  const canvas = document.getElementById('frgCanvas');
+  const empty = document.getElementById('frgEmpty');
+  if (!canvas || !empty) return;
+  if (!state.definition) {
+    canvas.textContent = '';
+    empty.hidden = false;
+    empty.textContent = state.error || '正在加载运行图…';
+    return;
+  }
+  const rendered = window.FlowRunCanvas.render(state.definition, state.run, state.selection);
+  state.boxes = rendered.boxes;
+  canvas.innerHTML =
+    '<g id="frgViewport" transform="' + runGraphViewportTransform(state.viewport) + '">' + rendered.html + '</g>';
+  empty.hidden = !rendered.empty;
+  if (rendered.empty) empty.textContent = '这份定义还没有节点；运行记录仍然可以查看。';
+}
+
+function renderRunGraph() {
+  const state = RUN_GRAPH;
+  if (!state) return;
+  const flow = document.getElementById('frgFlow');
+  const version = document.getElementById('frgVersion');
+  const runId = document.getElementById('frgRunId');
+  const status = document.getElementById('frgStatus');
+  const time = document.getElementById('frgTime');
+  const error = document.getElementById('frgError');
+  if (flow) flow.textContent = state.flow || '--';
+  if (version) version.textContent = state.run && state.run.version ? 'v' + state.run.version : '';
+  if (runId) runId.textContent = state.id;
+  if (status) {
+    status.textContent = '';
+    status.appendChild(runStateTag(state.run || { status: 'queued' }));
+  }
+  if (time) {
+    time.textContent = state.run
+      ? (flowTime(state.run.queued_at) + ' · ' + flowDuration(state.run))
+      : '';
+  }
+  if (error) {
+    error.hidden = !state.error;
+    error.textContent = state.error || '';
+  }
+  const pause = document.getElementById('frgPause');
+  if (pause) {
+    const reason = state.run && state.run.pause_reason;
+    pause.hidden = !reason;
+    pause.textContent = reason
+      ? '暂停：' + (PAUSE_TEXT[reason] || reason) +
+        (state.run.pause_node ? ' · ' + state.run.pause_node : '')
+      : '';
+  }
+  runGraphCanvasHtml(state);
+  renderRunGraphPanel();
+  if (state.selection) ensureRunGraphNodeVisible(state.selection);
+}
+
+function runGraphNode(run, nodeId) {
+  const nodes = (run && run.nodes) || {};
+  if (nodes[nodeId]) return nodes[nodeId];
+  // 帧限定事件（loop#1/step）可能有多次执行；抽屉与画布一样取状态优先级
+  // 最高的一次，同优先级取 attempt 更大的，避免画布显示失败、抽屉显示第一轮成功。
+  let best = null;
+  let bestRank = -1;
+  let bestAttempt = -1;
+  Object.keys(nodes).forEach(function (id) {
+    if (logicalNodeId(id) !== nodeId) return;
+    const node = nodes[id];
+    const rank = window.FlowRunCanvas.stateRank(node.state);
+    const attempt = node.attempts || 0;
+    if (rank > bestRank || (rank === bestRank && attempt >= bestAttempt)) {
+      best = node;
+      bestRank = rank;
+      bestAttempt = attempt;
+    }
+  });
+  return best;
+}
+
+function definitionNodeById(definition, nodeId) {
+  const graph = (definition && definition.graph) || {};
+  function find(nodes) {
+    for (let index = 0; index < nodes.length; index += 1) {
+      const node = nodes[index];
+      if (node && node.id === nodeId) return node;
+      if (node && node.body && Array.isArray(node.body.nodes)) {
+        const found = find(node.body.nodes);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+  return find(Array.isArray(graph.nodes) ? graph.nodes : []);
+}
+
+function inputTabBody(container, run, nodeId, node, definition) {
+  if (!node) {
+    container.appendChild(flowEl('p', 'frg-note', '这个节点还没有执行。'));
+    return;
+  }
+  if (node.input !== undefined) {
+    container.appendChild(flowEl('pre', 'frg-json', JSON.stringify(node.input, null, 2)));
+    return;
+  }
+  if (node.input_blob) {
+    if (node.input_preview) container.appendChild(flowEl('pre', 'frg-json', node.input_preview));
+    const full = button('查看完整输入', 'ghost', function () {
+      openFullOutput(run, node.input_blob, '完整输入');
+    });
+    container.appendChild(full);
+    return;
+  }
+  if (node.state === 'idle' || !node.state) {
+    container.appendChild(flowEl('p', 'frg-note', '这个节点还没有执行。'));
+    return;
+  }
+  if (node.state === 'skipped') {
+    container.appendChild(flowEl('p', 'frg-note', '这个节点被跳过，没有输入。'));
+    return;
+  }
+  const definitionNode = definitionNodeById(definition, nodeId);
+  if (definitionNode && definitionNode.in !== undefined) {
+    container.appendChild(flowEl('p', 'frg-note', '这条运行没有可显示的输入（输入求值失败，或运行早于输入记录功能）。'));
+    return;
+  }
+  container.appendChild(flowEl('p', 'frg-note', '该节点类型没有输入映射。'));
+}
+
+function outputTabBody(container, run, nodeId, node) {
+  if (!node) {
+    container.appendChild(flowEl('p', 'frg-note', '这个节点还没有执行。'));
+    return;
+  }
+  if (!node.error && !node.pruned && !node.blob && !node.preview && node.output === undefined) {
+    container.appendChild(flowEl('p', 'frg-note', node.state === 'skipped' ? '这个节点被跳过，没有输出。' : '还没有输出。'));
+    return;
+  }
+  appendOutputBlocks(container, run, node, { nodeId: nodeId });
+  mountOutputClamps(container);
+}
+
+function executionTabBody(container, node) {
+  if (!node) {
+    container.appendChild(flowEl('p', 'frg-note', '这个节点还没有执行。'));
+    return;
+  }
+  const list = flowEl('dl', 'frg-kv');
+  const add = function (label, value) {
+    list.appendChild(flowEl('dt', null, label));
+    list.appendChild(flowEl('dd', null, value));
+  };
+  add('状态', NODE_STATE_TEXT[node.state] || node.state || '--');
+  add('尝试', node.attempts === undefined ? '--' : String(node.attempts));
+  if (node.error) add('错误', (node.error.class ? node.error.class + '：' : '') + (node.error.detail || ''));
+  if (node.pruned) add('输出', '已按保留策略删除');
+  if (node.blob && node.blob.bytes !== undefined) add('输出大小', node.blob.bytes + ' 字节');
+  container.appendChild(list);
+}
+
+function renderRunGraphPanel() {
+  const state = RUN_GRAPH;
+  const side = document.getElementById('frgSide');
+  if (!state || !side) return;
+  const nodeId = state.selection;
+  if (!nodeId) {
+    side.classList.add('hidden');
+    side.textContent = '';
+    return;
+  }
+  const node = runGraphNode(state.run, nodeId);
+  const nodeState = node ? node.state : 'idle';
+  side.classList.remove('hidden');
+  side.textContent = '';
+
+  const head = flowEl('div', 'frg-side-head');
+  const title = flowEl('div', 'frg-side-title');
+  title.appendChild(flowEl('strong', null, nodeId));
+  const definitionNode = definitionNodeById(state.definition, nodeId);
+  if (definitionNode) title.appendChild(flowTag(window.FlowRunCanvas.kindLabel(definitionNode.kind), 'off'));
+  head.appendChild(title);
+  const close = flowEl('button', 'frg-icon', '×');
+  close.type = 'button';
+  close.setAttribute('aria-label', '关闭节点详情');
+  close.onclick = function () { selectRunGraphNode(null); };
+  head.appendChild(close);
+  side.appendChild(head);
+
+  const meta = flowEl('div', 'frg-side-meta');
+  meta.appendChild(nodeStateTag({ state: nodeState }));
+  if (node && node.attempts !== undefined) meta.appendChild(flowEl('span', null, '尝试 ' + node.attempts + ' 次'));
+  side.appendChild(meta);
+
+  if (node && node.error) {
+    side.appendChild(flowEl('div', 'frg-side-error',
+      (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
+  }
+
+  const tab = state.tab || (nodeState === 'failed' ? 'input' : 'output');
+  const tabs = flowEl('div', 'frg-tabs');
+  [['输入', 'input'], ['输出', 'output'], ['执行', 'run']].forEach(function (pair) {
+    const buttonEl = flowEl('button', tab === pair[1] ? 'on' : '', pair[0]);
+    buttonEl.type = 'button';
+    buttonEl.onclick = function () { setRunGraphTab(pair[1]); };
+    tabs.appendChild(buttonEl);
+  });
+  side.appendChild(tabs);
+
+  const body = flowEl('div', 'frg-tab-body');
+  if (tab === 'input') inputTabBody(body, state.run, nodeId, node, state.definition);
+  else if (tab === 'run') executionTabBody(body, node);
+  else outputTabBody(body, state.run, nodeId, node);
+  side.appendChild(body);
+
+}
+
+function setRunGraphTab(tab) {
+  if (!RUN_GRAPH) return;
+  RUN_GRAPH.tab = tab;
+  renderRunGraphPanel();
+}
+
+function selectRunGraphNode(nodeId) {
+  if (!RUN_GRAPH) return;
+  const hadSelection = !!RUN_GRAPH.selection;
+  RUN_GRAPH.selection = nodeId || null;
+  RUN_GRAPH.tab = null;
+  renderRunGraph();
+  // 抽屉开关会改变画布宽度：重新适配一次，避免右侧节点被抽屉盖住。
+  if ((RUN_GRAPH.selection && !hadSelection) || (!RUN_GRAPH.selection && hadSelection)) {
+    requestAnimationFrameSafe(fitRunGraph);
+  }
+}
+
+function bindRunGraphCanvas() {
+  if (RUN_GRAPH_BOUND) return;
+  const canvas = document.getElementById('frgCanvas');
+  if (!canvas) return;
+  RUN_GRAPH_BOUND = true;
+  canvas.addEventListener('wheel', function (event) {
+    if (!RUN_GRAPH) return;
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    const viewport = RUN_GRAPH.viewport;
+    const factor = Math.exp(-event.deltaY * 0.0015);
+    const next = Math.max(RUN_GRAPH_ZOOM_MIN, Math.min(RUN_GRAPH_ZOOM_MAX, viewport.zoom * factor));
+    const ratio = next / viewport.zoom;
+    viewport.x = px - (px - viewport.x) * ratio;
+    viewport.y = py - (py - viewport.y) * ratio;
+    viewport.zoom = next;
+    applyRunGraphViewport();
+  }, { passive: false });
+
+  canvas.addEventListener('pointerdown', function (event) {
+    if (!RUN_GRAPH || event.button !== 0) return;
+    RUN_GRAPH_DRAG = {
+      x: event.clientX,
+      y: event.clientY,
+      ox: RUN_GRAPH.viewport.x,
+      oy: RUN_GRAPH.viewport.y,
+      moved: false
+    };
+    window.addEventListener('pointermove', onRunGraphPointerMove);
+    window.addEventListener('pointerup', onRunGraphPointerUp);
+  });
+
+  canvas.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const node = event.target && event.target.closest ? event.target.closest('[data-frg-node]') : null;
+    if (!node) return;
+    event.preventDefault();
+    selectRunGraphNode(node.getAttribute('data-frg-node'));
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (!RUN_GRAPH || event.key !== 'Escape') return;
+    if (RUN_GRAPH.selection) selectRunGraphNode(null);
+    else closeRunGraph();
+  });
+}
+
+function onRunGraphPointerMove(event) {
+  if (!RUN_GRAPH || !RUN_GRAPH_DRAG) return;
+  const drag = RUN_GRAPH_DRAG;
+  const dx = event.clientX - drag.x;
+  const dy = event.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+  RUN_GRAPH.viewport.x = drag.ox + dx;
+  RUN_GRAPH.viewport.y = drag.oy + dy;
+  applyRunGraphViewport();
+}
+
+function onRunGraphPointerUp(event) {
+  const drag = RUN_GRAPH_DRAG;
+  RUN_GRAPH_DRAG = null;
+  window.removeEventListener('pointermove', onRunGraphPointerMove);
+  window.removeEventListener('pointerup', onRunGraphPointerUp);
+  if (!RUN_GRAPH || !drag) return;
+  if (drag.moved) return;
+  const target = event.target;
+  const node = target && target.closest ? target.closest('[data-frg-node]') : null;
+  selectRunGraphNode(node ? node.getAttribute('data-frg-node') : null);
+}
+
+/// 打开节点抽屉后画布变窄：把选中的节点平移回可视区，不改变缩放。
+function ensureRunGraphNodeVisible(nodeId) {
+  const state = RUN_GRAPH;
+  const canvas = document.getElementById('frgCanvas');
+  if (!state || !canvas || !state.boxes || !state.boxes[nodeId]) return;
+  const box = state.boxes[nodeId];
+  const rect = canvas.getBoundingClientRect();
+  const viewport = state.viewport;
+  const margin = 24;
+  const left = viewport.x + box.x * viewport.zoom;
+  const top = viewport.y + box.y * viewport.zoom;
+  const right = left + box.w * viewport.zoom;
+  const bottom = top + box.h * viewport.zoom;
+  if (right > rect.width - margin) viewport.x -= right - (rect.width - margin);
+  if (left < margin) viewport.x += margin - left;
+  if (bottom > rect.height - margin) viewport.y -= bottom - (rect.height - margin);
+  if (top < margin) viewport.y += margin - top;
+  applyRunGraphViewport();
+}
+
+function fitRunGraph() {
+  const state = RUN_GRAPH;
+  const canvas = document.getElementById('frgCanvas');
+  if (!state || !canvas) return;
+  const boxes = state.boxes;
+  const bounds = boxes ? window.FlowRunCanvas.bounds(boxes) : null;
+  const rect = canvas.getBoundingClientRect();
+  if (!bounds || !rect.width || !rect.height) return;
+  const padding = 60;
+  const zoom = Math.max(
+    RUN_GRAPH_ZOOM_MIN,
+    Math.min(1.4, (rect.width - padding * 2) / bounds.w, (rect.height - padding * 2) / bounds.h)
+  );
+  state.viewport = {
+    zoom: zoom,
+    x: (rect.width - bounds.w * zoom) / 2 - bounds.x * zoom,
+    y: (rect.height - bounds.h * zoom) / 2 - bounds.y * zoom
+  };
+  applyRunGraphViewport();
+}
+
 
 // 单条暂停/恢复：运行记录与运行详情共用。
 function actRun(runId, kind) {
@@ -1670,6 +2146,7 @@ function submitRun(ui) {
 
 function openRunDetail(runId) {
   if (!runId) return;
+  if (RUN_GRAPH) closeRunGraph();
   if (RUN_DIALOG && RUN_DIALOG.active) RUN_DIALOG.close();
   stopRunStream();
   const dialog = openDialog({
@@ -2204,19 +2681,20 @@ function blobDigest(blob) {
   return String((blob && blob.id) || '').replace(/^sha256:/, '');
 }
 
-function openFullOutput(run, blob) {
+function openFullOutput(run, blob, label) {
+  const title = label || '完整输出';
   const digest = blobDigest(blob);
   if (!digest) return;
   api('/api/v1/runs/' + encodeURIComponent(run.run_id) + '/blobs/' + encodeURIComponent(digest)).then(function (value) {
     // blob 里的值可能是图片/视频 URL（#840）：大输出走 blob 以后也要能渲染，
     // 不能一律塞进 <pre>。
     if (mediaKindOf(value)) {
-      openContentValue('完整输出', value);
+      openContentValue(title, value);
       return;
     }
     const dialog = openDialog({
-      title: '完整输出',
-      hint: (blob.bytes || 0) + ' 字节（完整值只按需读取，列表里只保留 preview）。',
+      title: title,
+      hint: (blob.bytes || 0) + ' 字节（完整值只按需读取，视图里只保留 preview）。',
       className: 'run-dialog',
       width: '900px'
     });
@@ -2224,7 +2702,7 @@ function openFullOutput(run, blob) {
     dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
-    toast('完整输出读取失败：' + error.message, 'err');
+    toast(title + '读取失败：' + error.message, 'err');
   });
 }
 
@@ -2747,6 +3225,13 @@ function scheduleRunStream(state) {
   }, delay);
 }
 
+/// 同一条 run 事件流只服务一个视图：运行详情弹框或只读运行图。
+function activeRunView(runId) {
+  if (RUN_DIALOG && RUN_DIALOG.active && RUN_DIALOG.id === runId) return RUN_DIALOG;
+  if (RUN_GRAPH && RUN_GRAPH.id === runId) return RUN_GRAPH;
+  return null;
+}
+
 function handleRunFrame(state, frame) {
   let event = 'message';
   let data = '';
@@ -2765,15 +3250,21 @@ function handleRunFrame(state, frame) {
     return;
   }
   if (event === 'snapshot') {
-    if (RUN_DIALOG && RUN_DIALOG.active && RUN_DIALOG.id === state.id && parsed && parsed.run_id === state.id) {
+    const target = activeRunView(state.id);
+    if (!target || !parsed || parsed.run_id !== state.id) return;
+    if (target === RUN_DIALOG) {
       RUN_DIALOG.run = parsed;
       mergeRunIntoList(parsed);
       loadRunOrder(RUN_DIALOG, parsed.flow);
       renderRunDetail(parsed);
-      if (isTerminalStatus(parsed.status)) {
-        stopRunStream();
-        if (PAGE === 'flows') renderFlows();
-      }
+    } else {
+      RUN_GRAPH.run = parsed;
+      mergeRunIntoList(parsed);
+      renderRunGraph();
+    }
+    if (isTerminalStatus(parsed.status)) {
+      stopRunStream();
+      if (PAGE === 'flows') renderFlows();
     }
     return;
   }
@@ -2782,7 +3273,8 @@ function handleRunFrame(state, frame) {
   if (state.refresh) return;
   state.refresh = setTimeout(function () {
     state.refresh = null;
-    refreshRunDialog();
+    if (RUN_DIALOG && RUN_DIALOG.active && RUN_DIALOG.id === state.id) refreshRunDialog();
+    else if (RUN_GRAPH && RUN_GRAPH.id === state.id) refreshRunGraph();
   }, 350);
 }
 

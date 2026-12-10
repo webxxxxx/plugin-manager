@@ -106,7 +106,7 @@ impl RunLog {
     pub fn open(store: &JournalStore, run_id: &str) -> Result<RunLog, LogError> {
         let read = store.read(run_id)?;
         let view = rebuild(&read)?;
-        let inline_bytes = view.inline_output_bytes();
+        let inline_bytes = view.inline_payload_bytes();
         let writer = store.writer(run_id)?;
         Ok(RunLog {
             writer,
@@ -175,7 +175,7 @@ impl RunLog {
         );
         let mut next_view = self.view.clone();
         apply(&mut next_view, &candidate)?;
-        let new_inline = inline_output_bytes(&candidate.kind);
+        let new_inline = inline_payload_bytes(&candidate.kind);
         let event = self.writer.append(kind, epoch_ms)?;
         debug_assert_eq!(event, candidate);
         self.view = next_view;
@@ -591,7 +591,7 @@ fn project_node_recovered(
 }
 
 /// 事件里内联输出的序列化字节数；blob 投影的事件是 0。
-fn inline_output_bytes(kind: &EventKind) -> usize {
+fn inline_payload_bytes(kind: &EventKind) -> usize {
     match kind {
         EventKind::NodeStarted(started) => started.input.as_ref().map_or(0, serialized_len),
         EventKind::NodeSucceeded(succeeded) => succeeded.output.as_ref().map_or(0, serialized_len),
@@ -744,7 +744,7 @@ mod tests {
             log.view().nodes["n29"].blob.is_some(),
             "n29 超过视图总预算，应转 blob"
         );
-        assert!(log.view().inline_output_bytes() <= VIEW_INLINE_BUDGET_BYTES);
+        assert!(log.view().inline_payload_bytes() <= VIEW_INLINE_BUDGET_BYTES);
 
         // 转 blob 不丢数据：完整值能读回。
         let blob = log.view().nodes["n29"].blob.clone().expect("n29 blob");
@@ -753,7 +753,10 @@ mod tests {
 
         drop(log);
         let mut reopened = RunLog::open(&store, "run-1").expect("reopen");
-        assert_eq!(reopened.inline_bytes, reopened.view().inline_output_bytes());
+        assert_eq!(
+            reopened.inline_bytes,
+            reopened.view().inline_payload_bytes()
+        );
         succeed(&mut reopened, "n30", 20 * 1024);
         assert!(
             reopened.view().nodes["n30"].blob.is_some(),
@@ -825,7 +828,7 @@ mod tests {
             .read_blob_value("run-rec", &blob)
             .expect("读回恢复输出");
         assert_eq!(value["pad"].as_str().map(str::len), Some(20 * 1024));
-        assert_eq!(log.inline_bytes, log.view().inline_output_bytes());
+        assert_eq!(log.inline_bytes, log.view().inline_payload_bytes());
     }
 
     /// `run.succeeded` 的输出与节点输出共用同一份视图预算。
@@ -856,7 +859,7 @@ mod tests {
             .read_blob_value("run-out", &blob)
             .expect("读回 run 输出");
         assert_eq!(value["pad"].as_str().map(str::len), Some(20 * 1024));
-        assert_eq!(log.inline_bytes, view.inline_output_bytes());
+        assert_eq!(log.inline_bytes, view.inline_payload_bytes());
     }
 
     /// 节点输入超过单条事件上限时与输出同一套投影：完整值进 blob，事件只留
@@ -928,8 +931,8 @@ mod tests {
         assert!(view.nodes["n1"].input.is_some(), "第二个输入应内联");
         assert!(view.nodes["n2"].input.is_none(), "第三个输入超过视图预算");
         assert!(view.nodes["n2"].input_blob.is_some());
-        assert!(view.inline_output_bytes() <= VIEW_INLINE_BUDGET_BYTES);
-        assert_eq!(log.inline_bytes, view.inline_output_bytes());
+        assert!(view.inline_payload_bytes() <= VIEW_INLINE_BUDGET_BYTES);
+        assert_eq!(log.inline_bytes, view.inline_payload_bytes());
     }
 
     /// compact 把 `run.queued` 折叠掉后，`recover` 用 run id 前缀反推子 run

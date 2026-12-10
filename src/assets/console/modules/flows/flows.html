@@ -40,3 +40,40 @@
         <p class="muted">在 flows 目录里放一份 flow/2.0 定义，刷新之后就会出现在这里。</p>
       </div>
     </section>
+
+    <!-- 只读运行图：从「运行记录」里的图图标打开；与运行详情弹框并列，不替代它。 -->
+    <section class="run-graph hidden" id="flowRunGraph" role="dialog" aria-modal="true" aria-labelledby="frgFlow">
+      <header class="frg-head">
+        <div class="frg-title">
+          <strong class="frg-flow" id="frgFlow"></strong>
+          <span class="frg-version" id="frgVersion"></span>
+          <span class="frg-run" id="frgRunId"></span>
+          <span class="frg-status" id="frgStatus"></span>
+          <span class="frg-time" id="frgTime"></span>
+          <span class="frg-pause" id="frgPause" hidden></span>
+        </div>
+        <div class="frg-actions">
+          <button type="button" class="ghost frg-btn" onclick="fitRunGraph()" title="把视口拉回节点包围盒中心">定位</button>
+          <button type="button" class="ghost frg-btn" onclick="openRunGraphDetail()" title="打开这条 run 的运行详情">运行详情</button>
+          <button type="button" class="ghost frg-btn" onclick="closeRunGraph()" aria-label="关闭运行图">关闭</button>
+        </div>
+      </header>
+      <p class="frg-error" id="frgError" hidden></p>
+      <div class="frg-body">
+        <section class="frg-stage">
+          <svg class="frg-canvas" id="frgCanvas" width="100%" height="100%" role="img" aria-label="运行图"></svg>
+          <div class="frg-empty" id="frgEmpty">正在加载运行图…</div>
+          <div class="frg-legend" aria-label="运行状态图例">
+            <span class="frg-legend-title">图例</span>
+            <span class="frg-legend-item"><i class="is-succeeded"></i>成功</span>
+            <span class="frg-legend-item"><i class="is-failed"></i>失败</span>
+            <span class="frg-legend-item"><i class="is-started"></i>运行中</span>
+            <span class="frg-legend-item"><i class="is-pending"></i>待重试</span>
+            <span class="frg-legend-item"><i class="is-skipped"></i>跳过</span>
+            <span class="frg-legend-item"><i class="is-idle"></i>未执行</span>
+          </div>
+          <p class="frg-hint">点击节点查看输入 / 输出；滚轮缩放，拖动画布。</p>
+        </section>
+        <aside class="frg-side hidden" id="frgSide" aria-label="节点详情"></aside>
+      </div>
+    </section>

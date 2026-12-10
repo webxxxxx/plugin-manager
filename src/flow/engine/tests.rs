@@ -918,6 +918,81 @@ fn an_expression_that_exceeds_the_budget_fails_as_limit() {
 }
 
 #[test]
+fn a_task_input_eval_failure_still_records_started_then_failed() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "t",
+            "kind": "task",
+            "uses": "echo@1",
+            "in": {"v": {"$add": ["不是数字", 1]}}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(
+        &store,
+        Value::Null,
+        Some(bindings(&[("echo@1", "test:echo")])),
+    );
+    let mut set = ProviderSet::new();
+    set.insert(ScriptedProvider::replying(echo(), json!({})));
+    let mut clock = FakeClock::new(AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.error.as_ref().expect("error").class, "eval_failed");
+    assert_eq!(view.nodes["t"].state, crate::flow::run::NodeState::Failed);
+    assert_eq!(view.nodes["t"].input, None);
+    let events = store.read("r-1").expect("read").events;
+    let started = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventKind::NodeStarted(started) if started.node == "t" => Some(started),
+            _ => None,
+        })
+        .expect("node.started");
+    assert_eq!(started.input, None, "输入求值失败时不能伪造输入");
+}
+
+#[test]
+fn a_recursion_input_eval_failure_still_records_started_then_failed() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "r",
+            "kind": "recursion",
+            "mode": "iterate",
+            "in": {"v": {"$add": ["不是数字", 1]}},
+            "until": true,
+            "next": {},
+            "max": 1,
+            "body": {
+                "nodes": [{"id": "hold", "kind": "value", "out": {}}],
+                "edges": []
+            }
+        }]),
+        json!([{"from": "r", "to": "r"}]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, Value::Null, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.error.as_ref().expect("error").class, "eval_failed");
+    assert_eq!(view.nodes["r"].state, crate::flow::run::NodeState::Failed);
+    assert_eq!(view.nodes["r"].input, None);
+    let events = store.read("r-1").expect("read").events;
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.kind,
+            EventKind::NodeStarted(started) if started.node == "r" && started.input.is_none()
+        )),
+        "递归输入求值失败时仍要先落 node.started(input=None)"
+    );
+}
+
+#[test]
 fn other_expression_errors_stay_eval_failed() {
     let (doc, plan) = doc(
         json!([{
