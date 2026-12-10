@@ -59,11 +59,35 @@ Proposed（2026-12-11）。待实现。P1（安装包 ≤ 安装开始时可用�
 
 - 不再按 workload 分份额：一张单一表，值取 `min(协议天花板, 预算对应值)`；
   连接数仍由内存不变式求解。
-- 目标函数是「固定预算下并发最大」，所以每连接预留压到地板：
-  - `max_complete_body` 默认取地板（16 KiB），大 body 走既有的 spool 路径；
-  - `stream_buffer` 取小值（4–16 KiB）；
-  - 连接数按 `预算 / (max(body + stream, 80 KiB) + stream + 128 B)` 求解。
-- 4096 天花板在约 344 MiB 预算处先触顶；**抬天花板是独立决定**（fd / epoll /
+- 目标函数是「固定预算下并发最大」，但每连接成本有一个 80 KiB 的地板：
+
+  ```
+  per       = max(max_complete_body + stream_buffer, 80 KiB)
+  per_slot  = per + stream_buffer + 128 B
+  ```
+
+  所以 body 压到地板以下**不会**增加连接数，只会缩小功能上限：
+
+  | body / stream | per_slot | 每 MiB 预算的连接数 | 备注 |
+  |---|---|---|---|
+  | 16 KiB / 4 KiB | 84.1 KiB | ≈ 12 | 与 64 KiB 组相同，但 Complete 路由被砍 |
+  | 64 KiB / 16 KiB | 96.1 KiB | ≈ 10.6 | 仍在 80 KiB 地板内 |
+  | 512 KiB / 32 KiB（现 streaming，512 MiB 预算） | 576 KiB | ≈ 1.8 | 默认份额把并发压到约 900 |
+  | 8 MiB / 512 KiB（现 streaming，8 GiB 预算） | 8.5 MiB | ≈ 0.12 | 默认份额把并发压到约 1000 |
+
+- 取值：`max_complete_body = 80 KiB − stream_buffer`（`stream_buffer = 16 KiB`
+  时就是 64 KiB），这是「不抬高地板的最大值」；`stream_buffer` 取 16 KiB
+  （streaming）/ 8 KiB（interactive），它在地板里被计两次，16 KiB 仍只占 32 KiB。
+  不把它压到 4 KiB：那只多出约 24 KiB/连接，而 pc/server 的连接数本来就被 4096
+  天花板截住，换来的是每次写多几倍 syscall。
+- 功能性约束：`max_complete_body` 不是「内存阈值」，而是 `Body::Complete` 路由的
+  **硬上限**（现在只有 blob / file 分片上传的 `complete`，body 是分片清单）。
+  16 KiB 会在「512 MiB 文件按 1 MiB 分片」时直接 413（清单约 40 KiB）；64 KiB 够
+  到约 650 个分片。更大的清单需要改动路由的 body 策略（见 Open questions），不是
+  把连接预留放大。
+- `max_json_body`（预算 1/2048，4 KiB–64 MiB）与 `max_body`（wire 上限）**不参与**
+  容量模式的下调：JSON API 的请求体（flow 定义、设置）走它们，与每连接预留无关。
+- 4096 天花板在约 344–400 MiB 预算处先触顶；**抬天花板是独立决定**（fd / epoll /
   内核参数要单独验证），本 ADR 不承诺。容量模式先保证「在 4096 以内不因内存或
   默认份额提前截断」。
 - `blocking_threads` 是 HTTP 工作线程池的大小（[server.rs](../../src/server/http/server.rs)
@@ -71,10 +95,11 @@ Proposed（2026-12-11）。待实现。P1（安装包 ≤ 安装开始时可用�
 
 ### 3. workload 在 pc/server 只作模式
 
-- 只接受 `streaming` / `interactive`；切换面限定为约 8 个键：
+- 只接受 `streaming` / `interactive`；切换面限定为：
   `blocking_threads`、`max_streams`、`http_idle_timeout_secs`、
-  `max_complete_body_bytes`、`stream_buffer_bytes`、`max_body_bytes`、
-  `ws_inflight_bytes`、`max_connections_per_ip`。其余键不随 workload 变化。
+  `stream_buffer_bytes`、`ws_inflight_bytes`、`max_connections_per_ip`。
+  `max_complete_body` 固定在 64 KiB（见上），`max_json_body` / `max_body` 跟随预算，
+  都不随模式变化。
 - `workload = tiny` 在 pc/server 上不改变派生（按 interactive 走），启动报告记一条
   覆盖说明；不给 pc/server 增加第三种模式，也不因为小内存主机就自动降级。
 - 自动推导时：预算 ≤ edge 阈值 → `tiny`；其余按「长流多 / 交互多」无法从内存判断，
@@ -129,4 +154,6 @@ Proposed（2026-12-11）。待实现。P1（安装包 ≤ 安装开始时可用�
 - pc/server 的保留比例与最小值（provisional，待基准校准）。
 - 4096 连接天花板的验证与是否抬（fd / epoll / Windows IOCP 各自的上限）。
 - `blocking_threads` 上限 16 与核数的关系；单线程 server loop 是否成为下一个瓶颈。
+- blob / file 的 `complete` 是否从 `Body::Complete` 改成按月预算缩放的上限
+  （它本来就是 JSON），好让 `max_complete_body` 稳定停在 64 KiB。
 - 基准跑在哪些机器上、通过线怎么定（当前仓库的 perf 文档只覆盖 flow）。
