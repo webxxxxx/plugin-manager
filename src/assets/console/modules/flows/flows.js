@@ -1707,37 +1707,50 @@ function inputTabBody(container, run, nodeId, node, definition) {
     container.appendChild(flowEl('p', 'frg-note', '这条运行没有可显示的输入（输入求值失败，或运行早于输入记录功能）。'));
     return;
   }
-  // #902：`value` / `wait` / `human` / `region` 在 flow/2.0 里没有 `in` 映射，
-  // 空面板会让人以为输入丢了。这里把节点真正读的定义摆出来。
+  // #903：`value` / `wait` / `human` / `region` 在 flow/2.0 里没有 `in` 映射。
+  // 面板要回答的是「这个节点读到了什么」：把 `out` 里的 `$from` 指针按当前
+  // 帧解析成上游值；原始表达式收进折叠区，别让「定义」冒充「输入」。
   const kind = definitionNode && definitionNode.kind;
-  const detail =
-    kind === 'value' ? definitionNode.out
-      : kind === 'wait' ? definitionNode.for
-        : kind === 'human' ? (definitionNode.form || definitionNode.schema)
-          : kind === 'region'
-            ? {
-              mode: definitionNode.mode,
-              over: definitionNode.over,
-              until: definitionNode.until,
-              max: definitionNode.max
-            }
-            : undefined;
+  const mapping = definitionNode && (definitionNode.out !== undefined ? definitionNode.out : definitionNode.for);
+  if (mapping === undefined) {
+    container.appendChild(flowEl('p', 'frg-note', '该节点类型没有输入映射。'));
+    return;
+  }
+  const view = runGraphView();
+  const collected = window.FlowRunCanvas.inputSources(
+    run, definition, view.path, view.iteration, definitionNode);
   if (kind === 'value') {
-    container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按 out 求值，结果就是「输出」。'));
+    container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按 out 读取上游的值，结果就是「输出」。'));
   } else if (kind === 'wait') {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按等待声明挂起。'));
   } else if (kind === 'human') {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按表单 schema 收集值。'));
   } else if (kind === 'region') {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按区域声明调度体内的节点。'));
-  } else {
-    container.appendChild(flowEl('p', 'frg-note', '该节点类型没有输入映射。'));
-    return;
   }
-  if (detail !== undefined && detail !== null) {
-    container.appendChild(flowEl('p', 'frg-caption', kind === 'value' ? 'out 映射' : '定义'));
-    container.appendChild(flowEl('pre', 'frg-json', JSON.stringify(detail, null, 2)));
+  if (collected.sources.length) {
+    container.appendChild(flowEl('p', 'frg-caption', '读到的上游值'));
+    const list = flowEl('div', 'frg-sources');
+    collected.sources.forEach(function (source) {
+      const row = flowEl('div', 'frg-source');
+      row.appendChild(flowEl('code', 'frg-source-label', source.label || source.pointer));
+      if (source.note) row.appendChild(flowEl('p', 'frg-note', source.note));
+      if (source.value !== undefined) {
+        const text = JSON.stringify(source.value, null, 2);
+        const shown = text && text.length > 600 ? text.slice(0, 600) + '\n…（已截断）' : text;
+        row.appendChild(flowEl('pre', 'frg-json', shown === undefined ? 'null' : shown));
+      }
+      list.appendChild(row);
+    });
+    container.appendChild(list);
+  } else if (kind) {
+    container.appendChild(flowEl('p', 'frg-note', '这个节点不读任何上游值，只按常量求值。'));
   }
+  // 原始表达式：想核对求值规则时展开看。
+  const details = flowEl('details', 'frg-details');
+  details.appendChild(flowEl('summary', null, kind === 'value' ? 'out 表达式' : '定义'));
+  details.appendChild(flowEl('pre', 'frg-json', JSON.stringify(mapping, null, 2)));
+  container.appendChild(details);
 }
 
 function outputTabBody(container, run, nodeId, node) {

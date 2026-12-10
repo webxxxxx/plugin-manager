@@ -5744,21 +5744,86 @@ const CHECKS = [
           throw new Error("the input tab has no branch for " + kind);
         }
       }
-      if (!input.includes("kind === 'value' ? definitionNode.out")) {
-        throw new Error("a value node does not show the out mapping it evaluates");
+      if (!input.includes("读到的上游值")) {
+        throw new Error("a value node does not show the upstream values it reads");
       }
-      if (!input.includes("out 映射")) {
-        throw new Error("the out mapping has no caption");
+      if (!input.includes("FlowRunCanvas.inputSources(")) {
+        throw new Error("the upstream values are not resolved through the canvas helper");
       }
-      if (!input.includes("JSON.stringify(detail")) {
-        throw new Error("the definition detail is not rendered");
+      if (!input.includes("frg-details")) {
+        throw new Error("the raw out mapping is not folded behind a disclosure");
       }
-      return "kinds without an in mapping show what they actually read";
+      // 纯函数：`$from` 收集与解析。value 节点读的是上游输出与本轮循环上下文。
+      const canvasStart = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const canvasEnd = page.indexOf(marker, canvasStart);
+      if (canvasStart < 0 || canvasEnd < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(canvasStart, canvasEnd + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const definition = {
+        graph: {
+          nodes: [
+            { id: "read", kind: "task", uses: "file.read@0" },
+            {
+              id: "acc",
+              kind: "value",
+              out: {
+                eof: { $from: "/nodes/read/out/eof" },
+                path: { $from: "/frame/input/path" },
+                text: { $concat: [{ $from: "/nodes/read/out/text" }, { $from: "/input/suffix" }] },
+              },
+            },
+          ],
+        },
+      };
+      const run = {
+        input: { suffix: "!" },
+        nodes: {
+          read: { state: "succeeded", output: { eof: true, text: "abc" } },
+        },
+      };
+      const node = definition.graph.nodes[1];
+      if (canvas.collectPointers(node.out, []).join(",") !==
+          "/nodes/read/out/eof,/frame/input/path,/nodes/read/out/text,/input/suffix") {
+        throw new Error("the $from pointers are not collected in order: " +
+          canvas.collectPointers(node.out, []).join(","));
+      }
+      const sources = canvas.inputSources(run, definition, [], {}, node).sources;
+      const byPointer = {};
+      sources.forEach(function (source) { byPointer[source.pointer] = source; });
+      if (byPointer["/nodes/read/out/eof"].value !== true) {
+        throw new Error("an upstream output value is not resolved by path");
+      }
+      if (byPointer["/nodes/read/out/text"].value !== "abc") {
+        throw new Error("a nested upstream value is not resolved");
+      }
+      if (byPointer["/input/suffix"].value !== "!") {
+        throw new Error("a run input value is not resolved");
+      }
+      if (!byPointer["/frame/input/path"].note ||
+          !byPointer["/frame/input/path"].note.includes("没有记录")) {
+        throw new Error("a frame pointer must say the loop context is not recorded");
+      }
+      // 上游被保留策略删掉时，仍从预览里取值并说明来源。
+      const pruned = {
+        nodes: { read: { state: "succeeded", preview: '{"eof":false,"text":"ab' } },
+      };
+      const prunedSource = canvas.inputSources(pruned, definition, [], {}, node).sources
+        .filter(function (source) { return source.pointer === "/nodes/read/out/text"; })[0];
+      if (!prunedSource.note || prunedSource.note.indexOf("预览") < 0) {
+        throw new Error("a pruned upstream must fall back to its retained preview");
+      }
+      if (prunedSource.value === undefined) {
+        throw new Error("a pruned upstream must still show the retained preview text");
+      }
+      return "kinds without an in mapping list the upstream values they read";
     },
     mutate(page) {
       return page.replace(
-        "kind === 'value' ? definitionNode.out",
-        "kind === 'value' ? undefined",
+        "if (list.indexOf(mapping.$from) < 0) list.push(mapping.$from);",
+        "return list;",
       );
     },
   },
