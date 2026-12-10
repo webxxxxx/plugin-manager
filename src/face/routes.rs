@@ -65,7 +65,6 @@ pub(crate) enum Endpoint {
 pub(crate) enum Body {
     Empty,
     Json,
-    Complete,
     Streamed,
 }
 
@@ -75,9 +74,6 @@ impl Body {
             Body::Empty => BodyPolicy::Empty,
             Body::Json => BodyPolicy::Buffered {
                 limit: limits.max_json_body,
-            },
-            Body::Complete => BodyPolicy::Buffered {
-                limit: limits.max_complete_body,
             },
             Body::Streamed => BodyPolicy::Streamed,
         }
@@ -572,17 +568,15 @@ fn allow(methods: &[&str]) -> String {
     ordered.join(", ")
 }
 
-/// The body policy for a server-owned request. Only the upload-complete
-/// endpoints read a bounded body; everything else keeps the JSON limit the
-/// server used before the table existed.
-pub(crate) fn body_policy(head: &http::Head, limits: &Limits) -> BodyPolicy {
-    match resolve(&head.method, &head.path) {
-        Match::Found(matched) if matched.spec.body == Body::Complete => BodyPolicy::Buffered {
-            limit: limits.max_complete_body,
-        },
-        _ => BodyPolicy::Buffered {
-            limit: limits.max_json_body,
-        },
+/// The body policy for a server-owned request.
+///
+/// The upload-complete endpoints used to be the only bounded-body routes with
+/// their own limit; ADR-0066 moved them onto the JSON limit (the parts list is
+/// JSON), so every server-owned request shares `max_json_body` and
+/// `max_complete_body` stops being a route policy.
+pub(crate) fn body_policy(_head: &http::Head, limits: &Limits) -> BodyPolicy {
+    BodyPolicy::Buffered {
+        limit: limits.max_json_body,
     }
 }
 
@@ -783,7 +777,7 @@ static MANUAL_SPECS: &[RouteSpec] = &[
             param("id"),
             lit("complete"),
         ]),
-        Body::Complete,
+        Body::Json,
         Run::Blocking,
         false,
         0,
@@ -842,7 +836,7 @@ static MANUAL_SPECS: &[RouteSpec] = &[
             param("id"),
             lit("complete"),
         ]),
-        Body::Complete,
+        Body::Json,
         Run::Blocking,
         false,
         0,
@@ -1103,32 +1097,33 @@ mod tests {
         assert_eq!(allow, "GET");
     }
 
+    /// ADR-0066：分片清单本来是 `Body::Complete`，现在走 JSON 上限；分片上限
+    /// （`max_complete_body`）不再对应任何路由，只留给内存不变式。
     #[test]
-    fn complete_bodies_have_their_own_limit() {
+    fn upload_complete_bodies_use_the_json_limit() {
         let limits = crate::platform::limits::test_default();
-        let head = http::Head {
-            method: "POST".into(),
-            path: "/api/v1/blobs/uploads/u/complete".into(),
-            version: "HTTP/1.1".into(),
-            headers: Vec::new(),
-        };
-        assert_eq!(
-            body_policy(&head, &limits),
-            BodyPolicy::Buffered {
-                limit: limits.max_complete_body
-            }
-        );
-        let head = http::Head {
-            method: "POST".into(),
-            path: "/api/v1/trust".into(),
-            ..head
-        };
-        assert_eq!(
-            body_policy(&head, &limits),
-            BodyPolicy::Buffered {
-                limit: limits.max_json_body
-            }
-        );
+        for path in [
+            "/api/v1/blobs/uploads/u/complete",
+            "/api/v1/file/uploads/u/complete",
+        ] {
+            let head = http::Head {
+                method: "POST".into(),
+                path: path.into(),
+                version: "HTTP/1.1".into(),
+                headers: Vec::new(),
+            };
+            assert_eq!(
+                body_policy(&head, &limits),
+                BodyPolicy::Buffered {
+                    limit: limits.max_json_body
+                },
+                "{path}"
+            );
+            let Match::Found(matched) = resolve("POST", path) else {
+                panic!("{path} must resolve");
+            };
+            assert_eq!(matched.spec.body, Body::Json, "{path}");
+        }
     }
 
     #[test]
