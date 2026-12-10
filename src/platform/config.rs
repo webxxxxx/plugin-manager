@@ -387,9 +387,13 @@ mod tests {
         )
         .expect("bootstrap");
 
-        // 25% of 128 GiB is 32 GiB, which every build ceiling still caps: the
-        // machine is bigger than any level, so the cap is what decides.
-        assert_eq!(config.resources.budget.raw, limits::BUDGET_CAP);
+        // 25% of 128 GiB is 32 GiB. ADR-0066：这台机器自动落到 server，上限是
+        // 可用内存的一半（64 GiB），所以 32 GiB 原样生效，不再被编译期上限夹。
+        assert_eq!(config.resources.budget.raw, 32 * 1024 * 1024 * 1024);
+        assert_eq!(
+            config.deployment.profile,
+            crate::platform::profile::DeploymentProfile::Server
+        );
         assert_eq!(config.resources.profile.cpus, Some(4));
         assert_eq!(
             config.resources.profile.install_free_disk,

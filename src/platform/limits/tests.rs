@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::platform::profile::DeploymentProfile;
 use crate::platform::resources::{BudgetSource, MIN_BUDGET};
 use crate::platform::settings::Settings;
 
@@ -18,6 +19,9 @@ fn derive_for(budget: u64, workload: Option<Workload>, settings: Settings) -> De
 
 /// A percentage is resolved from the probe, so what the ceiling tightens is
 /// the resolved number — and the report still names the key the operator wrote.
+///
+/// ADR-0066：64 GiB 的机器自动落到 server，上限是「可用内存 − 50%」，所以
+/// 90% 被夹到 32 GiB，记的是 `memory-limit` 而不是编译期 `build-cap`。
 #[test]
 fn a_capped_percentage_is_reported_under_the_key_it_was_written_as() {
     let settings = Settings {
@@ -31,18 +35,18 @@ fn a_capped_percentage_is_reported_under_the_key_it_was_written_as() {
 
     let derived = derive_with(&settings, &profile);
 
-    // 90% of 64 GiB is 57.6 GiB; every level caps it.
-    assert_eq!(derived.report.budget.raw, BUDGET_CAP);
+    assert_eq!(derived.deployment.profile, DeploymentProfile::Server);
+    assert_eq!(derived.report.budget.raw, 32 * GIB);
     assert_eq!(derived.report.budget.source, BudgetSource::Configured);
     let note = derived
         .report
         .notes
         .iter()
         .find(|note| note.key == "mem_budget_percent")
-        .expect("a build-cap row for the percentage");
+        .expect("a memory-limit row for the percentage");
     assert_eq!(note.configured, 90);
-    assert_eq!(note.effective, BUDGET_CAP);
-    assert_eq!(note.reason, OverrideReason::BuildCap);
+    assert_eq!(note.effective, 32 * GIB);
+    assert_eq!(note.reason, OverrideReason::MemoryLimit);
 }
 /// A shape's reference budget, clipped to what this build may spend. A
 /// `mem_low` binary cannot express the streaming shape's 2 GiB reference,
@@ -380,9 +384,8 @@ fn a_value_below_the_floor_is_raised_with_a_note() {
 
 #[test]
 fn the_build_cap_only_tightens_the_budget() {
-    // User stories 9 and 10, and the machine-independent assertion the
-    // spec asks for: no document and no profile can push the budget over
-    // the build's ceiling.
+    // ADR-0066：编译期 `MEM_LEVEL` 只约束 edge（受限 SKU 的承诺）。pc/server 的
+    // 上限是运行时事实「可用内存 − 保留」，所以这两类要分开断言。
     let profile = ResourceProfile {
         available_memory: Some(256 * GIB),
         cgroup_remaining: Some(128 * GIB),
@@ -392,6 +395,7 @@ fn the_build_cap_only_tightens_the_budget() {
     for configured in [None, Some(64 * GIB), Some(u64::MAX)] {
         let settings = Settings {
             mem_budget_bytes: configured,
+            profile: Some(DeploymentProfile::Edge),
             ..Settings::default()
         };
         let derived = derive_with(&settings, &profile);
@@ -405,6 +409,23 @@ fn the_build_cap_only_tightens_the_budget() {
         assert!(derived.limits.worst_case_bytes() <= BUDGET_CAP);
     }
 
+    // server 不再被编译期上限夹住，但被「可用内存 − 50%」夹住。
+    let settings = Settings {
+        mem_budget_bytes: Some(256 * GIB),
+        profile: Some(DeploymentProfile::Server),
+        ..Settings::default()
+    };
+    let derived = derive_with(&settings, &profile);
+    assert_eq!(derived.report.budget.quantized, 128 * GIB);
+    let rewrite = derived
+        .report
+        .notes
+        .iter()
+        .find(|note| note.key == "mem_budget_bytes")
+        .expect("the runtime cap reports itself");
+    assert_eq!(rewrite.effective, 128 * GIB);
+    assert_eq!(rewrite.reason, OverrideReason::MemoryLimit);
+
     // A deliberately tiny explicit budget is taken as written, so the
     // invariant refuses startup instead of silently raising it to 64 MiB.
     let settings = Settings {
@@ -414,16 +435,29 @@ fn the_build_cap_only_tightens_the_budget() {
     let derived = derive_with(&settings, &profile);
     assert!(derived.report.refusal.is_some());
 
-    // An explicit budget above the ceiling is reported, not silently
-    // rewritten.
+    // 明确声明 edge 时，超过编译期上限的配置仍然记 `build-cap`。
     let settings = Settings {
         mem_budget_bytes: Some(64 * GIB),
+        profile: Some(DeploymentProfile::Edge),
         ..Settings::default()
     };
     let derived = derive_with(&settings, &profile);
     assert_eq!(
         note(&derived.report, "mem_budget_bytes").map(|note| note.reason),
         Some(OverrideReason::BuildCap)
+    );
+
+    // server 下 64 GiB 低于运行时上限（128 GiB），原样生效、不记改写。
+    let settings = Settings {
+        mem_budget_bytes: Some(64 * GIB),
+        profile: Some(DeploymentProfile::Server),
+        ..Settings::default()
+    };
+    let derived = derive_with(&settings, &profile);
+    assert_eq!(derived.report.budget.raw, 64 * GIB);
+    assert_eq!(
+        note(&derived.report, "mem_budget_bytes").map(|note| note.reason),
+        None
     );
 }
 

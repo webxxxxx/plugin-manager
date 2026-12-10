@@ -22,6 +22,8 @@ pub enum OverrideReason {
     BuildCap,
     /// 部署档的硬上限夹取了配置值（#727）。
     ProfileCap,
+    /// pc/server 的预算被「可用内存 − 保留」夹取（ADR-0066）。
+    MemoryLimit,
 }
 
 impl OverrideReason {
@@ -32,6 +34,7 @@ impl OverrideReason {
             OverrideReason::InvariantShrink => "invariant-shrink",
             OverrideReason::BuildCap => "build-cap",
             OverrideReason::ProfileCap => "profile-cap",
+            OverrideReason::MemoryLimit => "memory-limit",
         }
     }
 }

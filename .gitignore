@@ -35,3 +35,6 @@ node_modules/
 
 # 评审临时 diff/截图（本地工具产物；#693 merge 曾误提交）
 /.review-tmp/
+
+# 性能基准的临时输出（tools/perf/*.mjs 写这里）
+/tmp/
