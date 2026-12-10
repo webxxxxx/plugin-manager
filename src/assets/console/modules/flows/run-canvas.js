@@ -263,27 +263,41 @@
     return sum;
   }
 
-  /// 递归节点的次数文案。
+  /// 递归 / 循环节点的次数文案（徽标）。
   ///
-  /// iterate：`已跑 N 次 / 上限 M`（`until` 模式没有上限就只写次数）。
-  /// recurse：帧号是从 0 开始的深度，所以层数 = 最大帧号 + 1，上限 `max_depth`；
-  /// 这种递归的子调用在子 run 里，run 视图可能一个帧都没有，那时不显示徽标，
-  /// 免得把「不知道」写成 0。
-  /// 模式缺省时按 `combine` 判断——引擎就是这么认 recurse 的。
+  /// 只有「没有 `until`、纯靠 `max` 截断」时上限才是真分母；`until` 驱动的
+  /// 循环在结束前不知道总数，把 `max` 当分母就成了「100 / 200 但已经结束」。
+  /// 所以：有 `until` 只写次数，只有 `max` 才写 `N / max`。
   function iterationText(run, definition, path, iteration, node) {
     if (!node || node.kind !== 'recursion') return '';
     var frames = iterations(run, definition, path, iteration, node.id);
     var recurse = node.mode === 'recurse' || (!node.mode && node.combine !== undefined && node.combine !== null);
     if (recurse) {
       if (!frames.length) return '';
-      var depth = frames[frames.length - 1] + 1;
-      var maxDepth = typeof node.max_depth === 'number' ? node.max_depth : null;
-      return '深度 ' + depth + (maxDepth === null ? '' : ' / ' + maxDepth);
+      return '深度 ' + (frames[frames.length - 1] + 1);
     }
-    var count = frames.length;
-    var limit = typeof node.max === 'number' ? node.max : null;
-    if (limit === null) return count + ' 次';
-    return count + ' / ' + limit;
+    if (!frames.length) return '';
+    var capped = node.until === undefined || node.until === null;
+    if (capped && typeof node.max === 'number') return frames.length + ' / ' + node.max;
+    return '已跑 ' + frames.length + ' 次';
+  }
+
+  /// 抽屉里的完整说法：次数、上限、结束条件（#904）。
+  function iterationSummary(run, definition, path, iteration, node) {
+    if (!node || node.kind !== 'recursion') return '';
+    var frames = iterations(run, definition, path, iteration, node.id);
+    if (!frames.length) return '';
+    var recurse = node.mode === 'recurse' || (!node.mode && node.combine !== undefined && node.combine !== null);
+    var parts = [];
+    if (recurse) {
+      parts.push('深度 ' + (frames[frames.length - 1] + 1));
+      if (typeof node.max_depth === 'number') parts.push('上限 ' + node.max_depth + ' 层');
+    } else {
+      parts.push('已跑 ' + frames.length + ' 次');
+      if (typeof node.max === 'number') parts.push('上限 ' + node.max + ' 次');
+      if (node.until !== undefined && node.until !== null) parts.push('结束条件 until 已满足');
+    }
+    return parts.join(' · ');
   }
 
   /// 当前路径 / 帧选择下的状态：匹配到的实例按优先级合并，没有实例即未执行。
@@ -698,6 +712,7 @@
     nodeAt: nodeAt,
     iterations: iterations,
     iterationText: iterationText,
+    iterationSummary: iterationSummary,
     drillable: drillable,
     childRunId: childRunId,
     eventKeyAt: eventKeyAt,
