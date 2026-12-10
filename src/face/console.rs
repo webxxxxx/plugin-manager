@@ -79,6 +79,9 @@ pub(crate) fn find(url_path: &str) -> Option<&'static Asset> {
     if url_path == "/" {
         return assets().iter().find(|asset| asset.path == "index.html");
     }
+    if url_path == "/legacy" || url_path == "/legacy/" {
+        return assets().iter().find(|asset| asset.path == "legacy.html");
+    }
     let relative = url_path.strip_prefix("/assets/")?;
     let mut relative = http::percent_decode(relative, false);
     // The source tree calls the plugin placeholder
@@ -198,6 +201,11 @@ mod tests {
         assert!(
             find("/index.html").is_none(),
             "the page has no /index.html URL"
+        );
+        assert_eq!(
+            find("/legacy").map(|asset| asset.path),
+            Some("legacy.html"),
+            "the previous console keeps its own page"
         );
         assert!(
             find("/assets/index.html").is_none(),

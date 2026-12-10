@@ -327,12 +327,23 @@ fn console_page_is_public_html() {
         .read_to_string(&mut decoded)
         .expect("gunzip console");
     assert!(
-        decoded.contains("id=\"rows\""),
-        "the console table is missing"
+        decoded.contains("/static/console-next/"),
+        "the root page must send the browser to the new console"
     );
+
+    let (slot, done) = CompletionSlot::new("GET /legacy");
+    face.handle(request("GET", "/legacy"), done);
+    let Some(Exchange::Response(legacy)) = slot.take() else {
+        panic!("the legacy console must answer");
+    };
+    let mut legacy_body = String::new();
+    flate2::read::GzDecoder::new(&legacy.body[..])
+        .read_to_string(&mut legacy_body)
+        .expect("gunzip legacy console");
+    assert!(legacy_body.contains("id=\"rows\""), "the legacy table is missing");
     assert!(
-        decoded.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/assets/favicon.svg\">"),
-        "the console must point the tab at /assets/favicon.svg"
+        legacy_body.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/assets/favicon.svg\">"),
+        "the legacy console must point the tab at /assets/favicon.svg"
     );
 }
 
