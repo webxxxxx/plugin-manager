@@ -1,7 +1,13 @@
 use std::path::PathBuf;
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 use std::path::Path;
+
+#[cfg(target_os = "macos")]
+use crate::selfinstall::plan::LAUNCHD_PLIST;
+
+#[cfg(all(unix, not(target_os = "macos")))]
+use crate::selfinstall::plan::{PROCD_SCRIPT, SYSTEMD_UNIT};
 
 use super::plan_exec::dispatch;
 use super::*;
@@ -64,7 +70,7 @@ pub fn service_start() -> i32 {
 
 #[cfg(windows)]
 pub fn service_start() -> i32 {
-    service_sc(&["start", SCM_NAME])
+    service_sc(&["start", &crate::selfinstall::service_win::scm_name()])
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -85,7 +91,7 @@ pub fn service_stop() -> i32 {
 
 #[cfg(windows)]
 pub fn service_stop() -> i32 {
-    service_sc(&["stop", SCM_NAME])
+    service_sc(&["stop", &crate::selfinstall::service_win::scm_name()])
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -106,7 +112,10 @@ pub fn service_status() -> ServiceStatus {
 
 #[cfg(windows)]
 pub fn service_status() -> ServiceStatus {
-    ServiceStatus::Managed(service_sc(&["query", SCM_NAME]))
+    ServiceStatus::Managed(service_sc(&[
+        "query",
+        &crate::selfinstall::service_win::scm_name(),
+    ]))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -115,7 +124,40 @@ pub fn service_status() -> ServiceStatus {
     ServiceStatus::Managed(EXIT_ERROR)
 }
 
-/// The launcher `--manual` wrote next to the running binary.
+/// 这个安装到底有没有 init 系统注册。
+///
+/// 没有注册时 `svcd stop` 去问 daemon 自己。`--no-service` 装的、`--manual`
+/// 装的、以及注册被人手工删掉的安装，都还跑着一个必须停掉的 daemon；拿 init
+/// 系统的「没有这个服务」回答，等于留下一个任何命令都够不到的进程（#899）。
+pub fn service_registered() -> bool {
+    #[cfg(windows)]
+    {
+        // 故意不复用 `service_status`：那条路会把 `sc` 的原始输出透给操作者，
+        // 而这里只是一次静默的探测，失败就该由调用方去问 daemon。
+        std::process::Command::new("sc")
+            .args(["query", &crate::selfinstall::service_win::scm_name()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Path::new(LAUNCHD_PLIST).is_file()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Path::new(SYSTEMD_UNIT).is_file()
+            || Path::new(PROCD_SCRIPT).is_file()
+            || supervisor() == Supervisor::Busybox
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
 #[cfg_attr(
     not(all(unix, not(target_os = "macos"))),
     allow(dead_code, reason = "only the Unix-non-macOS status path builds this")

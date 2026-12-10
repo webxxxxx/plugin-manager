@@ -68,7 +68,12 @@ fn usage(action: Action) {
 }
 
 pub(super) fn execute(plan: &InstallPlan) -> Result<(), String> {
-    for op in &plan.ops {
+    execute_ops(&plan.ops)
+}
+
+/// 一串宿主操作按顺序执行。安装计划与「换映像前先停」共用这一条执行路径。
+pub(super) fn execute_ops(ops: &[Op]) -> Result<(), String> {
+    for op in ops {
         execute_op(op).map_err(|error| format!("{}: {}", describe(op), error))?;
     }
     Ok(())

@@ -205,3 +205,59 @@ fn starting_the_scm_service_reaches_running() {
         output_text(&run(&["sc.exe", "query", &service.name]))
     );
 }
+
+/// #899：`svcd stop` 在注册存在时走 SCM，并且真的停掉那个一次性服务。
+///
+/// 同名的那条路在 #899 里被证明是对的：注册还在就必须由 init 系统接手，
+/// 不能退回控制通道；服务名从 `SVCD_TEST_SCM_NAME` 来，所以这条测试不会碰到
+/// 机器上真正的 `svcd` 服务。
+#[test]
+fn stop_ends_the_service_this_install_registered() {
+    if !is_elevated() {
+        eprintln!(
+            "skipping stop_ends_the_service_this_install_registered: run as Administrator to create and stop a Windows service"
+        );
+        return;
+    }
+
+    let root = unique_root();
+    fs::create_dir_all(root.join("config")).expect("create config dir");
+    fs::create_dir_all(root.join("data")).expect("create data dir");
+    fs::create_dir_all(root.join("logs")).expect("create logs dir");
+
+    let service = TestService::create(&unique_service_name(), &root);
+    let started = run(&["sc.exe", "start", &service.name]);
+    assert!(
+        started.status.success(),
+        "sc start failed:\n{}",
+        output_text(&started)
+    );
+    assert!(
+        wait_for_state(&service.name, "RUNNING", Duration::from_secs(10)),
+        "service {} did not reach RUNNING",
+        service.name
+    );
+
+    let stopped = Command::new(env!("CARGO_BIN_EXE_svcd"))
+        .arg("stop")
+        .env("SVCD_CONFIG_DIR", root.join("config"))
+        .env("SVCD_DATA_DIR", root.join("data"))
+        .env("SVCD_LOG_DIR", root.join("logs"))
+        // `stop` decides by privilege; the SCM branch is the one under test.
+        .env("SVCD_TEST_PRIVILEGE", "privileged")
+        .env("SVCD_TEST_SCM_NAME", &service.name)
+        .output()
+        .expect("run svcd stop");
+    assert_eq!(
+        stopped.status.code(),
+        Some(0),
+        "svcd stop failed:\n{}",
+        output_text(&stopped)
+    );
+    assert!(
+        wait_for_state(&service.name, "STOPPED", Duration::from_secs(35)),
+        "service {} did not stop:\n{}",
+        service.name,
+        output_text(&run(&["sc.exe", "query", &service.name]))
+    );
+}

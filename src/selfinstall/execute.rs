@@ -18,6 +18,7 @@ use super::plan::*;
 
 mod path_env;
 mod plan_exec;
+mod replace;
 mod restart_route;
 mod self_install;
 mod self_uninstall;
@@ -26,14 +27,17 @@ mod system_path;
 mod user_path;
 
 use plan_exec::execute;
+use plan_exec::execute_ops;
+use replace::refuse_running_daemon;
+use replace::replace_executable;
 pub(crate) use restart_route::{manual_hint, restart_now};
 pub use self_install::self_install;
 pub use self_uninstall::self_uninstall;
 #[cfg(windows)]
 pub(crate) use self_uninstall::wait_for_process;
 pub use service::{
-    install_service, service_start, service_status, service_stop, uninstall_service, ServiceStatus,
-    Supervisor, Unmanaged,
+    install_service, service_registered, service_start, service_status, service_stop,
+    uninstall_service, ServiceStatus, Supervisor, Unmanaged,
 };
 
 impl Probe {
@@ -435,7 +439,7 @@ fn copy_executable(source: &Path, target: &Path) -> io::Result<()> {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))?;
         }
-        replace_file(&temporary, target).map_err(io::Error::other)
+        replace_executable(&temporary, target)
     });
     if result.is_err() {
         let _ = fs::remove_file(&temporary);

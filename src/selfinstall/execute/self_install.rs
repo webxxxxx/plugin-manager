@@ -201,7 +201,7 @@ pub fn self_install(args: &[String]) -> i32 {
         record_install_dir: record_root,
         launcher,
         service,
-        previous_service,
+        stop,
     } = plan;
     // The dry run and the real run read the plan's own values from here on.
     let install_root = planned_root;
@@ -251,6 +251,18 @@ pub fn self_install(args: &[String]) -> i32 {
             println!("  service: program {}", target.display());
         } else if request.manual {
             println!("  service:  skipped (--manual)");
+        }
+        // 覆盖安装要替换运行中的映像，所以 dry run 把它先执行的 stop 写出来
+        // ——这一步以前是一个卸载（#899）。
+        if target.exists() {
+            match &stop {
+                Some(ops) => {
+                    for op in ops {
+                        println!("  stop:    {}", op);
+                    }
+                }
+                None => println!("  stop:    ask the daemon on the control channel"),
+            }
         }
         return EXIT_OK;
     }
@@ -315,13 +327,21 @@ pub fn self_install(args: &[String]) -> i32 {
         }
     }
 
-    if target.exists() && register_service {
-        if let Some(previous) = &previous_service {
-            if let Err(error) = execute(previous) {
-                eprintln!("svcd: uninstall failed: {}", error);
+    if target.exists() {
+        // 停掉这个前缀上已经在跑的东西，但保留注册：下面的安装要重写的就是
+        // 同一条注册。换映像要旧进程先让开，所以等待属于 stop 本身，不是一次
+        // 乐观的睡眠（#899）。
+        if let Some(ops) = &stop {
+            if let Err(error) = execute_ops(ops) {
+                eprintln!(
+                    "svcd: warning: could not stop the previous service: {}",
+                    error
+                );
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        if let Some(code) = refuse_running_daemon(config.paths.control_dir(), &target) {
+            return code;
+        }
     }
 
     if current != target {
@@ -489,6 +509,11 @@ fn self_install_user(request: SelfRequest) -> i32 {
         } else {
             println!("  service: skipped (user mode; use svcd user start or systemd --user)");
         }
+        // 用户模式安装没有注册可停；换映像之前直接问它自己的控制通道
+        // （#899）。
+        if target.exists() {
+            println!("  stop:    ask the daemon on the control channel");
+        }
         if let Some(target) = request.target {
             println!("  note: --target {} ignored in user mode", target);
         }
@@ -551,6 +576,13 @@ fn self_install_user(request: SelfRequest) -> i32 {
         }
     }
 
+    // 用户模式安装没有监督者，能占住这张待替换映像的就只有它自己的 daemon。
+    // Windows 不肯替换运行中的映像；先请它停下（#899）。
+    if target.exists() {
+        if let Some(code) = refuse_running_daemon(config.paths.control_dir(), &target) {
+            return code;
+        }
+    }
     if current != target {
         if let Err(error) = copy_executable(&current, &target) {
             eprintln!("svcd: cannot install {}: {}", target.display(), error);

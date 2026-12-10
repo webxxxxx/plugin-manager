@@ -30,11 +30,32 @@ pub(crate) fn start() -> i32 {
     }
 }
 
+/// 停 daemon：有注册就问 init 系统，没有注册就问 daemon 自己。
+///
+/// 「没有注册」包括用户模式安装、`--no-service` / `--manual` 安装，以及注册
+/// 被人手工删掉的安装。这三种情况下 daemon 都可能还在跑，而控制通道是唯一
+/// 能停掉它的地方——和 `svcd status` 对无人监督安装的口径一致（#899）。
 pub(crate) fn stop(host: &dyn Host) -> i32 {
-    if paths::user_mode() {
-        host.shutdown()
+    match stop_route(paths::user_mode(), crate::selfinstall::service_registered()) {
+        Route::Daemon => host.shutdown(),
+        Route::Service => crate::selfinstall::service_stop(),
+    }
+}
+
+/// `svcd stop` 走哪条路。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// 问 daemon：控制通道。
+    Daemon,
+    /// 问 init 系统。
+    Service,
+}
+
+fn stop_route(user_mode: bool, registered: bool) -> Route {
+    if user_mode || !registered {
+        Route::Daemon
     } else {
-        crate::selfinstall::service_stop()
+        Route::Service
     }
 }
 
@@ -505,5 +526,16 @@ mod tests {
         std::fs::write(&document, "bind = 127.0.0.1:0\n").expect("write conf");
         let config = config_with(Some(document.clone()));
         assert_eq!(found_conf(&config), Some(document.as_path()));
+    }
+
+    /// #899：`stop` 走 init 系统还是走控制通道，只看「谁在管这个安装」，
+    /// 与命令是谁敲的无关。旧形状只看当前进程的权限，于是管理员在没有注册
+    /// 的机器只会拿到 SCM 的 1060，普通用户反而能停。
+    #[test]
+    fn the_stop_route_follows_the_registration_not_the_caller() {
+        assert_eq!(stop_route(false, true), Route::Service);
+        assert_eq!(stop_route(false, false), Route::Daemon);
+        assert_eq!(stop_route(true, true), Route::Daemon);
+        assert_eq!(stop_route(true, false), Route::Daemon);
     }
 }

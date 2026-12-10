@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 #[cfg(not(windows))]
 use super::super::execute::install_alias;
-use super::executable_names;
+use crate::selfinstall::plan::executable_names;
 
 pub(super) fn install_files(dir: &Path, unpacked: &Path) -> Result<(), String> {
     let names = executable_names();
@@ -102,8 +102,16 @@ const RENAME_ATTEMPTS: u32 = 3;
 #[cfg(windows)]
 const RENAME_BACKOFF_MS: u64 = 100;
 
+/// 把 `staged` 放到 `target` 上；Windows 上运行中的映像先改名让开。
+///
+/// 自升级（#440）和 `--install` 覆盖安装（#899）共用这一份：两边都面对「目标
+/// 可能正在被跑」，两套写法迟早会分叉。
 #[cfg(windows)]
-fn replace_file(staged: &Path, target: &Path, name: &str) -> Result<(), String> {
+pub(in crate::selfinstall) fn replace_file(
+    staged: &Path,
+    target: &Path,
+    name: &str,
+) -> Result<(), String> {
     if !target.exists() {
         return fs::rename(staged, target)
             .map_err(|error| format!("cannot install {}: {}", name, error));
@@ -175,7 +183,11 @@ fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn replace_file(staged: &Path, target: &Path, _name: &str) -> Result<(), String> {
+pub(in crate::selfinstall) fn replace_file(
+    staged: &Path,
+    target: &Path,
+    _name: &str,
+) -> Result<(), String> {
     fs::rename(staged, target)
         .map_err(|error| format!("cannot install {}: {}", target.display(), error))
 }
@@ -231,7 +243,7 @@ pub(super) fn link_or_copy(from: &Path, to: &Path) {
 mod tests {
     use super::*;
 
-    use super::super::executable_names;
+    use crate::selfinstall::plan::executable_names;
 
     /// #304: the archive ships the aliases as hard links, and an upgrade must
     /// land that shape. Copying every name left four independent binaries

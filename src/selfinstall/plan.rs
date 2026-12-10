@@ -9,8 +9,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub(super) mod scm; // `super` re-exports SCM_NAME from here on Windows.
+mod stop;
+mod tree;
 
-pub(crate) use scm::{scm_install, scm_uninstall};
+pub(crate) use scm::{scm_install, scm_stop, scm_uninstall};
+pub(crate) use stop::stop_ops;
+pub(crate) use tree::{alias_names, executable_names};
 
 pub(crate) const EXIT_OK: i32 = 0;
 
@@ -731,14 +735,6 @@ pub(crate) fn parse_request(action: Action, args: &[String]) -> Result<Request, 
     Ok(request)
 }
 
-pub(crate) fn alias_names() -> Vec<&'static str> {
-    if cfg!(windows) {
-        vec!["svc.exe", "plugin.exe", "mcp.exe", "flow.exe"]
-    } else {
-        vec!["svc", "plugin", "mcp", "flow"]
-    }
-}
-
 /// The plan for registering (or removing) the daemon with the host init
 /// system: install-service / uninstall-service and `--install` share it.
 pub(crate) fn service_plan(
@@ -766,9 +762,10 @@ pub(crate) struct SelfInstallPlan {
     pub(crate) launcher: Option<PathBuf>,
     /// Registration plan; `None` for `--manual` and `--no-service`.
     pub(crate) service: Option<InstallPlan>,
-    /// The removal that runs before a reinstall, with the same target and
-    /// layout as [`SelfInstallPlan::service`].
-    pub(crate) previous_service: Option<InstallPlan>,
+    /// 换掉运行中的映像之前先执行的 stop（见 [`stop_ops`]）；有意不做卸载：
+    /// `sc create` 容忍已存在的服务、`sc config` 会改写路径，先删注册只会让一次
+    /// 失败的换文件变成一台没有服务的机器（#899）。
+    pub(crate) stop: Option<Vec<Op>>,
 }
 
 /// The inputs of [`plan_self_install`]: every value that needs the environment
@@ -812,8 +809,7 @@ pub(crate) fn plan_self_install(input: SelfInstallInputs<'_>) -> SelfInstallPlan
     };
     let service = register_service
         .then(|| service_plan(Action::Install, input.service_target, &layout, false));
-    let previous_service = register_service
-        .then(|| service_plan(Action::Uninstall, input.service_target, &layout, false));
+    let stop = register_service.then(|| stop_ops(input.service_target));
     SelfInstallPlan {
         install_root: input.install_root.to_path_buf(),
         target,
@@ -822,7 +818,7 @@ pub(crate) fn plan_self_install(input: SelfInstallInputs<'_>) -> SelfInstallPlan
         record_install_dir: input.record_install_dir,
         launcher,
         service,
-        previous_service,
+        stop,
     }
 }
 

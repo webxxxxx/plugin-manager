@@ -105,6 +105,18 @@ pub(crate) fn scm_install(layout: &Layout) -> Vec<Op> {
     ]
 }
 
+/// 停掉服务，但不删掉注册（#899）。
+///
+/// `sc stop` 只是投递 STOP 控制就返回，进程本身由调用方等。在这里删注册，
+/// 才会让一秒后失败的那次换文件变成一台没有任何服务的机器。
+pub(crate) fn scm_stop() -> Vec<Op> {
+    // 1051: not started, 1060: no such service, 1062: not active.
+    vec![run_allowing(
+        &["sc", "stop", SCM_NAME],
+        &[0, 1051, 1060, 1062],
+    )]
+}
+
 pub(crate) fn scm_uninstall() -> Vec<Op> {
     vec![
         // 1051: not started, 1060: no such service, 1062: not active.

@@ -182,6 +182,67 @@ fn every_target_dry_run_renders_its_plan() {
     }
 }
 
+/// #899：覆盖安装的 dry run 先写「停」，不再写「卸」。
+///
+/// 旧形状在换文件之前跑 `uninstall_plan`：`sc delete` / `disable --now` 先
+/// 生效，随后删运行中的映像失败，机器上就只剩一个孤儿进程。
+#[test]
+fn a_reinstall_dry_run_names_the_stop_it_performs_first() {
+    let sandbox = Sandbox::new();
+    let prefix = sandbox.root.join("svcd");
+    fs::create_dir_all(&prefix).expect("create prefix");
+    let program = if cfg!(windows) { "svcd.exe" } else { "svcd" };
+    fs::write(prefix.join(program), b"the installed binary").expect("old binary");
+
+    let prefix_text = prefix.to_str().expect("prefix is UTF-8");
+    let output = sandbox.run(&["--install", "--dry-run", "--prefix", prefix_text]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.lines()
+            .any(|line| line.trim_start().starts_with("stop:")),
+        "a reinstall must name the stop it runs first:\n{}",
+        text
+    );
+    for uninstall in ["delete", "disable --now", "svcd uninstalled"] {
+        assert!(
+            !text.contains(uninstall),
+            "a reinstall must not uninstall first ({:?}):\n{}",
+            uninstall,
+            text
+        );
+    }
+}
+
+/// #899：没有注册时 `svcd stop` 问 daemon，而不是把 SCM 的 1060 甩给操作者。
+///
+/// 管理员在一台只有孤儿进程（注册被删、进程还在）的机器上跑 `svcd stop`
+/// 曾经只会得到 "The specified service does not exist as an installed
+/// service."，而普通用户跑同一条命令却能停掉它。
+#[cfg(windows)]
+#[test]
+fn stop_asks_the_daemon_when_the_scm_has_no_registration() {
+    let sandbox = Sandbox::new();
+    let name = format!("svcd-stop-fallback-{}", std::process::id());
+    let output = sandbox.run_with(&["stop"], |command| {
+        command.env("SVCD_TEST_SCM_NAME", &name);
+    });
+
+    // 这个沙箱的控制管道上也没有 daemon，于是答案是控制通道的 "unreachable"
+    // (2)——说明 SCM 根本没被问过——而不是 `sc` 的 "no such service" (1)。
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "expected the control channel's answer:\n{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("unreachable"),
+        "stop must name the control channel:\n{}",
+        stderr(&output)
+    );
+}
+
 #[test]
 fn scm_plan_tolerates_an_existing_group_and_verifies_it_before_starting() {
     let sandbox = Sandbox::new();
