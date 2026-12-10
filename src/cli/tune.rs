@@ -33,7 +33,8 @@ pub fn config_text(limits: &Limits, report: &ResourceReport, settings: &Settings
         bytes_text(report.cap)
     ));
     out.push_str(&format!(
-        "# workload: {} ({}); the shape spends the budget, it does not change it\n",
+        "# workload: {} ({}); on edge it picks the shape, on pc/server only the\n\
+         # mode (streaming / interactive). It spends the budget, it does not change it\n",
         workload,
         report.workload_source.as_str()
     ));
@@ -47,7 +48,8 @@ pub fn config_text(limits: &Limits, report: &ResourceReport, settings: &Settings
     out.push_str(&text_line(
         "workload",
         workload,
-        "tiny below 512 MiB, interactive below 2 GiB, else streaming",
+        "edge: tiny below 512 MiB, else by budget; pc/server: interactive \
+         below 2 GiB, else streaming",
     ));
     out.push_str(&text_line(
         "watchdog",
@@ -76,7 +78,6 @@ pub fn config_text(limits: &Limits, report: &ResourceReport, settings: &Settings
         ("max_header_bytes", limits.max_header as u64),
         ("stream_buffer_bytes", limits.stream_buffer as u64),
         ("log_max_bytes", limits.log_max_bytes),
-        ("max_package_bytes", limits.max_package_bytes),
         ("ws_max_message_bytes", limits.ws_max_message_bytes as u64),
         ("ws_inflight_bytes", limits.ws_inflight_bytes as u64),
         (
@@ -87,6 +88,22 @@ pub fn config_text(limits: &Limits, report: &ResourceReport, settings: &Settings
     ];
     for (key, value) in byte_keys {
         out.push_str(&bytes_line(key, *value, budget, workload));
+    }
+    // 没有固定上限时 `max_package_bytes` 是 `u64::MAX`：写成数值既读不懂，也会
+    // 在写回后被当成「超上界」回退（ADR-0066 的容量模式把上界放宽了，但它仍然
+    // 不是合法数值）。真正的绑定是安装时可用空间的 90%。
+    if limits.max_package_bytes == u64::MAX {
+        out.push_str(
+            "# max_package_bytes = auto         # no fixed cap; 90% of the free space\n\
+             #                                  when the install starts\n",
+        );
+    } else {
+        out.push_str(&bytes_line(
+            "max_package_bytes",
+            limits.max_package_bytes,
+            budget,
+            workload,
+        ));
     }
 
     let count_keys: &[(&str, u64)] = &[
@@ -119,7 +136,7 @@ pub fn config_text(limits: &Limits, report: &ResourceReport, settings: &Settings
             key,
             *value,
             &format!(
-                "derived at the {workload} shape from the {} budget",
+                "derived from the {} budget ({workload})",
                 bytes_text(budget)
             ),
         ));
@@ -198,7 +215,7 @@ fn bytes_line(key: &str, value: u64, budget: u64, workload: &str) -> String {
     };
     row(
         &format!("{} = {}", key, value),
-        &format!("{} at the {} shape", share, workload),
+        &format!("{} ({})", share, workload),
     )
 }
 
@@ -413,9 +430,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unlimited_package_cap_is_reported_as_a_comment() {
+        // 没写 `max_package_bytes` 时生效值是 `u64::MAX`（真正的绑定是安装时
+        // 可用空间的 90%）。把它当数值写进文档会被上界回退，所以这里只留注释。
+        let (limits, report) = derived(machine(), Settings::default());
+        assert_eq!(limits.max_package_bytes, u64::MAX);
+        let text = config_text(&limits, &report, &Settings::default());
+        assert!(
+            text.contains("# max_package_bytes = auto"),
+            "an unlimited cap must not be written as a number:\n{text}"
+        );
+        assert!(!text.contains("18446744073709551615"), "{text}");
+    }
+
+    #[test]
     fn an_override_shows_up_in_the_status_text() {
+        // 2 GiB 超过 `max_body_bytes` 的绝对上限（1 GiB）；容量模式下显式值
+        // 只受这个绝对上限约束，所以必须越过它才看得到回退说明。
         let settings = Settings {
-            max_body_bytes: Some(1024 * 1024 * 1024),
+            max_body_bytes: Some(2 * 1024 * 1024 * 1024),
             ..Settings::default()
         };
         let (_limits, report) = derived(machine(), settings);
@@ -425,7 +458,7 @@ mod tests {
             &crate::platform::resources::ProbeOverrides::default(),
         );
 
-        assert!(text.contains("override: max_body_bytes: 1073741824 ->"));
+        assert!(text.contains("override: max_body_bytes: 2147483648 ->"));
         assert!(text.contains("(above-upper-bound)"));
     }
 }

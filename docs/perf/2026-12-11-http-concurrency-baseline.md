@@ -15,9 +15,8 @@
    连接不分配那 1 MiB 的 body 缓冲。所以这个基准量的是「允许的并发」，RSS 只用来
    确认没超预算。
 4. 保持 421 条连接时，新请求的 p99 仍在 1 ms 量级，没有因为连接数出现排队。
-5. **预期**（未验证）：容量模式把 body 压到 64 KiB、stream 16 KiB 后，每连接约
-   96 KiB，512 MiB 预算能排到 4096 天花板，约为现在的 10 倍；实现后再跑同一脚本
-   验证。
+5. **容量模式实测已补**（§5）：body 钉到 73728、stream 8192 之后每连接约
+   88 KiB，512 MiB 预算排到 4096 天花板，实测 accept 4094 条，约为基线的 9.7 倍。
 
 ## 2. 方法
 
@@ -77,4 +76,64 @@ node tools/perf/http_concurrency.mjs --kind streams --budget 536870912 --levels 
   看到的是 `ECONNRESET`。ADR-0066 若要让客户端可解释，可能需要一个明确的 503
   （单独决定，不在基线范围）。
 - `max_streams` 与 `max_connections` 解出来相同（421），所以流场景和连接场景在同
-  一档触顶；容量模式后要分别看两者是否还同步。
+  一档触顶。容量模式（§5）后两者仍同步到 4096，两者都还没被单独压到更低。
+
+## 5. 容量模式实测（同日，实现之后）
+
+同一脚本、同一台机器、同一份 512 MiB 预算，只换了实现（ADR-0066 §2 落地）：
+`profile = auto → pc`，`workload = auto → interactive`，`max_complete_body_bytes`
+钉到 73728（80 KiB 地板 − 8 KiB stream），`stream_buffer_bytes` 8192。
+
+生效值：
+
+| 键 | 值 |
+|---|---|
+| `profile` | pc（auto） |
+| `workload` | interactive（auto） |
+| `mem_budget_bytes` | 536870912 |
+| `max_connections` | **4096**（天花板） |
+| `max_streams` | **4096** |
+| `max_complete_body_bytes` | 73728 |
+| `stream_buffer_bytes` | 8192 |
+| `max_body_bytes` | 67108864 |
+
+连接：
+
+| level | accepted | refused | 峰值 RSS | p50 | p99 |
+|---:|---:|---:|---:|---:|---:|
+| 128 | 128 | 0 | 10.3 MiB | — | — |
+| 512 | 512 | 0 | 10.6 MiB | — | — |
+| 1024 | 1024 | 0 | 11.9 MiB | — | — |
+| 2048 | 2048 | 0 | 13.9 MiB | — | — |
+| 4096 | 4094 | 2（`ECONNRESET`） | 18.2 MiB | 12.8 ms | 15 ms |
+
+流（`GET /api/v1/flows/events`）：
+
+| level | accepted | refused | 峰值 RSS |
+|---:|---:|---:|---:|
+| 128 | 128 | 0 | 9.7 MiB |
+| 512 | 512 | 0 | 10.4 MiB |
+| 1024 | 1024 | 0 | 11.4 MiB |
+| 2048 | 2048 | 0 | 13.6 MiB |
+| 4096 | 4094 | 2（`ECONNRESET`） | 18.1 MiB |
+
+结论：
+
+1. **同一预算下并发从 421 提到 4094，约 9.7 倍**，触顶原因从「每连接预留」变成
+   「4096 天花板」——这正是 ADR-0066 的目标。
+2. 峰值 RSS 18.2 MiB，仍远低于 512 MiB 预算：空闲连接不分配预留缓冲，预算是
+   最坏情况的上界，不是实测占用。
+3. 4096 档有 2 条被 reset（4094/4096）。批量开连接时服务端在 accept 之后按
+   `max_connections` 关掉越界的那些，客户端看到 `ECONNRESET`；这是 admission 的
+   既有行为（见 §4），不是这一档独有的。
+4. 握满 4096 条之后新请求的 p99 从 1 ms 量级涨到 15 ms：这一档的瓶颈已经不是
+   内存，而是 server loop 与 accept 的调度。4096 天花板是否要抬（fd / epoll /
+   IOCP）是 ADR-0066 Open questions 里的独立决定，这次没有动。
+
+复跑：
+
+```sh
+cargo build --release
+node tools/perf/http_concurrency.mjs --budget 536870912 --levels 128,512,1024,2048,4096 --out tmp/conn.json
+node tools/perf/http_concurrency.mjs --kind streams --budget 536870912 --levels 128,512,1024,2048,4096 --out tmp/streams.json
+```

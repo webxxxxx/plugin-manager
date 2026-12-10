@@ -219,7 +219,7 @@ _Avoid_: 返回值、回调函数
 _Avoid_: 日志事件、流式回复（那是把无界流塞进 `Reply`；collect/fold 折成单值）
 
 **内存预算（Memory budget）**:
-svcd 每次启动从本机推导出的**进程峰值内存上限**：`auto` 取可用内存（打 25% 折扣）、容器 cgroup v2 额度、编译期上限三者最小，再受 64 MiB 下限约束并向下量化到固定台阶；显式 `mem_budget_bytes` 写多少就是多少，只受编译期上限约束，不做下限抬升与量化。与调用信封里的「调用预算」不是同一个词：调用预算是一次调用的时间与限流额度，内存预算属于整个进程。`MEM_LEVEL=low|middle|high` 只做它的天花板（128 MiB / 512 MiB / 8 GiB），不再为任何单个键选默认值；`high` 是 8 GiB 而不是 2 GiB，因为 `auto` 是可用内存的 25%，2 GiB 的上限会让 ≥8 GiB 可用内存的机器上 `auto` 饱和、预算不再跟着机器走（ADR-0026 修订三）。显式尺寸也可以写成百分比：`mem_budget_percent = 1..100` 取同一个探测输入的份额，与 `mem_budget_bytes` 互斥。见 [ADR-0026](docs/adr/0026-the-memory-budget-is-the-truth.md)。
+svcd 每次启动从本机推导出的**进程峰值内存上限**：`auto` 取可用内存（打 25% 折扣）、容器 cgroup v2 额度、档位上限三者最小，再受 64 MiB 下限约束并向下量化到固定台阶；显式 `mem_budget_bytes` 写多少就是多少，只受档位上限约束，不做下限抬升与量化。与调用信封里的「调用预算」不是同一个词：调用预算是一次调用的时间与限流额度，内存预算属于整个进程。`MEM_LEVEL=low|middle|high` 只做 **edge 档**的天花板（128 MiB / 512 MiB / 8 GiB），pc/server 的上限换成运行时事实「可用内存 − 保留」（pc 留 25%、server 留 50%，provisional；见「容量模式」），它不再为任何单个键选默认值；`high` 是 8 GiB 而不是 2 GiB，因为 `auto` 是可用内存的 25%，2 GiB 的上限会让 ≥8 GiB 可用内存的机器上 `auto` 饱和、预算不再跟着机器走（ADR-0026 修订三）。显式尺寸也可以写成百分比：`mem_budget_percent = 1..100` 取同一个探测输入的份额，与 `mem_budget_bytes` 互斥。见 [ADR-0026](docs/adr/0026-the-memory-budget-is-the-truth.md)。
 探测的每一项都可以被 `svcd.conf` 的 `probe_*` 键取代：写了的项以配置为准，且不再读 OS（`0` 表示未知）。
 _Avoid_: 资源档位、MEM_LEVEL 档位、调用预算（那是另一件事）
 
@@ -227,16 +227,20 @@ _Avoid_: 资源档位、MEM_LEVEL 档位、调用预算（那是另一件事）
 svcd 可占用本机 CPU 的比例，键是 `cpu_budget_percent`（0..100，默认 0 表示不设上限）。它是**活策略**，不是预留：>0 时先装内核硬限（Linux 写自己 cgroup v2 的 `cpu.max`，Windows 给自己建带 CPU 速率控制的 job object），装不上就退回准入闸门——按 250 ms 采样自己的 CPU 时间做指数平均，超过目标就拒绝**新连接**（503 + `Retry-After`），在飞的请求照常跑完，掉到线下再放开。它只统计 svcd 进程自己的 CPU；插件子进程只在硬限生效时被一并限住。注意 90% 不是「90% 的容量」：该利用率下排队延迟约为空闲时的 9 倍。
 _Avoid_: CPU 配额（那是 cgroup 的量）、限速（那是调用级别的）、线程数
 
+**容量模式（Capacity mode）**:
+pc/server 档的派生口径（ADR-0066 §2）：**固定预算下并发最大**。它不按 `workload` 分预算份额，只维护一张单列表，值取 `min(协议天花板, 预算对应值)`；连接数仍由最坏内存不变量反推。每连接成本有 80 KiB 的地板（`per = max(body + stream_buffer, 80 KiB)`），所以 `max_complete_body_bytes` 取 `80 KiB − stream_buffer`（streaming 64 KiB / interactive 72 KiB）——压得更小不会多出连接，只会缩小功能上限。`stream_buffer_bytes` 固定 8 KiB（interactive）/ 16 KiB（streaming），`blocking_threads` 按核数取（夹 2..32），`http_idle_timeout_secs` 60 / 120；`max_json_body_bytes` 与 `max_body_bytes` 仍按预算缩放，不随模式变化。实测见 [HTTP 并发基线](docs/perf/2026-12-11-http-concurrency-baseline.md)。
+_Avoid_: 容量档、性能模式、自动调参（那是按运行期指标闭环，本词条是启动期确定性的派生）
+
 **部署档（Deployment profile）**:
-v4 运行期的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**journal 的三个上限（`flow_journal_max_events` / `flow_journal_max_bytes` / `flow_journal_max_event_bytes`）与三个求值上限（`flow_eval_max_*`）**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它不改内存预算（那是另一本账），也不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值按 #747 的实测校准（`docs/perf/2026-12-09-flow-profile-budgets.md`），求值预算在 #826 按 aggregate 样例补校（pc 档 200 000 项 / 5 000 000 步）；节点数与递归深度在加载/运行期强制（#815），journal 字节是磁盘预算。
+v4 运行期的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profile`，未设（`auto`）时按内存预算推导（<256 MiB edge、<2 GiB pc、否则 server）。档位给出一组硬上限（见 [flow IR 与 runtime 规格](docs/specs/2026-12-07-flow-ir-and-runtime.md) §23.3）：**journal 的三个上限（`flow_journal_max_events` / `flow_journal_max_bytes` / `flow_journal_max_event_bytes`）与三个求值上限（`flow_eval_max_*`）**写超的值被夹取并在启动报告里记 `profile-cap`；文档的 `contract.limits` 超上限、或 `contract.requirements` 要求档位不保证的能力时，加载期拒绝（错误码 `flow.limit.*` / `flow.requirement.*`）。它决定预算策略与派生表（edge 用 `MEM_LEVEL` 夹预算、走三列形状表；pc/server 用「可用内存 − 保留」、走容量模式），也负责 flow 上限，但不是本机探测结果——代码里那个叫 `resources::ResourceProfile`，本词条对应的类型是 `profile::DeploymentProfile`。数值按 #747 的实测校准（`docs/perf/2026-12-09-flow-profile-budgets.md`），求值预算在 #826 按 aggregate 样例补校（pc 档 200 000 项 / 5 000 000 步）；节点数与递归深度在加载/运行期强制（#815），journal 字节是磁盘预算。
 _Avoid_: 内存预算（两回事）、资源档位
 
 **负载形状（Workload shape）**:
-`tiny | interactive | streaming`，决定内存预算怎么花（并发份额、单体份额、流与在途份额），不决定花多少。默认由量化后的预算推导（< 512 MiB → tiny，< 2 GiB → interactive，否则 streaming），`svcd.conf` 的 `workload` 可以显式覆盖；状态里标明它是「推导得到」还是「人工指定」。形状在收缩之后仍保持区分：连接数不再是份额，而是按不变量剩下的余量反推，所以**单体越小、同样预算放下的连接越多**（tiny 最多，interactive 单体最大），streaming 用更小的单体换更多长连接。
+`tiny | interactive | streaming`，只对 **edge 档**成立：决定内存预算怎么花（并发份额、单体份额、流与在途份额），不决定花多少。默认由量化后的预算推导（< 512 MiB → tiny，否则 interactive，≥2 GiB → streaming），`svcd.conf` 的 `workload` 可以显式覆盖；状态里标明它是「推导得到」还是「人工指定」。在 pc/server 上它不是形状而是**模式**（见「容量模式」），只有 `streaming` / `interactive` 两档，`tiny` 按 `interactive` 派生并记一条 `workload-mode` 覆盖说明。形状在收缩之后仍保持区分：连接数不再是份额，而是按不变量剩下的余量反推，所以**单体越小、同样预算放下的连接越多**（tiny 最多，interactive 单体最大），streaming 用更小的单体换更多长连接。
 _Avoid_: 资源档位、模式、profile
 
 **派生覆盖说明（Override note）**:
-一次启动中被改写的配置项，结构固定为 `{ 键, 配置值, 生效值, 原因 }`；原因是枚举：高于上界 / 低于下限 / 不变量收缩 / 被编译期上限夹住 / 被部署档上限夹住。随派生一次产生、不可变，启动日志在日志初始化之后逐条输出，`svc status --resources` 暴露上一次启动的清单。
+一次启动中被改写的配置项，结构固定为 `{ 键, 配置值, 生效值, 原因 }`；原因是枚举：高于上界 / 低于下限 / 不变量收缩 / 被编译期上限夹住（`build-cap`）/ 被部署档上限夹住（`profile-cap`）/ 被 pc/server 的保留量夹住（`memory-limit`）/ `workload` 在 pc/server 上折成 interactive（`workload-mode`）。随派生一次产生、不可变，启动日志在日志初始化之后逐条输出，`svc status --resources` 暴露上一次启动的清单。
 _Avoid_: 告警、警告（那些是运行期事件）、错误
 
 **最坏内存不变量（Worst-case invariant）**:

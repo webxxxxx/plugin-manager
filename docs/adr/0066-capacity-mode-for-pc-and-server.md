@@ -2,8 +2,9 @@
 
 ## Status
 
-Proposed（2026-12-11）。待实现。P1（安装包 ≤ 安装开始时可用空间的 90%）已落地，
-不在本 ADR 范围内；这里只借用同一句「90%」口径，不重复定义。
+Accepted（2026-12-11）。已实现，见文末「实现记录」；§6 的通过线与 Open questions
+里的校准项仍未定稿。P1（安装包 ≤ 安装开始时可用空间的 90%）已落地，不在本 ADR
+范围内；这里只借用同一句「90%」口径，不重复定义。
 
 ## Context
 
@@ -174,3 +175,28 @@ Proposed（2026-12-11）。待实现。P1（安装包 ≤ 安装开始时可用�
   JSON 之后这条欠账更明显，应单独开票修正（所有 JSON 路由都受影响，不是本 ADR
   引入的）。
 - 基准跑在哪些机器上、通过线怎么定（当前仓库的 perf 文档只覆盖 flow）。
+
+## 实现记录（2026-12-11）
+
+- **档位优先**（§1）：`derive_with` 先算不带 cap 的 `auto` 预算定档，再按档位
+  取 cap（`deployment_cap`：edge 用 `BUDGET_CAP`，pc/server 用 `可用内存 −
+  保留`，无探测退回 `BUDGET_CAP`），最后用 cap 重算预算；超限记 `memory-limit`。
+- **容量模式**（§2）：`limits/specs.rs` 新增派生口径 `Mode::{Shape, Capacity}`
+  与行内取值 `Capacity::{InteractiveColumn, Cores, Modes}`。pc/server 上只有
+  四行与形状表不同：`max_complete_body_bytes`（72 KiB / 64 KiB = 80 KiB 地板减
+  `stream_buffer`）、`stream_buffer_bytes`（8 KiB / 16 KiB）、
+  `http_idle_timeout_secs`（60 / 120）、`blocking_threads`（按核数，夹 2..32）；
+  其余行沿用 interactive 列并继续按预算缩放。
+- **显式值的上界**：容量模式下只受绝对上限约束（抬高 body 是拿功能换并发，压到
+  地板以下无效），不变式仍会在最坏情况放不下时把它收回来并记 `invariant-shrink`。
+- **分片清单**：`Body::Complete` 已删除，blob / file 的 `complete` 走 `Body::Json`，
+  上限是 `max_json_body_bytes`（单独一封提交：`feat(routes)`）。
+- **模式**（§3）：`Workload::mode_suggested` 按预算给 pc/server 选模式（<2 GiB
+  interactive，其余 streaming）；`tiny` 在 pc/server 上按 interactive 派生，并在
+  启动报告记一条 `workload: tiny -> interactive (workload-mode)`。核数不再参与
+  形状推导，改为直接决定 `blocking_threads`。
+- **测试**：`capacity_mode_fills_a_fixed_budget_with_connections`（固定预算下每
+  连接预留贴住 80 KiB 地板、预算越大连接越多、512 MiB 触到 4096）与
+  `pc_and_server_fold_the_shape_into_a_mode`（tiny 折成 interactive + 覆盖说明）；
+  edge 的三列断言原样保留，作为「没改坏」的证据。基准见
+  [2026-12-11-http-concurrency-baseline.md](../perf/2026-12-11-http-concurrency-baseline.md)。

@@ -47,15 +47,23 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
         profile,
         cap,
     );
-    let workload = settings
-        .workload
-        .unwrap_or_else(|| Workload::suggested(budget.quantized, profile.cpus));
+    let workload = match settings.workload {
+        Some(workload) => workload,
+        // 档位决定自动推导走哪条链：edge 按预算与核数挑形状，pc/server 只
+        // 在两种模式里挑（ADR-0066 §3）。
+        None => match deployment {
+            DeploymentProfile::Edge => Workload::suggested(budget.quantized, profile.cpus),
+            _ => Workload::mode_suggested(budget.quantized),
+        },
+    };
     let workload_source = match settings.workload {
         Some(_) => WorkloadSource::Configured,
         None => WorkloadSource::Derived,
     };
 
     let mut notes = Vec::new();
+    let mode = capacity_mode(deployment, workload, &mut notes);
+    let effective_workload = mode.workload();
     let clipped = |requested: u64| -> Option<OverrideReason> {
         if requested <= cap {
             return None;
@@ -93,8 +101,9 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
     }
 
     let mut derivation = Derivation {
-        workload,
+        mode,
         budget: budget.quantized,
+        cpus: profile.cpus,
         notes: &mut notes,
     };
     let mut limits = Limits::from_settings(SettingsView::from(settings), &mut derivation);
@@ -113,7 +122,7 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
         report: ResourceReport {
             profile: profile.clone(),
             budget,
-            workload,
+            workload: effective_workload,
             workload_source,
             cap: BUDGET_CAP,
             worst_case,
@@ -144,6 +153,31 @@ fn deployment_cap(deployment: DeploymentProfile, profile: &ResourceProfile) -> u
     available.saturating_sub(reserve)
 }
 
+/// 这个档位用哪套派生口径（ADR-0066）。
+///
+/// edge 走三列形状表；pc/server 走容量模式，`workload` 只剩
+/// `streaming` / `interactive` 两种模式——`tiny` 在 pc/server 上没有对应的
+/// 派生，按 `interactive` 走并记一条覆盖说明，而不是悄悄继承形状份额。
+fn capacity_mode(
+    deployment: DeploymentProfile,
+    workload: Workload,
+    notes: &mut Vec<Override>,
+) -> Mode {
+    if deployment == DeploymentProfile::Edge {
+        return Mode::Shape(workload);
+    }
+    if workload == Workload::Tiny {
+        notes.push(Override::new(
+            "workload",
+            Workload::Tiny.index() as u64,
+            Workload::Interactive.index() as u64,
+            OverrideReason::WorkloadMode,
+        ));
+        return Mode::Capacity(Workload::Interactive);
+    }
+    Mode::Capacity(workload)
+}
+
 /// The limits an unconfigured process would run with. Unit tests use this
 /// instead of re-deriving from `Settings::default()` at every seam.
 #[cfg(test)]
@@ -152,21 +186,22 @@ pub(crate) fn test_default() -> Limits {
 }
 
 struct Derivation<'a> {
-    workload: Workload,
+    mode: Mode,
     budget: u64,
+    cpus: Option<usize>,
     notes: &'a mut Vec<Override>,
 }
 
 impl Derivation<'_> {
     /// The effective value of one key, recording every rewrite.
     fn value(&mut self, spec: &KeySpec, configured: Option<u64>) -> u64 {
-        let default = spec.default_value(self.workload, self.budget);
+        let default = spec.default_value(self.mode, self.budget, self.cpus);
         let Some(configured) = configured else {
             return default;
         };
-        let upper = spec.upper_bound(self.workload, self.budget);
+        let upper = spec.upper_bound(self.mode, self.budget);
         if configured > upper {
-            let effective = spec.fallback_value(self.workload, self.budget);
+            let effective = spec.fallback_value(self.mode, self.budget, self.cpus);
             self.notes.push(Override::new(
                 spec.key,
                 configured,

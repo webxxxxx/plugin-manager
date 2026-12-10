@@ -246,8 +246,9 @@ bind = 127.0.0.1:8787
 # The resource keys below are not a table of defaults any more. On every start
 # svcd reads this machine (free memory, the cgroup v2 limit of the container,
 # CPU count) and derives one **memory budget**: the peak memory this process may
-# plan for. `MEM_LEVEL=low|middle|high` (build time) is the ceiling that budget
-# can never exceed: 128 MiB / 512 MiB / 8 GiB. It only tightens.
+# plan for. `MEM_LEVEL=low|middle|high` (build time) 只夹 **edge** 档：
+# 128 MiB / 512 MiB / 8 GiB。pc/server 的上限是运行时事实「可用内存 − 保留」
+# （ADR-0066），编译期上限不参与。
 #
 #   mem_budget_bytes = auto      # default; 25% of free memory, capped by the build
 #   mem_budget_bytes = 268435456 # a number is taken as written (only the build cap lowers it)
@@ -256,14 +257,30 @@ bind = 127.0.0.1:8787
 #                                # treated exactly like a number. Mutually
 #                                # exclusive with mem_budget_bytes.
 #
-# The **workload shape** decides how the budget is spent, not how big it is:
+# 预算怎么花由**部署档**先决定（ADR-0066）：
 #
-#   tiny         a small device with a handful of clients
-#   interactive  a general-purpose host with a few browser sessions  (default
-#                below 2 GiB of budget)
+#   edge          嵌入式设备：`workload` 三档形状表，预算被 MEM_LEVEL 夹死
+#   pc / server   按机器容量：单表取值，`workload` 只剩两种模式
+#
+# 档位默认由预算推导（<256 MiB → edge，<2 GiB → pc，其余 server），也可以显式
+# 写 `profile = edge | pc | server`。edge 之外的预算上限是运行时事实「可用内存
+# − 保留」（pc 留 25%、server 留 50%），MEM_LEVEL 不再夹取；显式写了更大的
+# `mem_budget_bytes` 会被这条夹住，并记一条 `memory-limit` 覆盖说明。
+#
+# `workload` 在 edge 上是形状：
+#
+#   tiny         a small device with a handful of clients  (default below
+#                512 MiB of budget)
+#   interactive  a general-purpose host with a few browser sessions
 #   streaming    many long-lived streams and large in-flight payloads
 #
+# 在 pc/server 上它只是模式：`streaming` / `interactive`，只换每连接预留、
+# 流缓冲、idle 超时和线程池，不换预算份额。`tiny` 在那里没有第三种派生，按
+# `interactive` 走并在启动报告记一条 `workload-mode` 覆盖说明；自动推导按预算
+# 选模式（<2 GiB → interactive，其余 streaming），不再因为单核而降级。
+#
 #   workload = tiny | interactive | streaming   # default: derived from the budget
+#   profile  = edge | pc | server               # default: derived from the budget
 #
 # The **CPU budget** is a live policy, not a reservation. 0 (the default) means
 # no cap. Above 0 svcd installs the platform's hard cap when it can (a cgroup
@@ -302,9 +319,8 @@ bind = 127.0.0.1:8787
 # (floor 8); a configuration that still cannot fit refuses to start with the
 # offending terms in the message. It never runs until the OOM killer decides.
 #
-# The historical three-level table is now the **expected value at the shape's
-# reference budget** (tiny at 128 MiB, interactive at 512 MiB, streaming at
-# 2 GiB); it is a calibration anchor, not a runtime constant:
+# edge 的形状表按「形状 × 预算」取值；历史三档表是它在各自参考预算上的校准
+# 锚点（tiny@128MiB / interactive@512MiB / streaming@2GiB）：
 #   key                          tiny@128MiB  interactive@512MiB  streaming@2GiB
 #   max_body_bytes               8388608      67108864            536870912
 #   max_json_body_bytes          65536        262144              1048576
@@ -323,6 +339,19 @@ bind = 127.0.0.1:8787
 #   request_stack_bytes          131072       196608              262144
 #   io_stack_bytes               65536        98304               131072
 #   http_idle_timeout_secs       30           60                  120
+#
+# pc/server 走容量模式：目标函数是「固定预算下并发最大」，而每连接成本有
+# 80 KiB 的地板（`per = max(body + stream_buffer, 80 KiB)`）。所以 body 压到
+# 地板以下不会多出连接，只会缩小功能上限。只有下面几行与上面的形状表不同，
+# 其余行沿用 interactive 列并继续按预算缩放：
+#   key                          interactive  streaming   说明
+#   max_complete_body_bytes      73728        65536       80 KiB − stream_buffer
+#   stream_buffer_bytes          8192         16384       在地板里被计两次
+#   http_idle_timeout_secs       60           120
+#   blocking_threads             按核数（夹在 2..32）
+#   max_json_body_bytes          预算 1/2048（4 KiB..64 MiB），不随模式变化
+#   max_body_bytes               预算 1/8（64 MiB..1 GiB），不随模式变化
+#   max_connections              不变式求解，上限 4096；512 MiB 预算即触顶
 #
 # Keys that cannot cost memory (timeouts, thread stacks, log sizes) keep their
 # shape value instead of scaling with RAM. `max_package_bytes` is not derived
@@ -347,11 +376,9 @@ bind = 127.0.0.1:8787
 # (control-channel round trips and disk work). It starts a fixed number of
 # worker threads and never spawns a temporary one. A full queue or a second job
 # on one connection answers 503 busy with Retry-After.
-# `blocking_threads` defaults to 2 and is clamped to 2..8. The default
-# topology is four daemon threads on both hosts: the supervisor loop (which
-# also polls plugin stdio), the server loop and these two workers. #551 起再加
-# `host_blocking_threads` 条宿主池 worker 与 1 条看门狗采样线程（见下）。
-# Raising the value is an operator choice, not a regression.
+# `blocking_threads` 在 edge 上跟形状（4 / 8 / 16），在 pc/server 上跟核数，
+# 一律夹在 2..32。默认拓扑是监督循环与 server 循环两条 daemon 线程，再加这些
+# worker。Raising the value is an operator choice, not a regression.
 # Requires a daemon restart.
 #
 # #551 起 daemon 自己也有一个固定大小的阻塞池，只跑不碰 Supervisor/Engine
@@ -414,19 +441,18 @@ bind = 127.0.0.1:8787
 # between the reactor and one MCP stream. Both are derived from the budget; a
 # full queue is a visible busy error, never memory growth.
 #
-# A farm of plugin UI panels is the one shape the derivation handles poorly: the
-# single-request body grows with the budget and is charged per connection, so
-# the slots pay for a body a UI stream never sends. Pin the body and let the
-# budget go to slots instead:
+# A farm of plugin UI panels used to need a pinned body: the budget-sized body
+# was charged per connection, so the slots paid for a body a UI stream never
+# sends. pc/server 现在自己就钉住 body（64 KiB，落在 80 KiB 地板内），一台
+# 5 GiB 的主机不调任何键就解到 4096 连接上限；真正的上限变成插件进程本身
+# （一个 shell 插件约 3.4 MiB，5 GiB 装得下约 1500 个）。edge 构建仍然可以
+# 用老办法钉住 body：
 #
 #   mem_budget_percent = 90
-#   workload = tiny
 #   max_complete_body_bytes = 65536
 #
-# On a 5 GiB host that solves the connection ceiling (4096) instead of 1024-ish;
-# the real limit then becomes the plugin processes themselves (a shell plugin
-# costs ~3.4 MiB of RAM, so ~1500 fit in 5 GiB). See
-# docs/perf/2026-11-21-ws-plugin-capacity.md.
+# See docs/perf/2026-11-21-ws-plugin-capacity.md and
+# docs/perf/2026-12-11-http-concurrency-baseline.md.
 #
 # Explicit values below override the derivation. Changing any of them requires a
 # daemon restart; `svc config tune --write` maintains them as one block.

@@ -107,13 +107,15 @@ fn every_shape_fits_the_floor_budget() {
 }
 
 #[test]
-fn the_shapes_never_collapse_into_one_result() {
+fn the_edge_shapes_never_collapse_into_one_result() {
     // The old absolute table was flattened by the invariant: after the
     // same shrink, the three levels looked alike. Connections are now solved
     // against the budget instead of being a share of it, so the axis is the
     // resident body: the smaller the body, the more slots the same budget
     // holds. The shapes stay pairwise distinct and tiny always leads.
-    for budget in [64 * MIB, 128 * MIB, 256 * MIB, 512 * MIB, GIB, 2 * GIB] {
+    // 三列形状表只剩 edge 用（ADR-0066）：128 MiB 是 BUDGET_CAP 的下沿，
+    // 两个预算都落在 edge 阈值以内。
+    for budget in [64 * MIB, 128 * MIB] {
         let tiny = derive_for(budget, Some(Workload::Tiny), Settings::default());
         let interactive = derive_for(budget, Some(Workload::Interactive), Settings::default());
         let streaming = derive_for(budget, Some(Workload::Streaming), Settings::default());
@@ -144,49 +146,149 @@ fn the_shapes_never_collapse_into_one_result() {
     }
 }
 
+/// 容量模式验收口径的一半：固定预算下，并发只由每连接预留和 4096 天花板
+/// 决定，不再由形状份额决定（ADR-0066 §2）。
+/// 低内存构建（128 MiB 上限）落不到 pc/server，容量模式无从验证。
+#[cfg(not(mem_low))]
 #[test]
-fn the_reference_values_stay_close_to_the_historical_table() {
-    // The three-level table is now a calibration anchor, not a constant. The
-    // derived values at each reference budget stay within one order of
-    // magnitude of it, and the deviations are recorded here.
-    let historical: &[(&str, [u64; 3])] = &[
-        ("max_body_bytes", [8 * MIB, 64 * MIB, 512 * MIB]),
-        ("max_json_body_bytes", [64 * KIB, 256 * KIB, MIB]),
-        // Historical 128 KiB / 1 MiB / 8 MiB. Streaming drops to 2 MiB:
-        // 512 connections at 8 MiB each never fit a 2 GiB budget.
-        ("max_complete_body_bytes", [128 * KIB, MIB, 8 * MIB]),
+fn capacity_mode_fills_a_fixed_budget_with_connections() {
+    let mut previous = 0;
+    for budget in [256 * MIB, 512 * MIB, GIB, 2 * GIB, 4 * GIB, 8 * GIB] {
+        let derived = derive_for(budget, Some(Workload::Interactive), Settings::default());
+        assert_eq!(derived.report.refusal, None, "{budget}");
+        assert!(
+            derived.limits.worst_case_bytes() <= budget.min(BUDGET_CAP),
+            "at {budget}: worst case {}",
+            derived.limits.worst_case_bytes()
+        );
+        // 每连接预留贴住 80 KiB 地板：body = 地板 − stream_buffer。
+        assert_eq!(
+            derived.limits.per_connection_bytes(),
+            crate::platform::limits::CONNECTION_RESIDENT_BYTES,
+            "at {budget}"
+        );
+        assert!(
+            derived.limits.max_connections >= previous,
+            "at {budget}: {} connections, fewer than the smaller budget",
+            derived.limits.max_connections
+        );
+        previous = derived.limits.max_connections;
+    }
+    // 512 MiB 预算已经足够触到协议天花板：每连接约 88 KiB。
+    let interactive = derive_for(512 * MIB, Some(Workload::Interactive), Settings::default());
+    assert_eq!(
+        interactive.limits.max_connections,
+        crate::platform::limits::MAX_CONNECTIONS_CEILING
+    );
+    // 同一预算下长流模式的每连接预留更大，所以连接数只会更少。
+    let streaming = derive_for(512 * MIB, Some(Workload::Streaming), Settings::default());
+    assert_eq!(
+        streaming.limits.max_connections,
+        crate::platform::limits::MAX_CONNECTIONS_CEILING
+    );
+    assert!(
+        derive_for(256 * MIB, Some(Workload::Streaming), Settings::default())
+            .limits
+            .max_connections
+            <= derive_for(256 * MIB, Some(Workload::Interactive), Settings::default())
+                .limits
+                .max_connections
+    );
+}
+
+/// `workload` 的覆盖说明记的是形状序号，日志里要换成名字，否则运维看到的是
+/// `workload: 0 -> 1`。
+#[cfg(not(mem_low))]
+#[test]
+fn the_workload_override_is_rendered_as_names() {
+    let derived = derive_for(GIB, Some(Workload::Tiny), Settings::default());
+    let lines = describe_snapshot(&derived.report.to_json());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "override: workload: tiny -> interactive (workload-mode)"),
+        "{lines:?}"
+    );
+}
+
+/// pc/server 上 `workload` 只是模式（ADR-0066 §3）：`tiny` 按 `interactive`
+/// 派生并记一条覆盖说明，`streaming` 只换每连接预留与 idle，不换预算份额。
+/// 低内存构建（128 MiB 上限）落不到 pc/server，容量模式无从验证。
+#[cfg(not(mem_low))]
+#[test]
+fn pc_and_server_fold_the_shape_into_a_mode() {
+    for budget in [256 * MIB, 512 * MIB, GIB, 2 * GIB] {
+        let tiny = derive_for(budget, Some(Workload::Tiny), Settings::default());
+        let interactive = derive_for(budget, Some(Workload::Interactive), Settings::default());
+        let streaming = derive_for(budget, Some(Workload::Streaming), Settings::default());
+
+        assert_eq!(
+            tiny.limits.max_connections, interactive.limits.max_connections,
+            "tiny is not a third mode at {budget}"
+        );
+        assert_eq!(
+            tiny.limits.max_complete_body, interactive.limits.max_complete_body,
+            "tiny is not a third mode at {budget}"
+        );
+        assert_eq!(
+            tiny.report.workload,
+            Workload::Interactive,
+            "the report names the mode in force"
+        );
+        assert_eq!(
+            note(&tiny.report, "workload").map(|note| note.reason),
+            Some(OverrideReason::WorkloadMode),
+            "the rewrite is recorded at {budget}"
+        );
+        assert_eq!(note(&interactive.report, "workload"), None);
+
+        assert_eq!(interactive.limits.stream_buffer, 8 * 1024);
+        assert_eq!(streaming.limits.stream_buffer, 16 * 1024);
+        assert_eq!(interactive.limits.max_complete_body, 72 * 1024);
+        assert_eq!(streaming.limits.max_complete_body, 64 * 1024);
+        assert_eq!(
+            interactive.limits.idle_timeout,
+            std::time::Duration::from_secs(60)
+        );
+        assert_eq!(
+            streaming.limits.idle_timeout,
+            std::time::Duration::from_secs(120)
+        );
+    }
+}
+
+#[test]
+fn the_edge_table_stays_close_to_the_historical_table() {
+    // The three-level table is now a calibration anchor, not a constant, and it
+    // only serves edge (ADR-0066): the historical anchors are comparable at the
+    // tiny shape's reference budget. pc/server derive fixed capacity values
+    // instead, which `capacity_mode_fills_a_fixed_budget_with_connections`
+    // covers.
+    let historical: &[(&str, u64)] = &[
+        ("max_body_bytes", 8 * MIB),
+        ("max_json_body_bytes", 64 * KIB),
+        ("max_complete_body_bytes", 128 * KIB),
         // Connections are not on this list: they are solved against the
-        // budget now (Limits::fitting_connections), so there is no historical
+        // budget now (Limits::fitting_concurrency), so there is no historical
         // anchor to stay close to. The budget bound below is the anchor.
         // max_streams is solved from the connection count now, so it has no
         // historical anchor either.
-        ("ws_raw_queue", [16, 64, 128]),
+        ("ws_raw_queue", 16),
     ];
-    for (key, row) in historical {
-        for (index, workload) in Workload::ALL.into_iter().enumerate() {
-            if workload.reference_budget() > BUDGET_CAP {
-                // The cap is below this shape's reference budget, so the
-                // historical anchor is not reachable in this build: the
-                // shape runs on a smaller budget and derives from that.
-                continue;
-            }
-            let derived = at_reference(workload);
-            let value = match *key {
-                "max_body_bytes" => derived.limits.max_body,
-                "max_json_body_bytes" => derived.limits.max_json_body,
-                "max_complete_body_bytes" => derived.limits.max_complete_body,
-                "ws_raw_queue" => derived.limits.ws_raw_queue as u64,
-                other => panic!("no accessor for {other}"),
-            };
-            let expected = row[index] as f64;
-            let ratio = value as f64 / expected;
-            assert!(
-                (0.25..=4.0).contains(&ratio),
-                "{key} for {}: derived {value} vs historical {} (ratio {ratio:.2})",
-                workload.as_str(),
-                row[index]
-            );
-        }
+    let derived = at_reference(Workload::Tiny);
+    for (key, expected) in historical {
+        let value = match *key {
+            "max_body_bytes" => derived.limits.max_body,
+            "max_json_body_bytes" => derived.limits.max_json_body,
+            "max_complete_body_bytes" => derived.limits.max_complete_body,
+            "ws_raw_queue" => derived.limits.ws_raw_queue as u64,
+            other => panic!("no accessor for {other}"),
+        };
+        let ratio = value as f64 / *expected as f64;
+        assert!(
+            (0.25..=4.0).contains(&ratio),
+            "{key} for tiny: derived {value} vs historical {expected} (ratio {ratio:.2})"
+        );
     }
 }
 
@@ -288,10 +390,12 @@ fn every_shape_refuses_when_the_fixed_terms_alone_do_not_fit() {
     }
 }
 
+/// 低内存构建（128 MiB 上限）落不到 pc/server，容量模式无从验证。
+#[cfg(not(mem_low))]
 #[test]
-fn a_single_core_suggests_the_tiny_shape_whatever_the_budget() {
-    // Cores are part of the suggestion: one core cannot drive the
-    // concurrency a larger shape asks for (user story 1).
+fn cores_choose_the_thread_pool_not_the_mode() {
+    // 核数曾经决定形状（单核 → tiny）。pc/server 上形状只剩两种模式，模式
+    // 由预算推导（ADR-0066 §3），核数改为直接决定 HTTP 工作线程池。
     let settings = Settings::default();
     let profile = ResourceProfile {
         available_memory: Some(16 * GIB),
@@ -301,29 +405,41 @@ fn a_single_core_suggests_the_tiny_shape_whatever_the_budget() {
     let derived = derive_with(&settings, &profile);
 
     assert_eq!(derived.report.budget.quantized, BUDGET_CAP.min(4 * GIB));
-    assert_eq!(derived.report.workload, Workload::Tiny);
     assert_eq!(
         derived.report.workload_source,
         crate::platform::resources::WorkloadSource::Derived
     );
+    // 单核不再把模式拉回 tiny。
+    assert_ne!(derived.report.workload, Workload::Tiny);
+    assert_eq!(
+        derived.report.workload,
+        Workload::mode_suggested(derived.report.budget.quantized)
+    );
+    // 单核也不能把池子降到两个以下。
+    assert_eq!(
+        derived.limits.blocking_threads,
+        crate::platform::limits::MIN_BLOCKING_THREADS
+    );
 
-    // Many cores, same budget: the budget decides — but only up to the
-    // cap this build has. When the cap pulls the budget below a shape's
-    // threshold, sixteen cores cannot buy the shape back.
+    // 十六核，同一预算：模式不变，池子跟核数走。
     let profile = ResourceProfile {
         cpus: Some(16),
         ..profile
     };
     let derived = derive_with(&settings, &profile);
-    let quantized = derived.report.budget.quantized;
-    let expected = if quantized < 512 * MIB {
-        Workload::Tiny
-    } else if quantized < 2 * GIB {
-        Workload::Interactive
-    } else {
-        Workload::Streaming
+    assert_ne!(derived.report.workload, Workload::Tiny);
+    assert_eq!(derived.limits.blocking_threads, 16);
+
+    // 核数超过池子的绝对上限时只取上限。
+    let profile = ResourceProfile {
+        cpus: Some(64),
+        ..profile
     };
-    assert_eq!(derived.report.workload, expected);
+    let derived = derive_with(&settings, &profile);
+    assert_eq!(
+        derived.limits.blocking_threads,
+        crate::platform::limits::MAX_BLOCKING_THREADS
+    );
 }
 
 #[test]
@@ -493,6 +609,9 @@ fn a_maxed_out_legal_configuration_is_shrunk_until_the_invariant_holds() {
     // concurrency, and reports both.
     // The connection count is pinned: an unconfigured one is solved to fit,
     // which would shrink the answer instead of the configuration.
+    // 容量模式下默认的缓冲体只有 64 KiB，2048 条连接放得下 2 GiB，所以这里
+    // 显式把 body 抬到 2 MiB——它是合法值（ADR-0066 §2：抬高是拿功能换并发），
+    // 只是放不进预算，正好用来验证不变式。
     let settings = Settings {
         max_streams: Some(1024),
         ws_raw_max_bytes: Some(2 * MIB as usize),
@@ -500,25 +619,22 @@ fn a_maxed_out_legal_configuration_is_shrunk_until_the_invariant_holds() {
         request_stack_bytes: Some(8 * MIB as usize),
         blocking_threads: Some(8),
         max_connections: Some(2048),
+        max_complete_body_bytes: Some(2 * MIB),
         ..Settings::default()
     };
     let derived = derive_for(2 * GIB, Some(Workload::Streaming), settings);
-    let default = derive_for(2 * GIB, Some(Workload::Streaming), Settings::default());
 
     assert_eq!(derived.report.refusal, None);
     assert!(derived.limits.worst_case_bytes() <= 2 * GIB);
-    assert!(
-        derived.limits.max_complete_body < default.limits.max_complete_body
-            || derived.limits.max_connections < default.limits.max_connections,
-        "the invariant did not shrink anything: {:?}",
-        derived.report.notes
-    );
     let shrunk = derived
         .report
         .notes
         .iter()
-        .any(|note| note.reason == OverrideReason::InvariantShrink);
-    assert!(shrunk, "no invariant note: {:?}", derived.report.notes);
+        .find(|note| note.reason == OverrideReason::InvariantShrink)
+        .unwrap_or_else(|| panic!("no invariant note: {:?}", derived.report.notes));
+    assert_eq!(shrunk.key, "max_complete_body_bytes");
+    assert!(shrunk.effective < shrunk.configured);
+    assert_eq!(shrunk.configured, 2 * MIB);
 }
 
 #[test]
@@ -686,15 +802,27 @@ fn a_huge_value_is_clamped_to_the_ceiling_and_kept_legal() {
 }
 
 #[test]
-fn blocking_threads_scale_with_the_shape_and_stay_in_two_through_thirty_two() {
-    // Streaming at 2 GiB would default to 16, but a lower MEM_LEVEL caps the
-    // budget and the budget selects the shape: compare against the shape the
-    // binary really derives instead of the one the reference names.
-    let effective = reference_budget(Workload::Streaming);
-    let default =
-        specs::BLOCKING_THREADS.default_value(Workload::of_budget(effective), effective) as usize;
-    let defaults = derive_for(2 * GIB, None, Settings::default()).limits;
-    assert_eq!(defaults.blocking_threads, default);
+fn blocking_threads_follow_the_shape_on_edge_and_the_cores_on_capacity() {
+    // edge：池子跟形状（tiny 4 / interactive 8 / streaming 16）。
+    assert_eq!(
+        derive_for(128 * MIB, Some(Workload::Tiny), Settings::default())
+            .limits
+            .blocking_threads,
+        specs::BLOCKING_THREADS.default_value(specs::Mode::Shape(Workload::Tiny), 128 * MIB, None)
+            as usize
+    );
+    // pc/server：池子跟核数，量不到核数时退回 interactive 的默认值。
+    let default = derive_for(2 * GIB, None, Settings::default())
+        .limits
+        .blocking_threads;
+    assert_eq!(
+        default,
+        specs::BLOCKING_THREADS.default_value(
+            specs::Mode::Capacity(Workload::of_budget(2 * GIB)),
+            2 * GIB,
+            None
+        ) as usize
+    );
 
     for (configured, expected) in [
         (0, 2),

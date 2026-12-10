@@ -22,7 +22,7 @@
 | L1 单元 / 契约 | 解析、上限、状态机、失败类别、配置夹取 | 每个 PR | `cargo test` |
 | L2 协议兼容 | HTTP/1.1、WebSocket、SSE、MCP 的 framing、handshake、错误码、重连 | 每个 PR（轻量）+ 每晚（完整） | `tools/perf/run.mjs --compat`、Autobahn、官方 SDK |
 | L3 性能 | 延迟分位、吞吐、RSS、线程、插件规模、混合负载 | 每晚 / 手动 | `tools/perf/run.mjs --perf`、`--scale`、soak 脚本 |
-| L4 内存预算 | `MEM_LEVEL=low/middle/high` 上限 × tiny/interactive/streaming × 边界与不变量 | 每个 PR（矩阵） | `cargo test --bin svcd platform::limits` |
+| L4 内存预算 | 部署档 × 派生口径（edge 的 tiny/interactive/streaming 形状表、pc/server 的容量模式）× 边界与不变量 | 每个 PR（矩阵） | `cargo test --bin svcd platform::limits` |
 
 原则：**L1 必须快且确定；L2 测线格式而不是业务；L3 不进 PR 门槛；L4 必须覆盖三档编译。**
 
@@ -81,8 +81,12 @@ MCP 不是 W3C，不要用 WPT 套；官方 SDK + 规范逐条向量就是这一
    `below-floor` 覆盖说明；高于 `min(份额 × 预算, 绝对上限)` 回落到**形状基准**
    （不是上限）并留下 `above-upper-bound`。已被 `every_limit_has_a_floor` 与
    `a_value_above_the_upper_bound_falls_back_to_the_shape_reference` 覆盖。
-3. **派生矩阵**：`{low/middle/high 上限} × {tiny/interactive/streaming} × {界内, 低于下限,
-   高于上界, 超预算}`，平台中立；`ResourceProfile` 由测试注入，不读 `/proc`。
+3. **派生矩阵**：`{edge 形状表 pc/server 容量模式} × {tiny/interactive/streaming} ×
+   {界内, 低于下限, 高于上界, 超预算}`，平台中立；`ResourceProfile` 由测试注入，
+   不读 `/proc`。容量模式自己的一条：`capacity_mode_fills_a_fixed_budget_with_connections`
+   断言「固定预算下每连接预留贴住 80 KiB 地板、预算越大连接越多、512 MiB 触到
+   4096 天花板」；`pc_and_server_fold_the_shape_into_a_mode` 断言 `tiny` 在 pc/server
+   上折成 interactive 并留一条 `workload-mode` 覆盖说明。
    - `every_shape_fits_its_reference_budget` / `every_shape_fits_the_floor_budget`：
      每个形状在自己的参考预算和 64 MiB 地板上都满足不变量且无覆盖说明。
    - `the_shapes_never_collapse_into_one_result`：任意预算下并发严格单调，三个形状两两可区分，

@@ -414,17 +414,21 @@ mod tests {
             .expect("bootstrap");
 
         assert_eq!(config.resources.budget.raw, 256 * 1024 * 1024);
-        assert_eq!(config.resources.workload, Workload::Tiny);
+        // 256 MiB 预算落在 pc 档，容量模式只给两种模式，默认 interactive
+        // （ADR-0066 §3）；tiny 是 edge 的形状。
+        assert_eq!(config.resources.workload, Workload::Interactive);
+        assert_eq!(config.resources.workload_source, WorkloadSource::Derived);
     }
 
     #[test]
     fn a_small_machine_derives_a_smaller_shape() {
         let settings = Settings::default();
-        let config = Config::bootstrap_with(&settings, None, &Fixed(Some(1024 * 1024 * 1024)))
+        let config = Config::bootstrap_with(&settings, None, &Fixed(Some(512 * 1024 * 1024)))
             .expect("bootstrap");
 
-        // 25% of 1 GiB drives the budget, and 256 MiB is a tiny shape.
-        assert_eq!(config.resources.budget.raw, 256 * 1024 * 1024);
+        // 25% of 512 MiB drives the budget, and 128 MiB is below the edge
+        // threshold: the tiny shape.
+        assert_eq!(config.resources.budget.raw, 128 * 1024 * 1024);
         assert_eq!(config.resources.workload, Workload::Tiny);
         assert_eq!(config.resources.workload_source, WorkloadSource::Derived);
     }
