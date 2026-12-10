@@ -181,7 +181,7 @@ bind = 127.0.0.1:8787
 # 内联事件装不下就改走 blob，preview 随之收缩，两个上限谁先到谁生效。
 # 上限在 run 创建时写进 journal.meta，改配置只影响新 run，老 run 仍按原上限。
 # flow_journal_max_event_bytes = 65536
-# 输出 blob 投影（#798）：节点/run 输出序列化后超过它时写内容寻址 blob
+# 输出 blob 投影（#798）：节点输入、节点/run 输出序列化后超过它时写内容寻址 blob
 # （<data>/run/flow/<run>/blobs/<sha256>），事件与 run 视图只留 blob 引用
 # 与 preview（默认前 8 KiB）；0 = 一律写 blob，上限 1 MiB。部署档位会在这个区间内
 # 再夹一次：edge 4096、pc 16384、server 65536，写超的值记 profile-cap。

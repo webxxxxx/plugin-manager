@@ -32,6 +32,9 @@ fn started(node: &str, attempt: u32) -> EventKind {
         node: node.into(),
         attempt,
         admission: None,
+        input: None,
+        input_blob: None,
+        input_preview: None,
     })
 }
 

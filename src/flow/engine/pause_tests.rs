@@ -482,6 +482,9 @@ pub(super) fn bound_and_in_flight(
                 node: (*node).into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )

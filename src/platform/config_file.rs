@@ -214,7 +214,7 @@ pub fn generated(settings: &Settings) -> String {
          # flow_journal_max_bytes = 67108864\n\
          # flow_journal_on_exceed = pause\n\
          # flow_journal_max_event_bytes = 65536\n\
-         # 大输出走 blob 数据面（#798）：node/run 输出序列化超过这个字节数就写\n\
+         # 大对象走 blob 数据面（#798）：node 输入与 node/run 输出序列化超过这个字节数就写\n\
          # <journal-root>/<run>/blobs/<sha256>，事件只留引用 + 8 KiB preview。\n\
          # flow_output_inline_bytes = 8192\n\
          # 输出保留/prune（#801/#816）：迭代构造（map/loop/recursion 帧）到边界\n\

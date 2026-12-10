@@ -239,6 +239,9 @@ fn a_child_of_a_terminal_parent_is_failed_parent_gone() {
                     node: "slow".into(),
                     attempt: 1,
                     admission: None,
+                    input: None,
+                    input_blob: None,
+                    input_preview: None,
                 }),
                 AT,
             )

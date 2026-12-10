@@ -194,6 +194,9 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 NodeView {
                     state: NodeState::Started,
                     attempts: started.attempt,
+                    input: started.input.clone(),
+                    input_blob: started.input_blob.clone(),
+                    input_preview: started.input_preview.clone(),
                     output: None,
                     blob: None,
                     preview: None,
@@ -267,6 +270,9 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 NodeView {
                     state: NodeState::Skipped,
                     attempts: 0,
+                    input: None,
+                    input_blob: None,
+                    input_preview: None,
                     output: None,
                     blob: None,
                     preview: None,

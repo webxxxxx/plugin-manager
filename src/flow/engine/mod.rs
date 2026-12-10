@@ -1732,7 +1732,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             )));
         };
         let id = human.common.id.clone();
-        let attempt = self.start_node(&id, admission)?;
+        let attempt = self.start_node(&id, admission, None)?;
         let event = self.event_id(&id);
         let wait_id = format!("{event}#{attempt}");
         let deadline_ms = human.timeout_secs.map(|secs| {
@@ -1764,7 +1764,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             )));
         };
         let id = wait.common.id.clone();
-        let attempt = self.start_node(&id, admission)?;
+        let attempt = self.start_node(&id, admission, None)?;
         let event = self.event_id(&id);
         let wait_id = format!("{event}#{attempt}");
         match &wait.wait_for {
@@ -1804,7 +1804,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         nodes: &BTreeMap<String, Value>,
         admission: Value,
     ) -> Result<NodeOutput, NodeError> {
-        self.start_node(&region.common.id, admission)?;
+        self.start_node(&region.common.id, admission, None)?;
         let result = match region.mode {
             RegionMode::Sequence | RegionMode::Parallel => {
                 self.region_once(doc, prepared, region, frame, nodes)
@@ -2038,15 +2038,35 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         self_edge: Option<&Edge>,
     ) -> Result<NodeOutput, NodeError> {
         let id = recursion.common.id.clone();
-        self.start_node(&id, admission)?;
-        let result = match recursion.effective_mode() {
-            RecursionMode::Iterate => {
-                self.recursion_iterate(doc, prepared, recursion, frame, nodes, self_edge)
-            }
-            RecursionMode::Recurse => {
-                self.recursion_recurse(doc, prepared, recursion, frame, nodes, self_edge)
+        // `in` 在 start 之前求值：`node.started` 要带上这一轮实际收到的输入。
+        // 缺省（空对象）沿用调用方帧的 input，与 `recursion_iterate/recurse`
+        // 里的缺省口径一致。
+        let initial = if recursion
+            .input
+            .as_object()
+            .is_some_and(|map| map.is_empty())
+        {
+            Ok(frame.input.clone())
+        } else {
+            eval(&recursion.input, frame, nodes, None, &self.eval_limits)
+        };
+        let recorded = initial.as_ref().ok().cloned();
+        self.start_node(&id, admission, recorded)?;
+        let initial = match initial {
+            Ok(value) => value,
+            Err(failure) => {
+                let attempt = self.attempt_of(&id);
+                self.fail_node(&id, attempt, failure.clone())?;
+                return Err(NodeError::Run(failure));
             }
         };
+        let result =
+            match recursion.effective_mode() {
+                RecursionMode::Iterate => self
+                    .recursion_iterate(doc, prepared, recursion, frame, nodes, self_edge, initial),
+                RecursionMode::Recurse => self
+                    .recursion_recurse(doc, prepared, recursion, frame, nodes, self_edge, initial),
+            };
         match result {
             Ok(output) => {
                 let attempt = self.attempt_of(&id);
@@ -2084,6 +2104,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         frame: &Frame,
         nodes: &BTreeMap<String, Value>,
         self_edge: Option<&Edge>,
+        initial: Value,
     ) -> Result<NodeOutput, NodeError> {
         let max = recursion.max.unwrap_or(1_000);
         let when = self_edge.and_then(|edge| edge.when.as_ref());
@@ -2096,16 +2117,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 ),
             }));
         }
-        // `in` 缺省 = `/input`；空对象是 serde 默认值的形状。
-        let mut state = if recursion
-            .input
-            .as_object()
-            .is_some_and(|map| map.is_empty())
-        {
-            frame.input.clone()
-        } else {
-            eval(&recursion.input, frame, nodes, None, &self.eval_limits)?
-        };
+        // 首轮状态来自调用方已求值的 `in`；之后每轮用 `next` 推进。
+        let mut state = initial;
         let mut partial = false;
         for iteration in 0..max {
             let mut round = frame.clone();
@@ -2163,16 +2176,8 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         frame: &Frame,
         nodes: &BTreeMap<String, Value>,
         self_edge: Option<&Edge>,
+        input: Value,
     ) -> Result<NodeOutput, NodeError> {
-        let input = if recursion
-            .input
-            .as_object()
-            .is_some_and(|map| map.is_empty())
-        {
-            frame.input.clone()
-        } else {
-            eval(&recursion.input, frame, nodes, None, &self.eval_limits)?
-        };
         let mut calls = 0u32;
         let mut partial = false;
         let base_prefix = self.event_prefix.clone();
@@ -2422,9 +2427,24 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 return Err(NodeError::Paused);
             }
             remaining -= 1;
-            let (attempt, child_override) = match reuse.take() {
+            // 子流的输入在 start 之前求值：`node.started` 要带上这一轮实际
+            // 传给子 run 的 payload。求值失败时先落 started（input 为空），
+            // 再落 failed，事件顺序与重试语义不变。
+            let input = eval(&subflow.input, frame, nodes, None, &self.eval_limits);
+            let reused = reuse.take();
+            let (attempt, child_override) = match reused {
                 Some(child) => (child.attempt, Some(child.run_id)),
-                None => (self.start_node(&id, admission.clone())?, None),
+                None => {
+                    let recorded = input.as_ref().ok().cloned();
+                    (self.start_node(&id, admission.clone(), recorded)?, None)
+                }
+            };
+            let input = match input {
+                Ok(input) => input,
+                Err(failure) => {
+                    self.fail_node(&id, attempt, failure.clone())?;
+                    return Err(NodeError::Run(failure));
+                }
             };
             // child run id 必须在选文档之前算出来：定义被改/删时，恢复只能靠
             // 这个 id 找到子 run 起跑时冻结的文档快照。
@@ -2454,7 +2474,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 return Err(NodeError::Run(failure));
             }
             let deadline = timeout_ms.map(|timeout| self.clock.now_ms().saturating_add(timeout));
-            let outcome = self.drive_subflow(&child_doc, subflow, frame, nodes, &run_id, deadline);
+            let outcome = self.drive_subflow(&child_doc, subflow, &run_id, input.clone(), deadline);
             let failure = match outcome {
                 Ok(child) => {
                     let value = match &subflow.output {
@@ -2533,12 +2553,10 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         &mut self,
         child_doc: &FlowDoc,
         subflow: &SubflowNode,
-        frame: &Frame,
-        nodes: &BTreeMap<String, Value>,
         run_id: &str,
+        input: Value,
         deadline: Option<u64>,
     ) -> Result<NodeOutput, NodeError> {
-        let input = eval(&subflow.input, frame, nodes, None, &self.eval_limits)?;
         let params = crate::flow::params::resolve(child_doc, None).map_err(NodeError::Run)?;
         let parent_event = self.event_id(&subflow.common.id);
         let recursion = self.subflow_recursion(child_doc, &input)?;
@@ -2732,7 +2750,12 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         frame_event_id(self.event_prefix.as_deref(), id)
     }
 
-    fn start_node(&mut self, id: &str, admission: Value) -> Result<u32, NodeError> {
+    fn start_node(
+        &mut self,
+        id: &str,
+        admission: Value,
+        input: Option<Value>,
+    ) -> Result<u32, NodeError> {
         let event = self.event_id(id);
         let attempt = next_attempt(self.log, &event);
         self.log.append(
@@ -2740,6 +2763,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 node: event,
                 attempt,
                 admission: Some(admission),
+                input,
+                input_blob: None,
+                input_preview: None,
             }),
             self.clock.now_ms(),
         )?;
@@ -2835,7 +2861,7 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         let id = value.common.id.clone();
         let event = frame_event_id(self.prefix.as_deref(), &id);
         let attempt = next_attempt(self.log, &event);
-        self.start(&event, attempt, admission)?;
+        self.start(&event, attempt, admission, None)?;
         match self.eval_mapping(&value.output, None) {
             Ok(output) => {
                 self.succeed(&event, attempt, output.clone(), false)?;
@@ -2869,12 +2895,17 @@ impl<R: CapabilityRouter> Executor<'_, R> {
                 manual_pause::append(self.log, self.clock.now_ms(), Some(id.clone()))?;
                 return Err(NodeError::Paused);
             }
-            self.start(&event, attempt, admission.clone())?;
-
+            // 输入在 start 之前算：`node.started` 要带上这一轮实际收到的 payload，
+            // 运行图点节点时才能同时看到输入与输出。求值失败时仍先落 started，
+            // 再落 failed，事件顺序不变。
             let call_input = match self.eval_mapping(&task.input, None) {
                 Ok(input) => input,
-                Err(error) => return self.fail(&event, attempt, error),
+                Err(error) => {
+                    self.start(&event, attempt, admission.clone(), None)?;
+                    return self.fail(&event, attempt, error);
+                }
             };
+            self.start(&event, attempt, admission.clone(), Some(call_input.clone()))?;
             let cache_key = policy
                 .cache
                 .map(|_| policy::cache_key(binding, &call_input));
@@ -2987,12 +3018,21 @@ impl<R: CapabilityRouter> Executor<'_, R> {
         Ok(mapped)
     }
 
-    fn start(&mut self, id: &str, attempt: u32, admission: Value) -> Result<(), NodeError> {
+    fn start(
+        &mut self,
+        id: &str,
+        attempt: u32,
+        admission: Value,
+        input: Option<Value>,
+    ) -> Result<(), NodeError> {
         self.log.append(
             EventKind::NodeStarted(NodeStarted {
                 node: id.to_string(),
                 attempt,
                 admission: Some(admission),
+                input,
+                input_blob: None,
+                input_preview: None,
             }),
             self.clock.now_ms(),
         )?;

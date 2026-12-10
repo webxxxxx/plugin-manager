@@ -192,6 +192,7 @@ fn iterate_recursion_polls_until() {
     let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!({"ready": true, "attempt": 2})));
+    assert_eq!(view.nodes["poll"].input, Some(json!({"attempt": 0})));
     assert_eq!(view.nodes["poll"].attempts, 1);
     let events = fixture.store.read("r-1").expect("read").events;
     let started: Vec<String> = events
@@ -330,6 +331,7 @@ fn recurse_computes_with_base_and_combine() {
     let view = drive(&mut log, &doc, &plan, &mut FakeRouter::ok(Value::Null)).expect("run");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!(6)));
+    assert_eq!(view.nodes["sum"].input, Some(json!({"n": 3})));
     assert_eq!(view.nodes["sum"].attempts, 1);
     let events = fixture.store.read("r-1").expect("read").events;
     let started: Vec<String> = events
@@ -733,6 +735,9 @@ fn a_prefixed_retry_safe_in_flight_can_resume() {
                 node: "poll#1/call".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )
