@@ -49,7 +49,7 @@ pub fn config_text(limits: &Limits, report: &ResourceReport, settings: &Settings
         "workload",
         workload,
         "edge: tiny below 512 MiB, else by budget; pc/server: interactive \
-         below 2 GiB, else streaming",
+         (the two modes cannot be told apart from memory)",
     ));
     out.push_str(&text_line(
         "watchdog",

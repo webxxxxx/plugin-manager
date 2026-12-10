@@ -68,5 +68,8 @@ Accepted（2026-11-20）。取代 `MEM_LEVEL` 作为"默认值选择器"的用�
 时退回编译期上限。沿用同一份 25% 可用内存的 `auto` 起点，显式 `mem_budget_bytes` /
 `mem_budget_percent` 也受新的上限夹取，超限记 `memory-limit` 而不是 `build-cap`。
 
-三档形状表同样只剩 edge 使用；pc/server 走容量模式的单列取值（ADR-0066 §2）。本 ADR
-的其余部分——预算才是真相、边界夹取、最坏情况不变量必须可证明——不变。
+三档形状表同样只剩 edge 使用；pc/server 走容量模式的单列取值（ADR-0066 §2）。上文
+引用的形状测试随之改名：`the_shapes_never_collapse_into_one_result` →
+`the_edge_shapes_never_collapse_into_one_result`，`the_reference_values_stay_close_to_the_historical_table`
+→ `the_edge_table_stays_close_to_the_historical_table`。本 ADR 的其余部分——预算才是真相、
+边界夹取、最坏情况不变量必须可证明——不变。

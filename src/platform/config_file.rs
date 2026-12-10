@@ -271,7 +271,8 @@ pub fn generated(settings: &Settings) -> String {
          # workload = tiny | interactive | streaming (default: from the budget,\n\
          #   below 512 MiB of budget is tiny). `tiny` is the edge shape only:\n\
          #   on pc/server it derives as interactive and logs a `workload-mode`\n\
-         #   override, because the mode there is streaming or interactive.\n\
+         #   override. pc/server default to interactive: which of the two modes\n\
+         #   fits cannot be read from memory.\n\
          # profile = edge | pc | server (default: from the budget, below\n\
          #   256 MiB is edge and below 2 GiB is pc). MEM_LEVEL only caps edge;\n\
          #   pc/server may plan for available memory minus a reserve.\n\

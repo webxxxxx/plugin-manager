@@ -201,9 +201,12 @@ impl KeySpec {
         }
     }
 
-    /// The value this key gets when the document does not name it: the shape's
-    /// share applied to the budget actually in force, or the capacity value on
-    /// pc/server.
+    /// 文档没写这个键时它取什么值：形状表按「该形状的份额 × 实际预算」，
+    /// 容量模式按行内的容量取值。
+    ///
+    /// 显式值越界时也回落到这里——回落目标是**当前形状/模式在生效预算下的
+    /// 期望值**，不是上限，也不是更大构建会用的数；打错一个字回到合理值，
+    /// 而不是「碰巧放得下的最大值」。
     pub(super) fn default_value(&self, mode: Mode, budget: u64, cpus: Option<usize>) -> u64 {
         let raw = match mode {
             Mode::Shape(workload) => self.shape_value(workload, budget),
@@ -212,27 +215,28 @@ impl KeySpec {
         raw.clamp(self.min, self.max)
     }
 
-    /// Where an over-the-line value falls back to: this shape's expectation
-    /// at the budget actually in force, not the ceiling and not the number a
-    /// larger build would have used. A typo therefore returns to a sane
-    /// number rather than to the largest one that happens to fit.
-    pub(super) fn fallback_value(&self, mode: Mode, budget: u64, cpus: Option<usize>) -> u64 {
-        self.default_value(mode, budget, cpus)
-    }
-
-    /// The largest value a document may name and still be taken as written.
+    /// 文档能写成多少还照原值生效的上界。
     ///
-    /// 容量模式下只受绝对上限约束：把 body 抬高是拿功能换并发，压小到地板
-    /// 以下则是无效动作，两者都不该被形状份额挡住；不变式仍会在最坏情况
-    /// 放不下时把它收回来（`invariant-shrink`）。
+    /// 容量模式下**只有定制过容量取值的行**放宽到绝对上限：把 body 抬高是
+    /// 拿功能换并发，压到 80 KiB 地板以下则是无效动作，两者都不该被形状
+    /// 份额挡住；不变式仍会在最坏情况放不下时把它收回来（`invariant-shrink`）。
+    /// 其余行（`max_json_body_bytes`、`max_body_bytes`、各类队列）继续按
+    /// interactive 列的份额取上界，它们的宽窄与每连接预留无关，放宽只会让运维
+    /// 以为预算不用管。
     pub(super) fn upper_bound(&self, mode: Mode, budget: u64) -> u64 {
-        match mode {
-            Mode::Capacity(_) => self.max,
-            Mode::Shape(workload) => match self.basis {
+        let share_band = |workload: Workload| -> u64 {
+            match self.basis {
                 Basis::Share(shares) => shares[workload.index()]
                     .at(budget)
                     .clamp(self.min, self.max),
                 Basis::Fixed(_) => self.max,
+            }
+        };
+        match mode {
+            Mode::Shape(workload) => share_band(workload),
+            Mode::Capacity(_) => match self.capacity {
+                Capacity::InteractiveColumn => share_band(Workload::Interactive),
+                Capacity::Cores | Capacity::Modes(_) => self.max,
             },
         }
     }

@@ -276,8 +276,8 @@ bind = 127.0.0.1:8787
 #
 # 在 pc/server 上它只是模式：`streaming` / `interactive`，只换每连接预留、
 # 流缓冲、idle 超时和线程池，不换预算份额。`tiny` 在那里没有第三种派生，按
-# `interactive` 走并在启动报告记一条 `workload-mode` 覆盖说明；自动推导按预算
-# 选模式（<2 GiB → interactive，其余 streaming），不再因为单核而降级。
+# `interactive` 走并在启动报告记一条 `workload-mode` 覆盖说明；自动推导默认
+# `interactive`（长流多还是交互多无法从内存判断），也不再因为单核而降级。
 #
 #   workload = tiny | interactive | streaming   # default: derived from the budget
 #   profile  = edge | pc | server               # default: derived from the budget

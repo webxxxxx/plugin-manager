@@ -103,19 +103,19 @@ Accepted（2026-12-11）。已实现，见文末「实现记录」；§6 的通�
   内核参数要单独验证），本 ADR 不承诺。容量模式先保证「在 4096 以内不因内存或
   默认份额提前截断」。
 - `blocking_threads` 是 HTTP 工作线程池的大小（[server.rs](../../src/server/http/server.rs)
-  直接拿它建池），容量模式下按核数取，不再按形状给 4/8/16。
+  直接拿它建池），容量模式下按核数取（夹在 2..32），不再按形状给 4/8/16。
 
 ### 3. workload 在 pc/server 只作模式
 
 - 只接受 `streaming` / `interactive`；切换面限定为：
   `blocking_threads`、`max_streams`、`http_idle_timeout_secs`、
   `stream_buffer_bytes`、`ws_inflight_bytes`、`max_connections_per_ip`。
-  `max_complete_body` 固定在 64 KiB（见上），`max_json_body` / `max_body` 跟随预算，
-  都不随模式变化。
+  `max_complete_body` 由 `stream_buffer` 决定（80 KiB 地板减去它，见 §2：72 KiB /
+  64 KiB），`max_json_body` / `max_body` 跟随预算，都不随模式变化。
 - `workload = tiny` 在 pc/server 上不改变派生（按 interactive 走），启动报告记一条
   覆盖说明；不给 pc/server 增加第三种模式，也不因为小内存主机就自动降级。
-- 自动推导时：预算 ≤ edge 阈值 → `tiny`；其余按「长流多 / 交互多」无法从内存判断，
-  默认 `interactive`，由 `svc config tune` 给出建议。
+- 自动推导时：edge 档按预算与核数挑形状；pc/server「长流多 / 交互多」无法从内存
+  判断，默认 `interactive`，由 `svc config tune` 给出建议。
 
 ### 4. edge 保持现状
 
@@ -187,16 +187,28 @@ Accepted（2026-12-11）。已实现，见文末「实现记录」；§6 的通�
   `stream_buffer`）、`stream_buffer_bytes`（8 KiB / 16 KiB）、
   `http_idle_timeout_secs`（60 / 120）、`blocking_threads`（按核数，夹 2..32）；
   其余行沿用 interactive 列并继续按预算缩放。
-- **显式值的上界**：容量模式下只受绝对上限约束（抬高 body 是拿功能换并发，压到
-  地板以下无效），不变式仍会在最坏情况放不下时把它收回来并记 `invariant-shrink`。
+- **显式值的上界**：只有定制过容量取值的四行在容量模式下放宽到绝对上限（抬高
+  body 是拿功能换并发，压到地板以下无效）；其余行继续按 interactive 列的份额取
+  上界——它们的宽窄与每连接预留无关，放宽只会让运维以为预算不用管。不变式仍会在
+  最坏情况放不下时把它收回来并记 `invariant-shrink`。
 - **分片清单**：`Body::Complete` 已删除，blob / file 的 `complete` 走 `Body::Json`，
   上限是 `max_json_body_bytes`（单独一封提交：`feat(routes)`）。
-- **模式**（§3）：`Workload::mode_suggested` 按预算给 pc/server 选模式（<2 GiB
-  interactive，其余 streaming）；`tiny` 在 pc/server 上按 interactive 派生，并在
-  启动报告记一条 `workload: tiny -> interactive (workload-mode)`。核数不再参与
-  形状推导，改为直接决定 `blocking_threads`。
+- **模式**（§3）：pc/server 的自动推导固定为 `interactive`（两种模式无法从内存
+  判断，建议由 `svc config tune` 给）；`tiny` 在 pc/server 上按 interactive 派生，
+  并在启动报告记一条 `workload: tiny -> interactive (workload-mode)`，该行在日志里
+  渲染成名字而不是序号。核数在 pc/server 上不再参与模式推导，改为直接决定
+  `blocking_threads`；edge 仍保留「单核 → tiny」的建议规则。
+- **两处连带修正**（评审发现，都是既有不一致）：
+  `blocking_queue` 与 `max_connections_per_ip` 的绝对上限从 1024 抬到 4096——
+  求解器本来就能解到 4096，旧上限让「把 `svc config tune` 输出写回 `svcd.conf`」
+  被判成超上界并回退（tune 的往返不变量测试因此红）；edge 的**派生默认值**不变，
+  变的只是显式值能写到多大。`svc config tune` 不再把 `max_package_bytes`
+  （无固定上限时的 `u64::MAX` 哨兵）当数值写进文档，改为一行注释。
 - **测试**：`capacity_mode_fills_a_fixed_budget_with_connections`（固定预算下每
   连接预留贴住 80 KiB 地板、预算越大连接越多、512 MiB 触到 4096）与
   `pc_and_server_fold_the_shape_into_a_mode`（tiny 折成 interactive + 覆盖说明）；
   edge 的三列断言原样保留，作为「没改坏」的证据。基准见
   [2026-12-11-http-concurrency-baseline.md](../perf/2026-12-11-http-concurrency-baseline.md)。
+- **§6 通过线（实测后写死）**：固定预算（512 MiB）下并发连接与流都不低于基线
+  421，实测 4094（§5）；峰值 RSS 18.2 MiB ≤ 预算；无预期外 5xx（越界连接仍是
+  accept 后 reset，见基线 §4）；edge 的派生值一字未变。

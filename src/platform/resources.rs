@@ -410,6 +410,11 @@ impl Workload {
         }
     }
 
+    /// 反过来：覆盖说明里记的是形状序号，读回来时要能还原成名字。
+    pub fn from_index(index: u64) -> Option<Workload> {
+        Workload::ALL.get(index as usize).copied()
+    }
+
     /// Index into a three-column table.
     pub fn index(self) -> usize {
         match self {
@@ -443,19 +448,6 @@ impl Workload {
     #[cfg(test)]
     pub fn of_budget(quantized: u64) -> Workload {
         Workload::suggested(quantized, None)
-    }
-
-    /// 容量模式（pc/server）的自动推导：只给两种模式（ADR-0066 §3）。
-    ///
-    /// 「长流多还是交互多」无法从内存判断，所以小预算默认 `interactive`；
-    /// 大预算默认 `streaming`（大机器更可能是长流服务），再由
-    /// `svc config tune` 细化。`tiny` 不在这条链上：它是 edge 的形状。
-    pub fn mode_suggested(quantized: u64) -> Workload {
-        if quantized < 2 * 1024 * 1024 * 1024 {
-            Workload::Interactive
-        } else {
-            Workload::Streaming
-        }
     }
 
     /// The budget this shape's shipped numbers were calibrated at. The old

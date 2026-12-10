@@ -236,7 +236,7 @@ v4 运行期的档位：`edge` / `pc` / `server`，键是 `svcd.conf` 的 `profi
 _Avoid_: 内存预算（两回事）、资源档位
 
 **负载形状（Workload shape）**:
-`tiny | interactive | streaming`，只对 **edge 档**成立：决定内存预算怎么花（并发份额、单体份额、流与在途份额），不决定花多少。默认由量化后的预算推导（< 512 MiB → tiny，否则 interactive，≥2 GiB → streaming），`svcd.conf` 的 `workload` 可以显式覆盖；状态里标明它是「推导得到」还是「人工指定」。在 pc/server 上它不是形状而是**模式**（见「容量模式」），只有 `streaming` / `interactive` 两档，`tiny` 按 `interactive` 派生并记一条 `workload-mode` 覆盖说明。形状在收缩之后仍保持区分：连接数不再是份额，而是按不变量剩下的余量反推，所以**单体越小、同样预算放下的连接越多**（tiny 最多，interactive 单体最大），streaming 用更小的单体换更多长连接。
+`tiny | interactive | streaming`，只对 **edge 档**成立：决定内存预算怎么花（并发份额、单体份额、流与在途份额），不决定花多少。默认由量化后的预算推导（< 512 MiB → tiny、< 2 GiB → interactive、否则 streaming），`svcd.conf` 的 `workload` 可以显式覆盖；状态里标明它是「推导得到」还是「人工指定」。在 pc/server 上它不是形状而是**模式**（见「容量模式」），只有 `streaming` / `interactive` 两档，自动推导默认 `interactive`，`tiny` 按 `interactive` 派生并记一条 `workload-mode` 覆盖说明。形状在收缩之后仍保持区分：连接数不再是份额，而是按不变量剩下的余量反推，所以**单体越小、同样预算放下的连接越多**（tiny 最多，interactive 单体最大），streaming 用更小的单体换更多长连接。
 _Avoid_: 资源档位、模式、profile
 
 **派生覆盖说明（Override note）**:

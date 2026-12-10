@@ -292,8 +292,7 @@ fn render_value(key: &str, value: u64) -> String {
     if key != "workload" {
         return value.to_string();
     }
-    Workload::ALL
-        .get(value as usize)
+    Workload::from_index(value)
         .map(|workload| workload.as_str().to_string())
         .unwrap_or_else(|| value.to_string())
 }

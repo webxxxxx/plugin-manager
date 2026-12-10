@@ -409,12 +409,9 @@ fn cores_choose_the_thread_pool_not_the_mode() {
         derived.report.workload_source,
         crate::platform::resources::WorkloadSource::Derived
     );
-    // 单核不再把模式拉回 tiny。
-    assert_ne!(derived.report.workload, Workload::Tiny);
-    assert_eq!(
-        derived.report.workload,
-        Workload::mode_suggested(derived.report.budget.quantized)
-    );
+    // 单核不再把模式拉回 tiny：pc/server 的自动推导只有 interactive
+    // （ADR-0066 §3：长流多还是交互多无法从内存判断）。
+    assert_eq!(derived.report.workload, Workload::Interactive);
     // 单核也不能把池子降到两个以下。
     assert_eq!(
         derived.limits.blocking_threads,
@@ -427,7 +424,7 @@ fn cores_choose_the_thread_pool_not_the_mode() {
         ..profile
     };
     let derived = derive_with(&settings, &profile);
-    assert_ne!(derived.report.workload, Workload::Tiny);
+    assert_eq!(derived.report.workload, Workload::Interactive);
     assert_eq!(derived.limits.blocking_threads, 16);
 
     // 核数超过池子的绝对上限时只取上限。
@@ -926,17 +923,14 @@ fn the_report_carries_the_four_status_fields_and_the_notes() {
 
 #[test]
 fn a_derived_workload_is_labelled_as_derived() {
+    // 2 GiB 预算按档位阈值落在 server：容量模式的自动推导只有 interactive
+    // （ADR-0066 §3），不再按预算大小猜长流还是交互。
     let derived = derive_for(2 * GIB, None, Settings::default());
-    let quantized = derived.report.budget.quantized;
-    let expected = if quantized < 512 * MIB {
-        Workload::Tiny
-    } else if quantized < 2 * GIB {
-        Workload::Interactive
-    } else {
-        Workload::Streaming
-    };
-
-    assert_eq!(derived.report.workload, expected);
+    assert!(
+        derived.report.budget.quantized >= 2 * GIB,
+        "the budget must still reach the server threshold"
+    );
+    assert_eq!(derived.report.workload, Workload::Interactive);
     assert_eq!(derived.report.workload_source, WorkloadSource::Derived);
     assert_eq!(
         derived.report.budget.source,

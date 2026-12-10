@@ -78,8 +78,11 @@ MCP 不是 W3C，不要用 WPT 套；官方 SDK + 规范逐条向量就是这一
    （`cargo test --bin svcd platform::limits`）。断言的是不变量恒成立或启动被拒，
    **不是**某档的具体数字——数字随机器变，承诺不随机器变。
 2. **边界夹取**：每个字段取 `0` / `1` / `MAX`。低于绝对下限抬到下限并留下
-   `below-floor` 覆盖说明；高于 `min(份额 × 预算, 绝对上限)` 回落到**形状基准**
-   （不是上限）并留下 `above-upper-bound`。已被 `every_limit_has_a_floor` 与
+   `below-floor` 覆盖说明；高于上界回落到**派生基准**（不是上限）并留下
+   `above-upper-bound`。上界在 edge 是 `min(份额 × 预算, 绝对上限)`，在 pc/server
+   的容量模式里就是**绝对上限**——抬高 `max_complete_body_bytes` 是拿功能换并发，
+   压到 80 KiB 地板以下则是无效动作，两者都不该被形状份额挡住；最坏情况放不下时
+   仍由不变式收回（`invariant-shrink`）。已被 `every_limit_has_a_floor` 与
    `a_value_above_the_upper_bound_falls_back_to_the_shape_reference` 覆盖。
 3. **派生矩阵**：`{edge 形状表 pc/server 容量模式} × {tiny/interactive/streaming} ×
    {界内, 低于下限, 高于上界, 超预算}`，平台中立；`ResourceProfile` 由测试注入，
@@ -89,10 +92,10 @@ MCP 不是 W3C，不要用 WPT 套；官方 SDK + 规范逐条向量就是这一
    上折成 interactive 并留一条 `workload-mode` 覆盖说明。
    - `every_shape_fits_its_reference_budget` / `every_shape_fits_the_floor_budget`：
      每个形状在自己的参考预算和 64 MiB 地板上都满足不变量且无覆盖说明。
-   - `the_shapes_never_collapse_into_one_result`：任意预算下并发严格单调，三个形状两两可区分，
-     streaming 用更小的单体换更多长连接。
-   - `the_reference_values_stay_close_to_the_historical_table`：参考预算下的派生值与旧三档表
-     同量级（比值 1/4..4），偏差在测试里逐条记录。
+   - `the_edge_shapes_never_collapse_into_one_result`：edge 的两个预算下并发严格单调，
+     三个形状两两可区分，streaming 用更小的单体换更多长连接。
+   - `the_edge_table_stays_close_to_the_historical_table`：edge 的 tiny 参考预算下派生值与
+     旧三档表同量级（比值 1/4..4）。
    - `a_maxed_out_legal_configuration_is_shrunk_until_the_invariant_holds` /
      `a_configuration_that_cannot_fit_is_refused_with_the_terms`：收缩顺序与拒绝启动。
    - `the_build_cap_only_tightens_the_budget`：显式 `profile = edge` 时任意文档都不能把预算推过
