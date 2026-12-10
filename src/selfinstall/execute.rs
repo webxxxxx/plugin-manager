@@ -472,21 +472,41 @@ fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
+    replace_executable_within(temporary, target, DELETE_BUDGET)
+}
+
+/// [`replace_executable`] with the wait made explicit, so a test can watch the
+/// delete succeed only after the holder releases it.
+#[cfg(windows)]
+fn replace_executable_within(
+    temporary: &Path,
+    target: &Path,
+    budget: std::time::Duration,
+) -> io::Result<()> {
+    let mut refusal = None;
     let removed = wait_until(
         || match fs::remove_file(target) {
             Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-            Err(_) => false,
+            Err(error) => {
+                refusal = Some(error);
+                false
+            }
         },
-        DELETE_BUDGET,
+        budget,
         WAIT_POLL,
     );
     if !removed {
+        let detail = refusal
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "the file is still in use".into());
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "cannot remove {}: the daemon that runs it is still exiting",
-                target.display()
+                "cannot remove {} after {} seconds: {} (a daemon that runs it has not exited)",
+                target.display(),
+                budget.as_secs(),
+                detail
             ),
         ));
     }
@@ -840,6 +860,94 @@ mod tests {
             started.elapsed() >= budget,
             "a daemon that never exits is waited for exactly the budget"
         );
+    }
+
+    /// #899：映像被占用时换文件不立刻失败，占用解除后同一个调用成功。
+    ///
+    /// 一个不共享删除权限的句柄和映射中的映像在这一点上等价：两者都让
+    /// Windows 拒绝删除该文件，这正是覆盖安装失败的那个 `os error 5`。
+    #[cfg(windows)]
+    #[test]
+    fn the_swap_waits_for_the_image_holder_and_fails_loudly_when_it_does_not_exit() {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, OPEN_EXISTING,
+        };
+
+        const GENERIC_READ: u32 = 0x8000_0000;
+
+        fn hold(
+            path: &Path,
+            nanos: u64,
+            opened: std::sync::mpsc::Sender<()>,
+        ) -> std::thread::JoinHandle<()> {
+            let path = path.to_path_buf();
+            std::thread::spawn(move || {
+                let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str())
+                    .chain(Some(0))
+                    .collect();
+                // SAFETY: `wide` is NUL-terminated and outlives the call; the
+                // handle is closed below on every path.
+                let handle = unsafe {
+                    CreateFileW(
+                        wide.as_ptr(),
+                        GENERIC_READ,
+                        FILE_SHARE_READ,
+                        std::ptr::null(),
+                        OPEN_EXISTING,
+                        0,
+                        std::ptr::null_mut(),
+                    )
+                };
+                // SAFETY: `GetLastError` reads the calling thread's last error.
+                let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+                assert_ne!(
+                    handle,
+                    INVALID_HANDLE_VALUE,
+                    "open {}: os error {}",
+                    path.display(),
+                    error
+                );
+                // The swap starts only after the holder is in place: opening
+                // after the delete would find no file at all.
+                opened.send(()).expect("the test is waiting");
+                std::thread::sleep(std::time::Duration::from_nanos(nanos));
+                // SAFETY: `handle` came from `CreateFileW` above and is closed
+                // exactly once, after the last use.
+                unsafe { CloseHandle(handle) };
+            })
+        }
+
+        let directory = TempDir::new();
+        let target = directory.0.join("svcd.exe");
+        let temporary = directory.0.join("svcd.exe.tmp");
+        fs::write(&target, b"old image").expect("old image");
+        fs::write(&temporary, b"new image").expect("new image");
+
+        let (opened, in_place) = std::sync::mpsc::channel();
+        let held = hold(&target, 200_000_000, opened);
+        in_place.recv().expect("the holder opened the image");
+        let swapped =
+            replace_executable_within(&temporary, &target, std::time::Duration::from_secs(5));
+        held.join().expect("holder");
+        swapped.expect("the swap waits for the holder");
+        assert_eq!(fs::read(&target).expect("target"), b"new image");
+
+        // A holder that outlives the budget fails the install with the reason,
+        // and leaves the old image in place.
+        fs::write(&temporary, b"newer image").expect("second payload");
+        let (opened, in_place) = std::sync::mpsc::channel();
+        let held = hold(&target, 500_000_000, opened);
+        in_place.recv().expect("the second holder opened the image");
+        let swapped =
+            replace_executable_within(&temporary, &target, std::time::Duration::from_millis(50));
+        let error = swapped.expect_err("a holder that never exits");
+        held.join().expect("holder");
+        assert!(
+            error.to_string().contains("has not exited"),
+            "the error names the running daemon: {error}"
+        );
+        assert_eq!(fs::read(&target).expect("target"), b"new image");
     }
 
     /// #303: `--uninstall` on a `--manual` host has no init script to stop.

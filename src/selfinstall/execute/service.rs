@@ -1,9 +1,6 @@
 use std::path::PathBuf;
 
-#[cfg(target_os = "macos")]
-use std::path::Path;
-
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
