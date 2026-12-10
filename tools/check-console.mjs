@@ -5536,6 +5536,257 @@ const CHECKS = [
     },
   },
   {
+    id: "run-graph-drills-into-composite-nodes",
+    run(page) {
+      const canvasStart = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const canvasEnd = page.indexOf(marker, canvasStart);
+      if (canvasStart < 0 || canvasEnd < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(canvasStart, canvasEnd + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const definition = {
+        graph: {
+          nodes: [
+            {
+              id: "io",
+              kind: "region",
+              body: {
+                nodes: [{ id: "work", kind: "task", uses: "http.get@1" }],
+                edges: [],
+              },
+            },
+          ],
+          edges: [],
+        },
+      };
+      if (canvas.bodyAt(definition, []).nodes.length !== 1) {
+        throw new Error("the root body lost its nodes");
+      }
+      const inner = canvas.bodyAt(definition, ["io"]);
+      if (inner.nodes.length !== 1 || inner.nodes[0].id !== "work") {
+        throw new Error("drilling into a region does not show its body");
+      }
+      if (!canvas.drillable(definition.graph.nodes[0])) {
+        throw new Error("a region with a body is not drillable");
+      }
+      const html = functionBody(page, "runGraphCanvasHtml");
+      if (!html.includes("path: state.path")) {
+        throw new Error("the canvas does not receive the drill path");
+      }
+      const crumbs = functionBody(page, "renderRunGraphCrumbs");
+      if (!crumbs.includes("leaveRunGraphTo")) {
+        throw new Error("the breadcrumb cannot go back up");
+      }
+      const enter = functionBody(page, "enterRunGraphNode");
+      if (!enter.includes("state.path = path.concat([nodeId])")) {
+        throw new Error("entering a composite node does not extend the path");
+      }
+      return "the graph drills into region/recursion bodies and keeps a breadcrumb";
+    },
+    mutate(page) {
+      return page.replace(
+        "path: state.path || [],\n    iteration: state.iteration || {}",
+        "path: [],\n    iteration: {}",
+      );
+    },
+  },
+  {
+    id: "run-graph-counts-recursion-frames",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const definition = {
+        graph: {
+          nodes: [
+            { id: "loop", kind: "recursion", mode: "iterate", max: 200 },
+            { id: "plain", kind: "task", uses: "http.get@1" },
+          ],
+          edges: [],
+        },
+      };
+      const run = {
+        nodes: {
+          loop: { state: "started" },
+          "loop#1/step": { state: "succeeded" },
+          "loop#7/step": { state: "failed" },
+        },
+      };
+      const frames = canvas.iterations(run, definition, [], {}, "loop");
+      if (frames.join(",") !== "1,7") {
+        throw new Error("the recursion frames are not counted: " + JSON.stringify(frames));
+      }
+      const text = canvas.iterationText(run, definition, [], {}, definition.graph.nodes[0]);
+      if (text !== "2 / 200") {
+        throw new Error("the loop badge is not count/limit: " + text);
+      }
+      if (canvas.eventKeyAt(run, definition, ["loop"], { loop: 7 }, "step") !== "loop#7/step") {
+        throw new Error("the subflow/child event key is not frame-qualified");
+      }
+      if (canvas.eventKeyAt(run, definition, ["loop"], { loop: "all" }, "step") !== "loop#7/step") {
+        throw new Error("a merged view must fall back to the latest frame");
+      }
+      if (canvas.stateAt(run, definition, ["loop"], { loop: 7 }, "step") !== "failed") {
+        throw new Error("the per-frame state does not win over the merged one");
+      }
+      if (canvas.stateAt(run, definition, ["loop"], { loop: 1 }, "step") !== "succeeded") {
+        throw new Error("switching the frame does not switch the state");
+      }
+      // 祖先选「全部」时，内在那一层的帧号仍然生效：不能把每一次实例混在一起。
+      const nestedRun = {
+        nodes: {
+          "outer#1/inner#1/leaf": { state: "succeeded" },
+          "outer#1/inner#2/leaf": { state: "failed" },
+        },
+      };
+      const nested = {
+        graph: {
+          nodes: [{
+            id: "outer",
+            kind: "recursion",
+            body: {
+              nodes: [{
+                id: "inner",
+                kind: "recursion",
+                body: { nodes: [{ id: "leaf", kind: "value" }], edges: [] },
+              }],
+              edges: [],
+            },
+          }],
+          edges: [],
+        },
+      };
+      const inside = ["outer", "inner"];
+      if (canvas.stateAt(nestedRun, nested, inside, { outer: "all", inner: 1 }, "leaf") !== "succeeded") {
+        throw new Error("a specific inner frame is ignored when an ancestor is merged");
+      }
+      if (canvas.stateAt(nestedRun, nested, inside, { outer: "all", inner: 2 }, "leaf") !== "failed") {
+        throw new Error("the inner frame does not select its own instance");
+      }
+      // region 的 map/loop 模式也会给 key 加帧段（`m#1/step`），和 recursion 一样
+      // 要算「会产帧的祖先」；parallel/sequence 不算。
+      const regionDef = {
+        graph: {
+          nodes: [
+            { id: "m", kind: "region", mode: "map", body: { nodes: [{ id: "step", kind: "value" }], edges: [] } },
+            { id: "p", kind: "region", mode: "parallel", body: { nodes: [], edges: [] } },
+            { id: "rec", kind: "recursion", body: { nodes: [], edges: [] } },
+          ],
+        },
+      };
+      const owners = function (path) {
+        return canvas.frameOwners(regionDef, path).map(function (entry) { return entry.node.id; }).join(",");
+      };
+      if (owners(["m"]) !== "m") throw new Error("a map region is not a frame owner: " + owners(["m"]));
+      if (owners(["p"]) !== "") throw new Error("a parallel region was counted as a frame owner");
+      if (owners(["rec"]) !== "rec") throw new Error("a recursion is not a frame owner");
+      if (owners(["m", "p"]) !== "m") throw new Error("a nested parallel region was counted");
+      if (canvas.eventKeyAt(nestedRun, nested, inside, { outer: 1, inner: 2 }, "leaf") !== "outer#1/inner#2/leaf") {
+        throw new Error("nested frames are not chained in the event key");
+      }
+      const rendered = canvas.render(definition, run, null, { path: [], iteration: {} });
+      if (!rendered.html.includes("frg-count")) {
+        throw new Error("the canvas does not print the iteration count");
+      }
+      if (!rendered.html.includes("2 / 200")) {
+        throw new Error("the canvas count is not count/limit");
+      }
+      return "recursion nodes print count/limit and per-frame state wins";
+    },
+    mutate(page) {
+      return page.replace(
+        "var badge = iterationText(run, definition, path, iteration, node);",
+        "var badge = '';",
+      );
+    },
+  },
+  {
+    id: "run-graph-child-run-id-matches-the-engine",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const plain = canvas.childRunId("run-1", "part", 1, "aggregate-part");
+      if (plain !== "run-1.part.1.aggregate-part") {
+        throw new Error("the child run id does not match child_run_id: " + plain);
+      }
+      const framed = canvas.childRunId("r", "loop#2/part", 3, "x");
+      if (framed !== "r.loop#2%2Fpart.3.x") {
+        throw new Error("a frame-qualified child run id is not escaped: " + framed);
+      }
+      return "the subflow child run id matches the engine's child_run_id";
+    },
+    mutate(page) {
+      return page.replace(
+        ".replace(/\\//g, '%2F')",
+        ".replace(/#/g, '%23')",
+      );
+    },
+  },
+  {
+    id: "run-graph-input-tab-explains-kinds-without-in",
+    run(page) {
+      const input = functionBody(page, "inputTabBody");
+      for (const kind of ["value", "wait", "human", "region"]) {
+        if (!input.includes("kind === '" + kind + "'")) {
+          throw new Error("the input tab has no branch for " + kind);
+        }
+      }
+      if (!input.includes("kind === 'value' ? definitionNode.out")) {
+        throw new Error("a value node does not show the out mapping it evaluates");
+      }
+      if (!input.includes("out 映射")) {
+        throw new Error("the out mapping has no caption");
+      }
+      if (!input.includes("JSON.stringify(detail")) {
+        throw new Error("the definition detail is not rendered");
+      }
+      return "kinds without an in mapping show what they actually read";
+    },
+    mutate(page) {
+      return page.replace(
+        "kind === 'value' ? definitionNode.out",
+        "kind === 'value' ? undefined",
+      );
+    },
+  },
+  {
+    id: "run-graph-breadcrumb-is-in-the-page",
+    run(page) {
+      if (!page.includes('id="frgCrumbs"')) {
+        throw new Error("the graph page has no breadcrumb container");
+      }
+      const crumbs = functionBody(page, "renderRunGraphCrumbs");
+      if (!crumbs.includes("frg-crumb")) {
+        throw new Error("the breadcrumb does not render crumbs");
+      }
+      if (!crumbs.includes("FlowRunCanvas.frameOwners")) {
+        throw new Error("the iteration selectors do not follow the frame-producing ancestors");
+      }
+      const iter = cssRule(page, ".frg-iter");
+      if (!iter) throw new Error("the iteration selector has no style");
+      return "the page carries a breadcrumb and one iteration selector per loop";
+    },
+    mutate(page) {
+      return page.replace(
+        '  <nav class="frg-crumbs" id="frgCrumbs" role="navigation" aria-label="下钻路径"></nav>\n',
+        "",
+      );
+    },
+  },
+  {
     id: "run-graph-shows-the-pause-reason",
     run(page) {
       if (!page.includes('id="frgPause"')) {

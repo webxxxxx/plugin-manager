@@ -3,6 +3,11 @@
 // 与编辑器画布共享同一套几何常量（节点 190×64、列距 240、行距 120），但
 // 不共享编辑器状态：运行图没有拖拽/连线/检查器，节点与连线只负责表达 run
 // 的状态。所有用户数据先转义再拼进 HTML。
+//
+// #902：画布可以下钻。`view = { path: [复合节点 id…], iteration: {递归节点 id:
+// 帧号} }`，当前体是从根沿 `path` 逐层取 `node.body`。运行视图里体内节点的
+// 实例是帧限定的（`loop#7/step`、`numbers#2/read`），所以取状态要按路径上的
+// recursion 祖先拼前缀；取不到精确 key（或选了「全部」）时退回按逻辑 id 聚合。
 (function (global) {
   'use strict';
 
@@ -76,23 +81,248 @@
     return (STATE_RANK[right] || 0) > (STATE_RANK[left] || 0) ? right : left;
   }
 
-  function nodeState(run, id) {
+  function graphOf(definition) {
+    return (definition && definition.graph) || {};
+  }
+
+  function bodyOf(node) {
+    var body = node && node.body;
+    if (!body) return { nodes: [], edges: [] };
+    return {
+      nodes: Array.isArray(body.nodes) ? body.nodes : [],
+      edges: Array.isArray(body.edges) ? body.edges : []
+    };
+  }
+
+  /// `path` 指向的那一层的节点与连线。路径里任何一层不存在就当空体。
+  function bodyAt(definition, path) {
+    var body = { nodes: graphOf(definition).nodes || [], edges: graphOf(definition).edges || [] };
+    (path || []).forEach(function (id) {
+      var node = null;
+      for (var index = 0; index < body.nodes.length; index += 1) {
+        if (body.nodes[index] && body.nodes[index].id === id) {
+          node = body.nodes[index];
+          break;
+        }
+      }
+      body = node ? bodyOf(node) : { nodes: [], edges: [] };
+    });
+    return body;
+  }
+
+  /// 路径上每一层的定义节点：`[{ node, depth }]`。
+  function walkPath(definition, path) {
+    var trail = [];
+    var body = bodyAt(definition, []);
+    (path || []).forEach(function (id, depth) {
+      var node = null;
+      for (var index = 0; index < body.nodes.length; index += 1) {
+        if (body.nodes[index] && body.nodes[index].id === id) {
+          node = body.nodes[index];
+          break;
+        }
+      }
+      trail.push({ node: node, depth: depth });
+      body = node ? bodyOf(node) : { nodes: [], edges: [] };
+    });
+    return trail;
+  }
+
+  /// 路径上会产出帧段的祖先。region 的 map/loop 模式和 recursion 都会给节点
+  /// key 加 `id#帧号`，所以不按 kind 猜，而是按 run 里出现过的帧段判断。
+  function frameAncestors(definition, path) {
+    return walkPath(definition, path);
+  }
+
+  /// 路径上会产出帧段（`id#帧号`）的祖先：recursion，以及 map/loop 模式的
+  /// region。面包屑的迭代选择器、抽屉的「第几次」、子 run id 的兜底都用它。
+  function frameOwners(definition, path) {
+    return walkPath(definition, path).filter(function (entry) {
+      var node = entry.node;
+      if (!node) return false;
+      if (node.kind === 'recursion') return true;
+      return node.kind === 'region' && (node.mode === 'map' || node.mode === 'loop');
+    });
+  }
+
+  /// 拆一条 run key：`loop#7/step` → `{ frames: [{owner:'loop', frame:7}], id:'step' }`。
+  function splitKey(key) {
+    var parts = String(key == null ? '' : key).split('/');
+    var id = parts.pop();
+    var frames = [];
+    for (var index = 0; index < parts.length; index += 1) {
+      var match = /^(.+)#(\d+)$/.exec(parts[index]);
+      if (!match) return null;
+      frames.push({ owner: logicalId(match[1]), frame: Number(match[2]) });
+    }
+    return { frames: frames, id: id };
+  }
+
+  /// 帧段是否属于当前路径：每个所有者都得是路径上的祖先、顺序一致；选了具体
+  /// 帧的祖先要求相等，`all`/未选接受任何帧。
+  ///
+  /// 不能用「尾部对齐」：region 只有 map/loop 模式产帧，`loop`（递归）里套一个
+  /// parallel region 时 key 是 `loop#7/x`，最后一段祖先却是那个 region。
+  function framesMatch(frames, ancestors, iteration) {
+    var previous = -1;
+    for (var index = 0; index < frames.length; index += 1) {
+      var at = -1;
+      for (var ancestor = previous + 1; ancestor < ancestors.length; ancestor += 1) {
+        var node = ancestors[ancestor].node;
+        if (node && logicalId(node.id) === frames[index].owner) {
+          at = ancestor;
+          break;
+        }
+      }
+      if (at < 0) return false;
+      previous = at;
+      var chosen = iteration && iteration[ancestors[at].node.id];
+      if (chosen === undefined || chosen === null || chosen === '' || chosen === 'all') continue;
+      if (frames[index].frame !== Number(chosen)) return false;
+    }
+    return true;
+  }
+
+  /// 本层 `id` 在当前路径 / 帧选择下的实例（可能多条：祖先选了「全部」时）。
+  function instances(run, definition, path, iteration, id) {
     var nodes = (run && run.nodes) || {};
-    var own = nodes[id];
-    if (own && own.state) return own.state;
-    var merged = 'idle';
+    var ancestors = frameAncestors(definition, path);
+    var out = [];
     Object.keys(nodes).forEach(function (key) {
-      if (logicalId(key) === id) merged = mergeState(merged, nodes[key].state || 'idle');
+      var split = splitKey(key);
+      if (!split || split.id !== id) return;
+      if (!framesMatch(split.frames, ancestors, iteration)) return;
+      out.push({ key: key, node: nodes[key] });
+    });
+    return out;
+  }
+
+  /// 某个递归节点在本层已经跑过的帧号（升序）。
+  ///
+  /// 只数这一层的帧：取 key 里第一个属于它的帧段，外层帧段必须先符合当前选择
+  /// （它自己的帧号不受选择约束，否则选择器只会剩一个选项）。
+  function iterations(run, definition, path, iteration, recId) {
+    var nodes = (run && run.nodes) || {};
+    var ancestors = frameAncestors(definition, path);
+    var owner = logicalId(recId);
+    var seen = {};
+    var out = [];
+    Object.keys(nodes).forEach(function (key) {
+      var split = splitKey(key);
+      if (!split) return;
+      var at = -1;
+      for (var index = 0; index < split.frames.length; index += 1) {
+        if (split.frames[index].owner === owner) {
+          at = index;
+          break;
+        }
+      }
+      if (at < 0) return;
+      if (!framesMatch(split.frames.slice(0, at), ancestors, iteration)) return;
+      var frame = split.frames[at].frame;
+      if (seen[frame]) return;
+      seen[frame] = true;
+      out.push(frame);
+    });
+    return out.sort(function (left, right) { return left - right; });
+  }
+
+  /// 体内节点在运行视图里的具体 key（子 run id 用）。
+  ///
+  /// 先在 run 里找符合当前选择的真实实例，多条时取帧号之和最大的那次（合并
+  /// 视图下「最新一次」最贴近操作者看到的状态）；还没跑过就按祖先的最新帧
+  /// 拼一个。
+  function eventKeyAt(run, definition, path, iteration, id) {
+    var matches = instances(run, definition, path, iteration, id);
+    if (matches.length) {
+      var best = matches[0];
+      for (var index = 1; index < matches.length; index += 1) {
+        if (framesRank(matches[index].key) >= framesRank(best.key)) best = matches[index];
+      }
+      return best.key;
+    }
+    var ancestors = frameOwners(definition, path);
+    if (!ancestors.length) return id;
+    var parts = ancestors.map(function (entry) {
+      var chosen = iteration && iteration[entry.node.id];
+      if (chosen === undefined || chosen === null || chosen === '' || chosen === 'all') {
+        var frames = iterations(run, definition, path.slice(0, entry.depth), iteration, entry.node.id);
+        chosen = frames.length ? frames[frames.length - 1] : 1;
+      }
+      return logicalId(entry.node.id) + '#' + chosen;
+    });
+    return parts.join('/') + '/' + id;
+  }
+
+  /// 一条 key 的帧号之和，用于比较两实例谁更新。
+  function framesRank(key) {
+    var split = splitKey(key);
+    if (!split) return 0;
+    var sum = 0;
+    split.frames.forEach(function (frame) { sum += frame.frame; });
+    return sum;
+  }
+
+  /// 递归节点的次数文案。
+  ///
+  /// iterate：`已跑 N 次 / 上限 M`（`until` 模式没有上限就只写次数）。
+  /// recurse：帧号是从 0 开始的深度，所以层数 = 最大帧号 + 1，上限 `max_depth`；
+  /// 这种递归的子调用在子 run 里，run 视图可能一个帧都没有，那时不显示徽标，
+  /// 免得把「不知道」写成 0。
+  /// 模式缺省时按 `combine` 判断——引擎就是这么认 recurse 的。
+  function iterationText(run, definition, path, iteration, node) {
+    if (!node || node.kind !== 'recursion') return '';
+    var frames = iterations(run, definition, path, iteration, node.id);
+    var recurse = node.mode === 'recurse' || (!node.mode && node.combine !== undefined && node.combine !== null);
+    if (recurse) {
+      if (!frames.length) return '';
+      var depth = frames[frames.length - 1] + 1;
+      var maxDepth = typeof node.max_depth === 'number' ? node.max_depth : null;
+      return '深度 ' + depth + (maxDepth === null ? '' : ' / ' + maxDepth);
+    }
+    var count = frames.length;
+    var limit = typeof node.max === 'number' ? node.max : null;
+    if (limit === null) return count + ' 次';
+    return count + ' / ' + limit;
+  }
+
+  /// 当前路径 / 帧选择下的状态：匹配到的实例按优先级合并，没有实例即未执行。
+  function stateAt(run, definition, path, iteration, id) {
+    var list = instances(run, definition, path, iteration, id);
+    var merged = 'idle';
+    list.forEach(function (item) {
+      merged = mergeState(merged, item.node.state || 'idle');
     });
     return merged;
+  }
+
+  /// 当前路径 / 帧选择下的节点视图（抽屉要的是整个 NodeView，不只是状态）。
+  ///
+  /// 祖先选了「全部」时可能匹配多个实例，取状态优先级最高、attempt 更大的
+  /// 那一次——和画布合并出来的结论一致。
+  function nodeAt(run, definition, path, iteration, id) {
+    var list = instances(run, definition, path, iteration, id);
+    var best = null;
+    var bestRank = -1;
+    var bestAttempt = -1;
+    list.forEach(function (item) {
+      var rank = STATE_RANK[item.node.state] || 0;
+      var attempt = item.node.attempts || 0;
+      if (rank > bestRank || (rank === bestRank && attempt >= bestAttempt)) {
+        best = item.node;
+        bestRank = rank;
+        bestAttempt = attempt;
+      }
+    });
+    return best;
   }
 
   /// 连线状态按**源节点**推导（#898）：源失败→红、源运行中→蓝虚线、源
   /// 成功→绿；只有下游没走进（未执行/跳过/取消）时把这条线画灰，表示
   /// 数据没有再往下走。下游自己失败不算这条线的错。
-  function edgeState(run, edge) {
-    var from = nodeState(run, edge.from);
-    var to = nodeState(run, edge.to);
+  function edgeState(run, definition, path, iteration, edge) {
+    var from = stateAt(run, definition, path, iteration, edge.from);
+    var to = stateAt(run, definition, path, iteration, edge.to);
     if (from === 'failed') return 'failed';
     if (from === 'started') return 'started';
     if (from === 'pending') return 'pending';
@@ -102,10 +332,6 @@
     }
     if (from === 'skipped') return 'skipped';
     return 'idle';
-  }
-
-  function graphOf(definition) {
-    return (definition && definition.graph) || {};
   }
 
   function positionOf(definition, node, index) {
@@ -120,10 +346,9 @@
     };
   }
 
-  function nodeBoxes(definition) {
-    var graph = graphOf(definition);
+  function nodeBoxes(definition, body) {
     var boxes = {};
-    (graph.nodes || []).forEach(function (node, index) {
+    (body.nodes || []).forEach(function (node, index) {
       var position = positionOf(definition, node, index);
       boxes[node.id] = {
         node: node,
@@ -188,21 +413,36 @@
     return '';
   }
 
-  function nodeSvg(box, state, selected) {
+  /// 这个节点点进去能不能继续走：region/recursion 有体内节点，subflow 有子 run。
+  function drillable(node) {
+    if (!node) return false;
+    if (node.kind === 'subflow') return true;
+    return !!(node.body && Array.isArray(node.body.nodes) && node.body.nodes.length);
+  }
+
+  function nodeSvg(box, state, selected, badge) {
     var node = box.node;
     var classes = ['frg-node', 'is-' + state];
     if (selected) classes.push('is-selected');
+    if (drillable(node)) classes.push('is-drillable');
     var badgeX = NODE_W - 12;
     var badgeY = -8;
+    var mark = drillable(node) ? ' ›' : '';
+    var hint = drillable(node)
+      ? (node.kind === 'subflow' ? ' · 双击打开子 run' : ' · 双击进入内部')
+      : '';
     return (
-      '<g class="' + classes.join(' ') + '" data-frg-node="' + attr(node.id) + '" role="button" tabindex="0" aria-label="' +
+      '<g class="' + classes.join(' ') + '" data-frg-node="' + attr(node.id) + '"' +
+      (drillable(node) ? ' data-frg-drill="' + (node.kind === 'subflow' ? 'child' : 'body') + '"' : '') +
+      ' role="button" tabindex="0" aria-label="' +
       attr(node.id + ' · ' + (STATE_TEXT[state] || state)) +
       '" transform="translate(' + box.x + ',' + box.y + ')">' +
-      '<title>' + esc(node.id + ' · ' + (STATE_TEXT[state] || state)) + '</title>' +
+      '<title>' + esc(node.id + ' · ' + (STATE_TEXT[state] || state) + hint) + '</title>' +
       '<rect class="frg-box" width="' + NODE_W + '" height="' + NODE_H + '" rx="12"></rect>' +
       '<text class="frg-kind" x="12" y="20">' + esc(kindLabel(node.kind) + ' · ' + node.kind) + '</text>' +
+      (badge ? '<text class="frg-count" x="' + (NODE_W - 12) + '" y="20" text-anchor="end">' + esc(badge) + '</text>' : '') +
       '<text class="frg-id" x="12" y="39">' + esc(node.id) + '</text>' +
-      '<text class="frg-sub" x="12" y="55">' + esc(subtitleOf(node)) + '</text>' +
+      '<text class="frg-sub" x="12" y="55">' + esc(subtitleOf(node) + mark) + '</text>' +
       '<g class="frg-badge" transform="translate(' + badgeX + ',' + badgeY + ')">' +
       '<circle r="8"></circle>' +
       '<text y="3.4">' + esc(STATE_ICON[state] || '') + '</text>' +
@@ -229,25 +469,29 @@
   }
 
   /// 生成整张画布的 SVG 内容：先连线后节点，节点在上层。
-  function render(definition, run, selection) {
-    var graph = graphOf(definition);
-    var boxes = nodeBoxes(definition);
-    var edges = (graph.edges || [])
+  function render(definition, run, selection, view) {
+    var path = (view && view.path) || [];
+    var iteration = (view && view.iteration) || {};
+    var body = bodyAt(definition, path);
+    var boxes = nodeBoxes(definition, body);
+    var edges = (body.edges || [])
       .map(function (edge) {
-        return edgeSvg(boxes, edge, edgeState(run, edge));
+        return edgeSvg(boxes, edge, edgeState(run, definition, path, iteration, edge));
       })
       .join('');
-    var nodes = (graph.nodes || [])
+    var nodes = (body.nodes || [])
       .map(function (node) {
         var box = boxes[node.id];
         if (!box) return '';
-        return nodeSvg(box, nodeState(run, node.id), selection === node.id);
+        var state = stateAt(run, definition, path, iteration, node.id);
+        var badge = iterationText(run, definition, path, iteration, node);
+        return nodeSvg(box, state, selection === node.id, badge);
       })
       .join('');
     return {
       html: edges + nodes,
       boxes: boxes,
-      empty: !(graph.nodes || []).length
+      empty: !(body.nodes || []).length
     };
   }
 
@@ -270,12 +514,29 @@
     return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
   }
 
+  /// 子 run id：与引擎的 `child_run_id` 同构——父 run + `.` + 帧限定节点 id 的
+  /// 路径转义（`/`→`%2F`、`%`→`%25`）+ `.` + attempt + `.` + 子 flow。
+  function childRunId(runId, eventId, attempts, childFlow) {
+    if (!runId || !eventId || !childFlow) return '';
+    var component = String(eventId).replace(/%/g, '%25').replace(/\//g, '%2F');
+    var attempt = attempts === undefined || attempts === null ? 1 : attempts;
+    return runId + '.' + component + '.' + attempt + '.' + childFlow;
+  }
+
   global.FlowRunCanvas = {
     render: render,
     bounds: bounds,
     kindLabel: kindLabel,
-    stateRank: function (state) {
-      return STATE_RANK[state] || 0;
-    }
+    // #902：下钻用到的纯函数，交给 flows.js 与 guardrail 共用。
+    bodyAt: bodyAt,
+    walkPath: walkPath,
+    frameOwners: frameOwners,
+    stateAt: stateAt,
+    nodeAt: nodeAt,
+    iterations: iterations,
+    iterationText: iterationText,
+    drillable: drillable,
+    childRunId: childRunId,
+    eventKeyAt: eventKeyAt
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
