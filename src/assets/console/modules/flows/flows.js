@@ -1277,6 +1277,9 @@ function renderRunHistory() {
 // 审批/暂停/删除仍然回运行详情弹框。
 
 const RUN_VIEW_POLL_MS = 1000;
+// 暂停的 run 只有别人的入口会改状态（提交/取消/恢复），没必要按运行中的节奏
+// 去问；2 秒一次足够（#909 验收）。
+const RUN_VIEW_POLL_PAUSED_MS = 2000;
 const RUN_GRAPH_ZOOM_MIN = 0.25;
 const RUN_GRAPH_ZOOM_MAX = 2.5;
 let RUN_GRAPH_DRAG = null;
@@ -1377,16 +1380,7 @@ function refreshRunGraph() {
     //
     // 「没变」的前提是上一次拿到的就是完整投影：运行记录的行没有 `nodes`，
     // 不能拿它跟完整投影比较，否则打开图的第一帧会停在全灰的列表视图上（#912）。
-    const previous = state.run;
-    // 列表投影的 `nodes` 是空对象而不是缺省，只判 truthy 会把列表行当完整投影
-    // （#912 的教训，#914）：必须看它有没有节点。
-    const unchanged = previous &&
-      previous.nodes &&
-      Object.keys(previous.nodes).length > 0 &&
-      previous.last_seq === run.last_seq &&
-      previous.status === run.status &&
-      previous.pause_reason === run.pause_reason &&
-      previous.pause_node === run.pause_node;
+    const unchanged = projectionUnchanged(state.run, run);
     state.run = run;
     if (unchanged) return;
     mergeRunIntoList(run);
@@ -1482,11 +1476,12 @@ function renderRunGraph() {
           (run.pause_node ? ' · ' + run.pause_node : '')
         : '';
       // 提示末尾直接给下一步动作（#906）：gate 是「审批」，其余暂停是「继续」。
-      if (reason && run.status === 'paused') {
-        const action = button(reason === 'gate' ? '审批' : '继续', 'frg-pause-action', function () {
+      const step = reason && run.status === 'paused' ? pauseAction(reason) : null;
+      if (step) {
+        const action = button(step.label, 'frg-pause-action', function () {
           runGraphContinue();
         });
-        action.title = reason === 'gate'
+        action.title = step.label === '审批'
           ? '提交这次审批后继续'
           : '继续这条暂停的运行';
         pause.appendChild(action);
@@ -1517,13 +1512,24 @@ function renderRunGraphActions(state) {
 }
 
 /// 这次暂停是不是「有数据要填」：gate / 等数据 / 等信号 / 中断裁决 / journal 超限。
+/// 暂停原因决定「继续」这一步要什么（#906 / #916）：`form` 类要先填数据弹框，
+/// `manual` 直接继续。提示末尾的按钮文案也取这里，新增原因只改一张表。
+const PAUSE_ACTIONS = {
+  gate: { label: '审批', form: true },
+  wait_input: { label: '继续', form: true },
+  wait: { label: '继续', form: true },
+  interrupted: { label: '继续', form: true },
+  journal_limit: { label: '继续', form: true },
+  manual: { label: '继续', form: false }
+};
+
+function pauseAction(reason) {
+  return Object.prototype.hasOwnProperty.call(PAUSE_ACTIONS, reason) ? PAUSE_ACTIONS[reason] : null;
+}
+
 function hasPauseForm(run) {
-  if (!run || run.status !== 'paused') return false;
-  return run.pause_reason === 'gate' ||
-    run.pause_reason === 'wait_input' ||
-    run.pause_reason === 'wait' ||
-    run.pause_reason === 'interrupted' ||
-    run.pause_reason === 'journal_limit';
+  const action = run && run.status === 'paused' ? pauseAction(run.pause_reason) : null;
+  return !!action && action.form;
 }
 
 function runGraphContinue() {
@@ -1823,14 +1829,14 @@ function inputTabBody(container, run, nodeId, node, definition) {
   // 帧解析成上游值；原始表达式收进折叠区，别让「定义」冒充「输入」。
   const kind = definitionNode && definitionNode.kind;
   const mapping = definitionNode && (definitionNode.out !== undefined ? definitionNode.out : definitionNode.for);
-  if (mapping === undefined) {
-    container.appendChild(flowEl('p', 'frg-note', '该节点类型没有输入映射。'));
-    return;
-  }
+  // `human` / `region` 的 `out` 是可选的：没有映射也照样要显示「这个 kind 怎么
+  // 拿值」和已提交的载荷，不能在这里提前返回（#902 / #907 的验收）。
   const view = runGraphView();
   // journal 现在记了派发时的上下文（#913），面板优先用它解析 /frame、/item、/index。
-  const collected = window.FlowRunCanvas.inputSources(
-    run, definition, view.path, view.iteration, definitionNode, node);
+  const collected = mapping === undefined
+    ? { sources: [], pointers: [] }
+    : window.FlowRunCanvas.inputSources(
+      run, definition, view.path, view.iteration, definitionNode, node);
   if (kind === 'value') {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按 out 读取上游的值，结果就是「输出」。'));
   } else if (kind === 'wait') {
@@ -1839,6 +1845,8 @@ function inputTabBody(container, run, nodeId, node, definition) {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按表单 schema 收集值。'));
   } else if (kind === 'region') {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按区域声明调度体内的节点。'));
+  } else if (mapping === undefined) {
+    container.appendChild(flowEl('p', 'frg-note', '该节点类型没有输入映射。'));
   }
   // 等待 / 人工节点收到的值就是它的输出（signal payload / 表单值）：把它摆在
   // 输入页上，省得去输出页对着看（#907）。
@@ -1863,14 +1871,16 @@ function inputTabBody(container, run, nodeId, node, definition) {
       list.appendChild(row);
     });
     container.appendChild(list);
-  } else if (kind) {
+  } else if (kind && mapping !== undefined) {
     container.appendChild(flowEl('p', 'frg-note', '这个节点不读任何上游值，只按常量求值。'));
   }
   // 原始表达式：想核对求值规则时展开看。
-  const details = flowEl('details', 'frg-details');
-  details.appendChild(flowEl('summary', null, kind === 'value' ? 'out 表达式' : '定义'));
-  details.appendChild(flowEl('pre', 'frg-json', JSON.stringify(mapping, null, 2)));
-  container.appendChild(details);
+  if (mapping !== undefined) {
+    const details = flowEl('details', 'frg-details');
+    details.appendChild(flowEl('summary', null, kind === 'value' ? 'out 表达式' : '定义'));
+    details.appendChild(flowEl('pre', 'frg-json', JSON.stringify(mapping, null, 2)));
+    container.appendChild(details);
+  }
 }
 
 function outputTabBody(container, run, nodeId, node) {
@@ -2639,19 +2649,7 @@ function refreshRunDialog() {
     if (!RUN_DIALOG || RUN_DIALOG !== state) return;
     // 兜底轮询每秒都会调进来；投影没变就别重建弹框内容——否则正在输入的
     // 等待数据表单每秒被清空一次，字根本打不进去（#910）。
-    const previous = state.run;
-    // 列表投影的 `nodes` 是空对象而不是缺省，只判 truthy 会把列表行当完整投影
-    // （#912 的教训，#914）：必须看它有没有节点。
-    const unchanged = previous &&
-      previous.nodes &&
-      Object.keys(previous.nodes).length > 0 &&
-      previous.last_seq === run.last_seq &&
-      previous.status === run.status &&
-      previous.pause_reason === run.pause_reason &&
-      previous.wait_id === run.wait_id &&
-      previous.pause_node === run.pause_node &&
-      JSON.stringify(previous.form || null) === JSON.stringify(run.form || null) &&
-      JSON.stringify(previous.signal_schema || null) === JSON.stringify(run.signal_schema || null);
+    const unchanged = projectionUnchanged(state.run, run);
     state.run = run;
     if (!unchanged) {
       mergeRunIntoList(run);
@@ -2978,6 +2976,22 @@ function runError(message) {
   toast(message, 'err');
 }
 
+/// 两次拉回来的投影是不是同一份：列表投影的 `nodes` 是空对象而不是缺省，只判
+/// truthy 会把列表行当完整投影（#912 / #914）；暂停元数据与表单 schema 任一
+/// 变化都算变了。图页与运行详情共用这一条判定。
+function projectionUnchanged(previous, run) {
+  return !!previous &&
+    previous.nodes !== undefined &&
+    Object.keys(previous.nodes).length > 0 &&
+    previous.last_seq === run.last_seq &&
+    previous.status === run.status &&
+    previous.pause_reason === run.pause_reason &&
+    previous.wait_id === run.wait_id &&
+    previous.pause_node === run.pause_node &&
+    JSON.stringify(previous.form || null) === JSON.stringify(run.form || null) &&
+    JSON.stringify(previous.signal_schema || null) === JSON.stringify(run.signal_schema || null);
+}
+
 function controlDone(message) {
   toast(message, 'ok');
   // 动作成功就说明这次暂停已经解决：把「继续运行」弹框收掉（#909）。失败时
@@ -3021,15 +3035,13 @@ function approveRun(run) {
   }).catch(function (error) { controlFailed('批准失败', error); });
 }
 
-function submitRunForm(run, pausePanel) {
+function submitRunForm(run, panel) {
   let values;
   let waitId;
   try {
     waitId = waitIdOf(run);
     // 表单在调用方给的面板里（运行详情或运行图的继续弹框），不依赖 RUN_DIALOG。
-    const form = pausePanel && pausePanel.querySelector
-      ? pausePanel.querySelector('.run-form')
-      : null;
+    const form = panel && panel.querySelector ? panel.querySelector('.run-form') : null;
     if (!form) throw new Error('没有可提交的表单，先刷新这条运行');
     values = gatherFormValues(form);
   } catch (error) {
@@ -3140,18 +3152,16 @@ function signalRun(run, payloadArea) {
   postSignal(run, payload);
 }
 
-function recoverRun(run, pausePanel) {
-  const panel = pausePanel && pausePanel.querySelector
-    ? pausePanel.querySelector('.run-recover')
-    : null;
-  if (!panel) {
+function recoverRun(run, panel) {
+  const recover = panel && panel.querySelector ? panel.querySelector('.run-recover') : null;
+  if (!recover) {
     runError('没有可提交的裁决表单，先刷新这条运行');
     return;
   }
-  const node = panel.querySelector('[data-recover-node]');
-  const action = panel.querySelector('[data-recover-action]');
-  const outputArea = panel.querySelector('[data-recover-output]');
-  const noteInput = panel.querySelector('[data-recover-note]');
+  const node = recover.querySelector('[data-recover-node]');
+  const action = recover.querySelector('[data-recover-action]');
+  const outputArea = recover.querySelector('[data-recover-output]');
+  const noteInput = recover.querySelector('[data-recover-note]');
   const body = { node: node ? node.value : '', action: action ? action.value : 'retry' };
   if (!body.node) {
     runError('先选一个节点');
@@ -3666,16 +3676,24 @@ let RUN_VIEW_POLL = null;
 
 function startRunViewPoll() {
   if (RUN_VIEW_POLL) return;
-  RUN_VIEW_POLL = setInterval(function () {
-    if (RUN_GRAPH) refreshRunGraph();
-    else if (RUN_DIALOG && RUN_DIALOG.active) refreshRunDialog();
-    else stopRunViewPoll();
-  }, RUN_VIEW_POLL_MS);
+  RUN_VIEW_POLL = setTimeout(tickRunViewPoll, RUN_VIEW_POLL_MS);
+}
+
+/// 自己排下一次：暂停中的 run 用 2 秒间隔，运行中 1 秒（#909）。
+function tickRunViewPoll() {
+  RUN_VIEW_POLL = null;
+  if (!RUN_GRAPH && !(RUN_DIALOG && RUN_DIALOG.active)) return;
+  if (RUN_GRAPH) refreshRunGraph();
+  else refreshRunDialog();
+  if (!RUN_GRAPH && !(RUN_DIALOG && RUN_DIALOG.active)) return;
+  const paused = (RUN_GRAPH && RUN_GRAPH.run && RUN_GRAPH.run.status === 'paused') ||
+    (RUN_DIALOG && RUN_DIALOG.active && RUN_DIALOG.run && RUN_DIALOG.run.status === 'paused');
+  RUN_VIEW_POLL = setTimeout(tickRunViewPoll, paused ? RUN_VIEW_POLL_PAUSED_MS : RUN_VIEW_POLL_MS);
 }
 
 function stopRunViewPoll() {
   if (!RUN_VIEW_POLL) return;
-  clearInterval(RUN_VIEW_POLL);
+  clearTimeout(RUN_VIEW_POLL);
   RUN_VIEW_POLL = null;
 }
 

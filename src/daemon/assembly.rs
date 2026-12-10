@@ -52,15 +52,21 @@ fn bind_with_retry(bind: SocketAddr) -> std::io::Result<TcpListener> {
     bind_until(bind, bind_attempts(), BIND_PAUSE)
 }
 
-/// 重试轮数：生产固定 [`BIND_ATTEMPTS`]（60 秒窗口），测试可用
-/// `SVCD_TEST_BIND_ATTEMPTS` 缩短——端口被占的失败路径不该让每个用例等一分钟。
+/// 重试轮数：生产固定 [`BIND_ATTEMPTS`]（60 秒窗口）。
+///
+/// 测试钩子只在 debug 构建里编译，release 二进制不会带着这个环境变量入口
+/// （与 `platform::test_fault` 的 `#[cfg(debug_assertions)]` 一致，#916）。
 #[cfg(feature = "http")]
 fn bind_attempts() -> u32 {
-    std::env::var("SVCD_TEST_BIND_ATTEMPTS")
+    #[cfg(debug_assertions)]
+    if let Some(attempts) = std::env::var("SVCD_TEST_BIND_ATTEMPTS")
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|attempts| *attempts > 0)
-        .unwrap_or(BIND_ATTEMPTS)
+    {
+        return attempts;
+    }
+    BIND_ATTEMPTS
 }
 
 /// 重试到成功或轮数用完；只看最后一次的错误，第一次失败记一条 warn。

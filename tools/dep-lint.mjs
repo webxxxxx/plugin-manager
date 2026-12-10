@@ -236,6 +236,9 @@ function layerViolations(edges, modules, rank) {
   for (const edge of edges) {
     const from = modules.get(edge.from);
     const to = modules.get(edge.to);
+    // 端点没登记成模块时不要在这里崩：那是 V4「映射缺失」要报的问题，
+    // 让报告照常打出来（#899 的文件未登记曾把整个 dep-lint 撞死）。
+    if (!from || !to) continue;
     const fromRank = rank.get(from.layer);
     const toRank = rank.get(to.layer);
     if (fromRank < toRank) {

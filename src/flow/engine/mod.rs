@@ -2574,7 +2574,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 let timed_out = child_view
                     .error
                     .as_ref()
-                    .is_some_and(|error| error.detail == "timeout")
+                    .is_some_and(|error| error.class == "timeout")
                     || deadline.is_some_and(|deadline| self.clock.now_ms() >= deadline);
                 if timed_out {
                     Err(NodeError::Run(timeout_failure(run_id, deadline)))
