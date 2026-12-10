@@ -4606,12 +4606,12 @@ const CHECKS = [
         "approveRun(run)",
         "run.pause_reason === 'wait_input'",
         "runFormFields(run.form)",
-        "submitRunForm(run)",
+        "submitRunForm(run, panel)",
         "run.pause_reason === 'wait'",
         "signalRun(run, payload)",
         "run.pause_reason === 'interrupted'",
         "recoverFields(run)",
-        "recoverRun(run)",
+        "recoverRun(run, panel)",
         "'等待审批'",
         "'等待数据'",
         "run-pause-actions",
@@ -4624,7 +4624,7 @@ const CHECKS = [
         if (!approve.includes(needle)) throw new Error("approve lost " + needle);
       }
       const submit = functionBody(page, "submitRunForm");
-      for (const needle of ["'/submit'", "values: values", "gatherFormValues(panel)"]) {
+      for (const needle of ["'/submit'", "values: values", "gatherFormValues(form)"]) {
         if (!submit.includes(needle)) throw new Error("form submit lost " + needle);
       }
       const signal = functionBody(page, "signalRun");
@@ -5767,6 +5767,59 @@ const CHECKS = [
       return page.replace(
         "var badge = iterationText(run, definition, path, iteration, node);",
         "var badge = '';",
+      );
+    },
+  },
+  {
+    id: "opening-a-run-view-closes-the-history-dialog",
+    run(page) {
+      // 运行记录弹框是选择器：打开图或运行详情后不能继续压在上面（#908）。
+      for (const name of ["openRunGraph", "openRunDetail"]) {
+        const body = functionBody(page, name);
+        if (!body.includes("RUN_HISTORY.dialog.close()")) {
+          throw new Error(name + " leaves the run history dialog open");
+        }
+      }
+      return "the run views close the run history chooser";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (RUN_HISTORY) RUN_HISTORY.dialog.close();\n  // 运行详情弹框和运行图共用一条 run 事件流：先关掉另一侧，避免两条流。",
+        "  // 运行详情弹框和运行图共用一条 run 事件流：先关掉另一侧，避免两条流。",
+      );
+    },
+  },
+  {
+    id: "pause-forms-submit-from-any-surface",
+    run(page) {
+      // 提交人工表单 / 中断裁决只能从调用方给的面板里找 DOM：从运行图的继续
+      // 弹框提交时 RUN_DIALOG 是 null，依赖它就会报 "reading 'dialog'"（#908）。
+      for (const name of ["submitRunForm", "recoverRun"]) {
+        const body = functionBody(page, name);
+        if (body.includes("RUN_DIALOG.")) {
+          throw new Error(name + " still reads the run dialog directly");
+        }
+        if (!body.includes("pausePanel")) {
+          throw new Error(name + " does not take the pause panel");
+        }
+      }
+      const panel = functionBody(page, "pausePanel");
+      if (!panel.includes("submitRunForm(run, panel)")) {
+        throw new Error("the human form does not pass its panel");
+      }
+      if (!panel.includes("recoverRun(run, panel)")) {
+        throw new Error("the recover form does not pass its panel");
+      }
+      const submit = functionBody(page, "submitRunForm");
+      if (!submit.includes("没有可提交的表单")) {
+        throw new Error("a missing form is not reported readably");
+      }
+      return "pause forms submit from the graph dialog as well as the run dialog";
+    },
+    mutate(page) {
+      return page.replace(
+        "    values = gatherFormValues(form);",
+        "    values = gatherFormValues(RUN_DIALOG.dialog.body);",
       );
     },
   },
