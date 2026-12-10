@@ -160,6 +160,11 @@ impl Caps {
     /// 表值按内存预算缩小：预算达到档位预期时原样，低于时按比例线性缩小，
     /// 每一项有下限（再小就只剩「能跑」的骨架）。永不放大的原因：档位上限是
     /// 部署承诺，operator 调大 `mem_budget_bytes` 不会让 edge 变成 server。
+    ///
+    /// **求值三项不缩放**（#915）：步数、集合项数、累加器字节是防跑飞的语义上限，
+    /// 不是内存预留（见 [`Caps::table`] 的说明）。以前跟着内存等比缩到 1/4，
+    /// 512 MiB 预算的 `server` 只剩 250k 项，operator 在配置里写多大都没用。
+    /// 真正和内存相关的是节点/深度、journal 事件与字节、单事件上限、输出内联。
     pub fn for_budget(profile: DeploymentProfile, bytes: u64) -> Caps {
         let expected = profile.expected_budget();
         let table = Caps::table(profile);
@@ -177,9 +182,9 @@ impl Caps {
             journal_max_bytes: scale(table.journal_max_bytes, 256 * 1024),
             journal_max_event_bytes: scale(table.journal_max_event_bytes, 4 * 1024),
             output_inline_bytes: scale(table.output_inline_bytes, 1024),
-            eval_max_ops: scale(table.eval_max_ops as u64, 10_000) as usize,
-            eval_max_collection_items: scale(table.eval_max_collection_items as u64, 10) as usize,
-            eval_max_reduce_bytes: scale(table.eval_max_reduce_bytes as u64, 64 * 1024) as usize,
+            eval_max_ops: table.eval_max_ops,
+            eval_max_collection_items: table.eval_max_collection_items,
+            eval_max_reduce_bytes: table.eval_max_reduce_bytes,
         }
     }
 
@@ -418,9 +423,10 @@ mod tests {
         assert_eq!(half.journal_max_bytes, 512 * 1024);
         assert_eq!(half.journal_max_event_bytes, 32 * 1024);
         assert_eq!(half.output_inline_bytes, 2 * 1024);
-        assert_eq!(half.eval_max_ops, 25_000);
-        assert_eq!(half.eval_max_collection_items, 500);
-        assert_eq!(half.eval_max_reduce_bytes, 512 * 1024);
+        // 求值预算不随内存缩放（#915）：档位表写多少就是多少。
+        assert_eq!(half.eval_max_ops, 50_000);
+        assert_eq!(half.eval_max_collection_items, 1_000);
+        assert_eq!(half.eval_max_reduce_bytes, MIB as usize);
 
         let tiny = Caps::for_budget(DeploymentProfile::Edge, 1);
         assert_eq!(tiny.max_nodes, 8);
@@ -429,9 +435,25 @@ mod tests {
         assert_eq!(tiny.journal_max_events, 1_000);
         assert_eq!(tiny.journal_max_event_bytes, 4 * 1024);
         assert_eq!(tiny.output_inline_bytes, 1024);
-        assert_eq!(tiny.eval_max_ops, 10_000);
-        assert_eq!(tiny.eval_max_collection_items, 10);
-        assert_eq!(tiny.eval_max_reduce_bytes, 64 * 1024);
+        assert_eq!(tiny.eval_max_ops, 50_000);
+        assert_eq!(tiny.eval_max_collection_items, 1_000);
+        assert_eq!(tiny.eval_max_reduce_bytes, MIB as usize);
+    }
+
+    /// #915：求值预算跟档位走，不随内存预算缩。512 MiB 的 server 仍是 1M 项 /
+    /// 10M 步，operator 在配置里写 1M 能生效，而不是被压到 250k。
+    #[test]
+    fn the_eval_budget_follows_the_profile_not_the_memory_budget() {
+        let scaled = Caps::for_budget(DeploymentProfile::Server, 512 * MIB);
+        let table = Caps::table(DeploymentProfile::Server);
+        assert_eq!(scaled.eval_max_ops, table.eval_max_ops);
+        assert_eq!(
+            scaled.eval_max_collection_items,
+            table.eval_max_collection_items
+        );
+        assert_eq!(scaled.eval_max_reduce_bytes, table.eval_max_reduce_bytes);
+        // 和内存相关的项仍然按比例缩：1/4 预算 → 1/4 journal 字节。
+        assert_eq!(scaled.journal_max_bytes, table.journal_max_bytes / 4);
     }
 
     #[test]
