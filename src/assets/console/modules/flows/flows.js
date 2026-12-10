@@ -1373,7 +1373,15 @@ function refreshRunGraph() {
   state.refreshing = true;
   return api('/api/v1/runs/' + encodeURIComponent(state.id)).then(function (run) {
     if (!RUN_GRAPH || RUN_GRAPH !== state || !run) return;
+    // 轮询拿回同一份投影时什么都不重画：静置的图页不该每秒重绘（#909）。
+    const previous = state.run;
+    const unchanged = previous &&
+      previous.last_seq === run.last_seq &&
+      previous.status === run.status &&
+      previous.pause_reason === run.pause_reason &&
+      previous.pause_node === run.pause_node;
     state.run = run;
+    if (unchanged) return;
     mergeRunIntoList(run);
     renderRunGraph();
     if (isTerminalStatus(run.status)) {
@@ -1455,22 +1463,29 @@ function renderRunGraph() {
   }
   const pause = document.getElementById('frgPause');
   if (pause) {
-    const reason = state.run && state.run.pause_reason;
-    pause.hidden = !reason;
-    pause.textContent = reason
-      ? '暂停：' + (PAUSE_TEXT[reason] || reason) +
-        (state.run.pause_node ? ' · ' + state.run.pause_node : '')
-      : '';
-    // 提示末尾直接给下一步动作（#906）：gate 是「审批」，其余暂停是「继续」。
-    if (reason && state.run && state.run.status === 'paused') {
-      const action = button(reason === 'gate' ? '审批' : '继续', 'frg-pause-action', function () {
-        runGraphContinue();
-      });
-          action.title = reason === 'gate'
-        ? '提交这次审批后继续'
-        : '继续这条暂停的运行';
-      pause.appendChild(action);
+    const run = state.run || {};
+    const reason = run.pause_reason;
+    // 兜底轮询每秒都会调进来；内容没变就别重建——按钮被换掉的瞬间点下去会丢
+    // （「点两次才弹」就是这么来的，见 #909）。
+    const signature = [run.status, reason, run.pause_node].join('|');
+    if (pause.dataset.pauseSignature !== signature) {
+      pause.dataset.pauseSignature = signature;
+      pause.textContent = reason
+        ? '暂停：' + (PAUSE_TEXT[reason] || reason) +
+          (run.pause_node ? ' · ' + run.pause_node : '')
+        : '';
+      // 提示末尾直接给下一步动作（#906）：gate 是「审批」，其余暂停是「继续」。
+      if (reason && run.status === 'paused') {
+        const action = button(reason === 'gate' ? '审批' : '继续', 'frg-pause-action', function () {
+          runGraphContinue();
+        });
+        action.title = reason === 'gate'
+          ? '提交这次审批后继续'
+          : '继续这条暂停的运行';
+        pause.appendChild(action);
+      }
     }
+    pause.hidden = !reason;
   }
   runGraphCanvasHtml(state);
   renderRunGraphCrumbs(state);
@@ -2940,9 +2955,20 @@ function runError(message) {
 
 function controlDone(message) {
   toast(message, 'ok');
+  // 动作成功就说明这次暂停已经解决：把「继续运行」弹框收掉（#909）。失败时
+  // 弹框保持打开，操作者可以改值重试。
+  closeRunContinue();
   refreshRuns();
   refreshRunDialog();
   refreshRunGraph();
+}
+
+/// 关掉「继续运行」弹框（如果开着）。
+function closeRunContinue() {
+  if (!RUN_CONTINUE) return;
+  const dialog = RUN_CONTINUE;
+  RUN_CONTINUE = null;
+  try { dialog.close(); } catch (_) {}
 }
 
 function controlFailed(prefix, error) {

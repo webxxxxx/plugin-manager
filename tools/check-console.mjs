@@ -5771,6 +5771,44 @@ const CHECKS = [
     },
   },
   {
+    id: "run-graph-poll-does-not-churn-the-header",
+    run(page) {
+      // 轮询每秒都会 render；暂停提示与「继续」按钮必须按内容签名重建，否则
+      // 点击会落在刚被替换掉的节点上（#909）。
+      const render = functionBody(page, "renderRunGraph");
+      if (!render.includes("pause.dataset.pauseSignature !== signature")) {
+        throw new Error("the pause hint is rebuilt on every poll");
+      }
+      if (!render.includes("run.pause_node")) {
+        throw new Error("the pause signature ignores the paused node");
+      }
+      // 投影没变就不重画。
+      const refresh = functionBody(page, "refreshRunGraph");
+      if (!refresh.includes("previous.last_seq === run.last_seq")) {
+        throw new Error("the poll redraws an unchanged projection");
+      }
+      if (!refresh.includes("if (unchanged) return;")) {
+        throw new Error("the unchanged projection is not skipped");
+      }
+      // 动作成功要收掉继续弹框；失败保持打开。
+      const done = functionBody(page, "controlDone");
+      if (!done.includes("closeRunContinue()")) {
+        throw new Error("a successful control action leaves the continue dialog open");
+      }
+      const close = functionBody(page, "closeRunContinue");
+      if (!close.includes("dialog.close()")) {
+        throw new Error("closeRunContinue does not close the dialog");
+      }
+      return "the graph header is stable under the 1s poll and the dialog closes on success";
+    },
+    mutate(page) {
+      return page.replace(
+        "    if (pause.dataset.pauseSignature !== signature) {",
+        "    if (true) {",
+      );
+    },
+  },
+  {
     id: "opening-a-run-view-closes-the-history-dialog",
     run(page) {
       // 运行记录弹框是选择器：打开图或运行详情后不能继续压在上面（#908）。
