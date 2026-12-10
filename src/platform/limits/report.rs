@@ -24,6 +24,9 @@ pub enum OverrideReason {
     ProfileCap,
     /// pc/server 的预算被「可用内存 − 保留」夹取（ADR-0066）。
     MemoryLimit,
+    /// pc/server 上 `workload` 只是模式，`tiny` 改按 `interactive` 派生
+    /// （ADR-0066 §3）。
+    WorkloadMode,
 }
 
 impl OverrideReason {
@@ -35,6 +38,7 @@ impl OverrideReason {
             OverrideReason::BuildCap => "build-cap",
             OverrideReason::ProfileCap => "profile-cap",
             OverrideReason::MemoryLimit => "memory-limit",
+            OverrideReason::WorkloadMode => "workload-mode",
         }
     }
 }
@@ -253,17 +257,25 @@ pub fn describe_snapshot(snapshot: &serde_json::Value) -> Vec<String> {
         None => lines.push("overrides: none".into()),
         Some(notes) => {
             for note in notes {
+                let key = note
+                    .get("key")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("?");
                 lines.push(format!(
                     "override: {}: {} -> {} ({})",
-                    note.get("key")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("?"),
-                    note.get("configured")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0),
-                    note.get("effective")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0),
+                    key,
+                    render_value(
+                        key,
+                        note.get("configured")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0)
+                    ),
+                    render_value(
+                        key,
+                        note.get("effective")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0)
+                    ),
                     note.get("reason")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("?")
@@ -272,4 +284,15 @@ pub fn describe_snapshot(snapshot: &serde_json::Value) -> Vec<String> {
         }
     }
     lines
+}
+
+/// `workload` 的覆盖说明记的是形状序号；显示时换成名字，否则启动日志里会
+/// 出现 `workload: 0 -> 1 (workload-mode)`。
+fn render_value(key: &str, value: u64) -> String {
+    if key != "workload" {
+        return value.to_string();
+    }
+    Workload::from_index(value)
+        .map(|workload| workload.as_str().to_string())
+        .unwrap_or_else(|| value.to_string())
 }

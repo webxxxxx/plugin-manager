@@ -410,6 +410,11 @@ impl Workload {
         }
     }
 
+    /// 反过来：覆盖说明里记的是形状序号，读回来时要能还原成名字。
+    pub fn from_index(index: u64) -> Option<Workload> {
+        Workload::ALL.get(index as usize).copied()
+    }
+
     /// Index into a three-column table.
     pub fn index(self) -> usize {
         match self {

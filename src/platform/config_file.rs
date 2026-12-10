@@ -269,14 +269,21 @@ pub fn generated(settings: &Settings) -> String {
          # mem_budget_percent = 1..100 (the same, as a share of free memory;\n\
          #   mutually exclusive with mem_budget_bytes)\n\
          # workload = tiny | interactive | streaming (default: from the budget,\n\
-         #   below 2 GiB of budget is interactive, below 512 MiB is tiny)\n\
+         #   below 512 MiB of budget is tiny). `tiny` is the edge shape only:\n\
+         #   on pc/server it derives as interactive and logs a `workload-mode`\n\
+         #   override. pc/server default to interactive: which of the two modes\n\
+         #   fits cannot be read from memory.\n\
+         # profile = edge | pc | server (default: from the budget, below\n\
+         #   256 MiB is edge and below 2 GiB is pc). MEM_LEVEL only caps edge;\n\
+         #   pc/server may plan for available memory minus a reserve.\n\
          # Every probe input may be stated instead of read; a stated item wins\n\
          # and the matching OS read is skipped (0 means unknown):\n\
          # probe_available_memory / probe_cgroup_remaining / probe_cpus /\n\
          # probe_install_free_disk / probe_temp_free_disk\n\
          # request_stack_bytes = 131072 / 196608 / 262144\n\
          # io_stack_bytes = 65536 / 98304 / 131072\n\
-         # blocking_threads = 4 / 8 / 16 (clamped 2..32). The blocking pool\n\
+         # blocking_threads = 4 / 8 / 16 on edge, the core count on pc/server\n\
+         # (clamped 2..32). The blocking pool\n\
          # blocking_queue = min(max_connections, 256); a queued job belongs\n\
          # to an admitted connection, so a larger queue can never fill.\n\
          # runs face handlers that cannot run on the server loop; a full\n\
@@ -289,10 +296,12 @@ pub fn generated(settings: &Settings) -> String {
          # phase after 1 s without a beat; off removes that thread entirely.\n\
          # max_body_bytes = 8388608 / 67108864 / 536870912\n\
          # max_json_body_bytes = 65536 / 262144 / 1048576\n\
-         # max_complete_body_bytes = 65536 / 1048576 / 2097152\n\
+         # max_complete_body_bytes = 65536 / 1048576 / 2097152 on edge; pc/server\n\
+         # pin it inside the 80 KiB per-connection floor (73728 / 65536)\n\
          # max_header_bytes = 8192 / 16384 / 65536\n\
          # max_streams = 24 / 48 / 96\n\
-         # stream_buffer_bytes = 8192 / 32768 / 131072\n\
+         # stream_buffer_bytes = 8192 / 32768 / 131072 on edge; 8192 / 16384 on\n\
+         # pc/server (interactive / streaming)\n\
          # max_connections = solved from the budget (one slot costs the\n\
          # resident body plus the stream buffer, not a share of it)\n\
          # max_connections_per_ip = max_connections unless set explicitly\n\
@@ -304,7 +313,7 @@ pub fn generated(settings: &Settings) -> String {
          # refuses new connections while its own measured use stays above\n\
          # the target, so a small budget cannot starve the host. 90% is not\n\
          # 90% of capacity: queueing delay there is about nine times idle.\n\
-         # http_idle_timeout_secs = 30 / 60 / 120\n\
+         # http_idle_timeout_secs = 30 / 60 / 120 on edge; 60 / 120 on pc/server\n\
          # max_package_bytes = auto (90% of the free space at install time)\n\
          # transfer_timeout_secs = 120 / 120 / 120\n\
          # control_timeout_secs = 30 (clamped 1..300). A management route's\n\

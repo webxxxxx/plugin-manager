@@ -32,3 +32,10 @@ Accepted（2026-12-08，#727 / P5-A）。新配置键 `profile`；不改内存�
 - 术语要分开：`DeploymentProfile`（部署承诺）vs `platform::resources::ResourceProfile`（本机探测）vs 内存预算 vs 调用预算，已写进 `GLOSSARY.md`「部署档」。
 - 档位表是 provisional：实测校准（#747）可能调整数值，改表不需要改代码结构。
 - v4 引擎接控制面（P4）之前，加载期检查只经 `flow validate` 的本地路径生效；P4 接线时必须把 `DeploymentCaps` 传给 loader，否则这道检查在 daemon 路径上不生效。
+
+## 修订（2026-12-11，[ADR-0066](0066-capacity-mode-for-pc-and-server.md)）
+
+`profile` 的职责从「只夹 flow 上限」扩大为「决定预算策略与派生表」：档位先定（显式
+`profile`，或由不带 cap 的预算推导），再决定预算上限（edge 用 `MEM_LEVEL`，pc/server
+用可用内存减保留）与派生口径（edge 三列形状表、pc/server 容量模式）。flow 上限仍是
+它的职责之一，`profile-cap` 覆盖说明不变。

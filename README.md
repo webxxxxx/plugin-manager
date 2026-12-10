@@ -549,7 +549,9 @@ flowchart TB
 
 一条连接就是一个名额，插件数就等于派生连接数；每插件在 daemon 里约 77 KB，插件进程自己的 3.4 MB（bash）不算在预算内。
 
-配置档（`mem_budget_percent = 90` + `workload = tiny` + `max_complete_body_bytes = 65536`）下：
+> 2026-12-11 容量模式（ADR-0066）落地后，512 MB 档的派生连接数从 421 变成 4096（[HTTP 并发基线 §5](docs/perf/2026-12-11-http-concurrency-baseline.md)）；上表是容量模式之前的实测，重跑之前不要当现值。
+
+配置档（`mem_budget_percent = 90` + `workload = tiny` + `max_complete_body_bytes = 65536`）下。pc/server 上容量模式已经自动这样取（body 64 KiB、stream 16 KiB、连接解到 4096），这三个键只在 edge 构建上还有意义：
 
 | 档 | 名额 | 实测同时运行 | daemon RSS | 再往上卡什么 |
 | --- | ---: | ---: | ---: | --- |

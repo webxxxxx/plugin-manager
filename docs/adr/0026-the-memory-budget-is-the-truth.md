@@ -60,3 +60,16 @@ Accepted（2026-11-20）。取代 `MEM_LEVEL` 作为"默认值选择器"的用�
 - `svc status --resources` 显示的是**上一次启动**的快照；daemon 从未在这台机器上启动过时它退化成"本进程的派生"，并明确标注来源。
 - 三档历史数值作为校准锚点保留，`docs/testing.md` §4 的形状矩阵改为按 `workload` 三值 + 预算台阶跑。
 - 不在本决定内：按负载反馈调参、按插件分配配额、磁盘空间驱动的清理、免重启热更新、吞吐基线工具本身（#107）。
+
+## 修订（2026-12-11，[ADR-0066](0066-capacity-mode-for-pc-and-server.md)）
+
+`MEM_LEVEL` 的职责收窄为「**edge 档**的预算上限」：pc/server 的预算上限改为运行时
+事实「可用内存 − 保留」（pc 留 25%、server 留 50%，provisional 值），探测不到内存
+时退回编译期上限。沿用同一份 25% 可用内存的 `auto` 起点，显式 `mem_budget_bytes` /
+`mem_budget_percent` 也受新的上限夹取，超限记 `memory-limit` 而不是 `build-cap`。
+
+三档形状表同样只剩 edge 使用；pc/server 走容量模式的单列取值（ADR-0066 §2）。上文
+引用的形状测试随之改名：`the_shapes_never_collapse_into_one_result` →
+`the_edge_shapes_never_collapse_into_one_result`，`the_reference_values_stay_close_to_the_historical_table`
+→ `the_edge_table_stays_close_to_the_historical_table`。本 ADR 的其余部分——预算才是真相、
+边界夹取、最坏情况不变量必须可证明——不变。

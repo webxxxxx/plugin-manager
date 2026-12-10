@@ -538,7 +538,8 @@ fn stats_without_a_file_says_there_is_nothing_yet() {
 
     let output = sandbox.run(&["stats"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
-    assert!(stdout(&output).contains("no call statistics yet"));
+    // bb48c6db 把空态文案改成「说清楚读的是哪个文件」，这里跟上。
+    assert!(stdout(&output).contains("no call statistics in"));
 
     let json_output = sandbox.run(&["stats", "--json"]);
     assert_eq!(json_output.status.code(), Some(0));
