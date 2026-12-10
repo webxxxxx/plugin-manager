@@ -4223,7 +4223,7 @@ const CHECKS = [
         if (!payload.includes(needle)) throw new Error("signalPayloadFromForm lost " + needle);
       }
       const run = functionBody(page, "signalRunForm");
-      if (!run.includes("postSignal(run, signalPayloadFromForm(panel))")) {
+      if (!run.includes("signalPayloadFromForm(") || !run.includes("postSignal(run, payload)")) {
         throw new Error("signalRunForm does not post the derived payload");
       }
       const post = functionBody(page, "postSignal");
@@ -5767,6 +5767,50 @@ const CHECKS = [
       return page.replace(
         "var badge = iterationText(run, definition, path, iteration, node);",
         "var badge = '';",
+      );
+    },
+  },
+  {
+    id: "wait-signal-values-are-typed-and-previewed",
+    run(page) {
+      const payload = functionBody(page, "signalPayloadFromForm");
+      for (const needle of [
+        "schema && schema.properties",
+        "type === 'number' || type === 'integer'",
+        "需要数字，收到",
+        "type === 'boolean'",
+      ]) {
+        if (!payload.includes(needle)) throw new Error("signalPayloadFromForm lost " + needle);
+      }
+      const submit = functionBody(page, "signalRunForm");
+      if (!submit.includes("run.signal_schema")) {
+        throw new Error("the signal form ignores its derived schema");
+      }
+      if (!submit.includes("runError(error.message)")) {
+        throw new Error("an invalid signal value is not reported");
+      }
+      if (!submit.includes("return;")) {
+        throw new Error("an invalid signal value is still submitted");
+      }
+      const preview = functionBody(page, "mountSignalPreview");
+      if (!preview.includes("将提交")) {
+        throw new Error("the signal form has no payload preview");
+      }
+      const panel = functionBody(page, "pausePanel");
+      if (!panel.includes("mountSignalPreview(panel, run)")) {
+        throw new Error("the wait panel never mounts the payload preview");
+      }
+      // 等待/人工节点的输入页要能看到已提交的载荷（就是它的输出）。
+      const input = functionBody(page, "inputTabBody");
+      if (!input.includes("已提交的载荷（就是它的输出）")) {
+        throw new Error("the wait/human input tab hides the submitted payload");
+      }
+      return "signal values are checked against the schema and previewed before sending";
+    },
+    mutate(page) {
+      return page.replace(
+        "      if (!Number.isFinite(number)) throw new Error('字段 ' + name + ' 需要数字，收到 ' + raw);",
+        "      if (!Number.isFinite(number)) return;",
       );
     },
   },

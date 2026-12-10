@@ -1,4 +1,7 @@
 html.frg-open { overflow:hidden; }
+/* 图页是 z-index 1110 的整屏浮层；从图页打开的弹框（继续/取消/重试确认）要
+   盖在它上面，否则点下去什么也看不见（#907）。 */
+html.frg-open .modal { z-index: 1120; }
 /* 只读运行图（#898）。整屏浮层，顶部运行条 + 画布 + 右侧节点抽屉。
    与编辑器不同：没有节点列表/检查器/拖线；颜色只表达 run 状态。 */
 .run-graph { position:fixed; inset:0; z-index:1110; display:flex; flex-direction:column; background:var(--bg); }
@@ -121,6 +124,7 @@ html.frg-open { overflow:hidden; }
 .frg-source { border:1px solid var(--line-soft); border-radius:10px; padding:8px 10px; background:#fbfcff; }
 .frg-source-label { display:block; margin-bottom:4px; color:var(--brand); font-family:var(--mono); font-size:11.5px; overflow-wrap:anywhere; }
 .frg-source .frg-json { margin:0; max-height:200px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+.run-payload-preview { margin:10px 0 0; padding:8px 10px; border:1px dashed var(--line); border-radius:9px; background:#fbfcff; color:var(--muted); font-family:var(--mono); font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .frg-details { margin-top:14px; }
 .frg-details summary { cursor:pointer; color:var(--muted); font-size:11.5px; }
 .frg-details .frg-json { margin-top:6px; }

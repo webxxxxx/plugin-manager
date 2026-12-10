@@ -1815,6 +1815,14 @@ function inputTabBody(container, run, nodeId, node, definition) {
   } else if (kind === 'region') {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按区域声明调度体内的节点。'));
   }
+  // 等待 / 人工节点收到的值就是它的输出（signal payload / 表单值）：把它摆在
+  // 输入页上，省得去输出页对着看（#907）。
+  if ((kind === 'wait' || kind === 'human') && node.output !== undefined) {
+    container.appendChild(flowEl('p', 'frg-caption', '已提交的载荷（就是它的输出）'));
+    const submitted = JSON.stringify(node.output, null, 2);
+    container.appendChild(flowEl('pre', 'frg-json',
+      submitted && submitted.length > 600 ? submitted.slice(0, 600) + '\n…（已截断）' : submitted));
+  }
   if (collected.sources.length) {
     container.appendChild(flowEl('p', 'frg-caption', '读到的上游值'));
     const list = flowEl('div', 'frg-sources');
@@ -2730,6 +2738,8 @@ function pausePanel(run) {
       // 字段由引擎从下游引用推导（#828）；值按 JSON 解析，解析不了按字符串。
       panel.appendChild(runFormFields(schema));
       actions.appendChild(button('提交', '', function () { signalRunForm(run, panel); }));
+      // 提交前先看清会发什么（#907）：这里的字段没有类型声明时就是字符串。
+      mountSignalPreview(panel, run);
     } else {
       const payloadField = flowEl('label', 'flow-field');
       payloadField.appendChild(flowEl('span', 'flow-field-name', 'payload（JSON，可留空）'));
@@ -2976,8 +2986,14 @@ function submitRunForm(run) {
 // wait 的 payload 字段由引擎从下游引用推导（#828）：gatherFormValues 已经把
 // number/bool/json 控件转成对应类型；只有无类型的文本值再按 JSON 解析一次
 // （"7" → 7），解析不了按字符串。
-function signalPayloadFromForm(panel) {
+//
+// schema 声明了类型时要按类型校验（#907）：提示里写着 number 的字段填 `o`，
+// 以前照收成字符串，等到下游 `$add` 才炸；现在当场报错，run 不动。
+function signalPayloadFromForm(panel, schema) {
   const values = gatherFormValues(panel);
+  const declared = schema && schema.properties && typeof schema.properties === 'object'
+    ? schema.properties
+    : {};
   const payload = {};
   Object.keys(values).forEach(function (name) {
     const value = values[name];
@@ -2988,6 +3004,23 @@ function signalPayloadFromForm(panel) {
     }
     const raw = value.trim();
     if (!raw) return;
+    const field = declared[name] && typeof declared[name] === 'object' ? declared[name] : {};
+    const type = Array.isArray(field.type)
+      ? field.type.filter(function (item) { return item !== 'null'; })[0]
+      : field.type;
+    if (type === 'number' || type === 'integer') {
+      const number = Number(raw);
+      if (!Number.isFinite(number)) throw new Error('字段 ' + name + ' 需要数字，收到 ' + raw);
+      payload[name] = type === 'integer' ? Math.trunc(number) : number;
+      return;
+    }
+    if (type === 'boolean') {
+      if (raw !== 'true' && raw !== 'false') {
+        throw new Error('字段 ' + name + ' 需要 true / false，收到 ' + raw);
+      }
+      payload[name] = raw === 'true';
+      return;
+    }
     try {
       payload[name] = JSON.parse(raw);
     } catch (_) {
@@ -2995,6 +3028,26 @@ function signalPayloadFromForm(panel) {
     }
   });
   return payload;
+}
+
+/// 发送前的载荷预览：把「会提交什么」摆在提交按钮旁边，少一次试错（#907）。
+function mountSignalPreview(panel, run) {
+  const form = panel.querySelector('.run-form');
+  if (!form) return;
+  const preview = flowEl('pre', 'run-payload-preview');
+  const refresh = function () {
+    let text;
+    try {
+      text = '将提交：' + JSON.stringify(signalPayloadFromForm(form, run.signal_schema));
+    } catch (error) {
+      text = '将提交：' + error.message;
+    }
+    preview.textContent = text;
+  };
+  form.addEventListener('input', refresh);
+  form.addEventListener('change', refresh);
+  refresh();
+  panel.appendChild(preview);
 }
 
 // 两个入口共用一次 POST：payload 为 undefined 时请求体不带 payload 字段。
@@ -3007,7 +3060,14 @@ function postSignal(run, payload) {
 }
 
 function signalRunForm(run, panel) {
-  postSignal(run, signalPayloadFromForm(panel));
+  let payload;
+  try {
+    payload = signalPayloadFromForm(panel && panel.querySelector ? panel.querySelector('.run-form') || panel : panel, run.signal_schema);
+  } catch (error) {
+    runError(error.message);
+    return;
+  }
+  postSignal(run, payload);
 }
 
 function signalRun(run, payloadArea) {
