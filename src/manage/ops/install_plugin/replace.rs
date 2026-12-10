@@ -123,7 +123,7 @@ pub(super) fn install_replace(
     };
     let new_size = package.unpacked_size();
     let free = free_space(plugin_dir)?;
-    let plan = replace_plan(free, old_size, new_size);
+    let plan = replace_plan(free, old_size, with_headroom(new_size));
     if plan == ReplacePlan::NoSpace {
         return Err(out_of_space(package, free, old_size));
     }

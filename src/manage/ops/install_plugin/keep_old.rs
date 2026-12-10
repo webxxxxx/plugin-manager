@@ -22,7 +22,7 @@ pub(super) fn install_keep_old(
     // first install. Running out is the one refusal the caller can retry as
     // `replace`, so it leaves with its own category.
     let free = free_space(plugin_dir)?;
-    if replace_plan(free, None, package.unpacked_size()) == ReplacePlan::NoSpace {
+    if replace_plan(free, None, with_headroom(package.unpacked_size())) == ReplacePlan::NoSpace {
         return Err(InstallFailure::OutOfSpace(out_of_space(
             package, free, None,
         )));

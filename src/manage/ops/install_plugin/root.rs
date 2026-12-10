@@ -9,6 +9,22 @@
 use super::*;
 use crate::kernel::failure::{RootRoom, SpaceShortfall};
 
+/// 装完之后至少还要留在卷上的可用空间比例。
+///
+/// 安装树的字节只是安装这一件事：装完日志、journal、临时文件和别的写入还要
+/// 落盘。规则是「解压树最多占可用空间的 90%」，所以问磁盘要的空间是
+/// `解压树 / (1 − 10%)`。
+pub(crate) const KEEP_FREE_PERCENT: u64 = 10;
+
+/// 把「解压树要多少字节」换成「安装前卷上至少要有多少字节」。
+///
+/// 90% 规则只在这里和 `storage_package_cap` 两处落地：选根、暂存检查、以及
+/// 后面的读取式安装共用同一个换算，免得三处各算一遍。
+pub(crate) fn with_headroom(unpacked: u64) -> u64 {
+    let keep = 100 - KEEP_FREE_PERCENT;
+    unpacked.saturating_mul(100).saturating_add(keep - 1) / keep
+}
+
 /// One candidate root with what its volume reports. `None` is a volume the
 /// platform could not measure (not mounted, permission denied): it may still
 /// be usable, it just cannot win the "smallest that fits" comparison.
@@ -25,6 +41,9 @@ pub(crate) type Candidate = (PathBuf, Option<u64>);
 /// - Otherwise the smallest volume that fits wins. Nothing fitting is a
 ///   refusal that names every root and its free bytes, so the operator can
 ///   see which volume is short.
+///
+/// `needed` is the unpacked tree; the check asks for that tree plus the
+/// 10% the volume keeps free ([`with_headroom`]).
 pub(crate) fn install_root(
     paths: &Paths,
     domain: Domain,
@@ -79,7 +98,8 @@ pub(crate) fn install_root(
     }
 
     let candidates = candidates(paths);
-    choose_root(&candidates, needed).ok_or_else(|| insufficient(&candidates, demand, None))
+    choose_root(&candidates, with_headroom(needed))
+        .ok_or_else(|| insufficient(&candidates, demand, None))
 }
 
 /// A core package has exactly one home: `<data>/cores` (ADR-0050).
@@ -117,6 +137,19 @@ fn core_root(
     Ok(paths.cores_dir.clone())
 }
 
+/// 这台机器现在最多能收多大的包：最宽的那个插件根的 90%。
+///
+/// 上传入口用它做请求时的上限（`max_package_bytes` 只是 operator 的绝对策略
+/// 上限）。量不到任何根时返回 `None`，调用方退回策略上限——"量不到"不是
+/// "没有空间"。
+pub(crate) fn storage_package_cap(paths: &Paths) -> Option<u64> {
+    candidates(paths)
+        .iter()
+        .filter_map(|(_, free)| *free)
+        .max()
+        .map(|free| free.saturating_mul(100 - KEEP_FREE_PERCENT) / 100)
+}
+
 /// What one space check asks a volume for: which plugin, how many bytes the new
 /// tree needs, and how many bytes an uninstall would give back.
 ///
@@ -147,7 +180,7 @@ fn require_room_at(
     let Some(free) = free(root) else {
         return Ok(());
     };
-    if free < demand.needed {
+    if free < with_headroom(demand.needed) {
         return Err(insufficient(
             &[(root.to_path_buf(), Some(free))],
             demand,
@@ -240,8 +273,9 @@ fn insufficient(
         .unwrap_or_default();
     Problem::InsufficientSpace
         .error(format!(
-            "not enough space to install: need {} bytes, {}; free space on the volume or uninstall the old version first{}",
+            "not enough space to install: need {} bytes ({}% of the volume has to stay free), {}; free space on the volume or uninstall the old version first{}",
             demand.needed,
+            KEEP_FREE_PERCENT,
             rows.join(", "),
             old
         ))
@@ -286,6 +320,34 @@ mod tests {
             needed,
             installed,
         }
+    }
+
+    /// 90% 规则：装完至少留 10%，所以卷上要放下「解压树 / 0.9」；只够树本身
+    /// 的卷仍然会被拒。
+    #[test]
+    fn a_tenth_of_the_volume_has_to_stay_free() {
+        assert_eq!(with_headroom(0), 0);
+        assert_eq!(with_headroom(1), 2);
+        assert_eq!(with_headroom(100), 112);
+        assert_eq!(with_headroom(31_400_000), 34_888_889);
+
+        let temp = crate::platform::test_support::TempDir::new();
+        let paths =
+            crate::platform::test_support::paths_with_roots(&temp.0, vec![temp.0.join("a")]);
+        crate::platform::locations::with_free_bytes(
+            |_| Some(111),
+            || {
+                let error = install_root(&paths, Domain::Plugin, "demo", None, 100)
+                    .expect_err("111 bytes cannot keep 10% free after a 100-byte tree");
+                assert_eq!(error.problem, Problem::InsufficientSpace);
+            },
+        );
+        crate::platform::locations::with_free_bytes(
+            |_| Some(112),
+            || {
+                assert!(install_root(&paths, Domain::Plugin, "demo", None, 100).is_ok());
+            },
+        );
     }
 
     /// The smallest volume that fits wins, so a big volume stays available for
@@ -429,8 +491,10 @@ mod tests {
         .expect_err("the old copy is not free space");
         assert_eq!(error.problem, Problem::InsufficientSpace);
 
-        // Enough room, or an unmeasurable root, is not a refusal.
-        assert!(require_room_at(Path::new("/data"), demand("demo", 10, 0), |_| Some(11)).is_ok());
+        // Enough room (10 bytes plus the 10% the volume keeps free = 12), or an
+        // unmeasurable root, is not a refusal.
+        assert!(require_room_at(Path::new("/data"), demand("demo", 10, 0), |_| Some(12)).is_ok());
+        assert!(require_room_at(Path::new("/data"), demand("demo", 10, 0), |_| Some(11)).is_err());
         assert!(require_room_at(Path::new("/mnt/sd"), demand("demo", 10, 0), |_| None).is_ok());
     }
 

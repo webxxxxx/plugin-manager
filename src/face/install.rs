@@ -26,13 +26,17 @@ use crate::server::http::model as http;
 use super::support::{self, CallBudget};
 
 mod backup;
+mod gate;
 mod import_flow;
 mod install_flow;
 mod upload;
 
 #[allow(unused_imports)]
 // The entry surface: the install-face tests construct the handler directly.
-pub use upload::{exchange, target, PackageTarget, PackageUploadStream};
+pub(crate) use gate::InstallGate;
+pub(crate) use upload::{exchange, target};
+#[cfg(test)]
+pub(crate) use upload::{exchange_with_gate, PackageTarget, PackageUploadStream};
 
 /// Send one staged package tree to the daemon. A refusal removes the tree,
 /// so a failed install never leaves staging behind no matter which route
@@ -145,6 +149,12 @@ mod tests {
     use crate::server::http::{CloseReason, Exchange, StreamHandler};
 
     use super::*;
+
+    /// An exchange with its own install slot: the tests run in parallel, and
+    /// the process-wide gate would otherwise let two of them collide.
+    fn exchange_test(head: &http::Head, config: Arc<Config>) -> Result<Exchange, Vec<u8>> {
+        exchange_with_gate(head, &lan(), config, Arc::new(InstallGate::default()))
+    }
 
     fn parse_head(request: &[u8]) -> http::Head {
         http::parse_head(request).expect("request head").0
@@ -346,8 +356,8 @@ mod tests {
         );
     }
 
-    /// A configuration whose derived `max_package_bytes` is the floor (1 MiB),
-    /// so a 2 MiB body is over the line on every machine.
+    /// A configuration whose explicit `max_package_bytes` policy cap is the
+    /// floor (1 MiB), so a 2 MiB body is over the line on every machine.
     fn small_package_config() -> Arc<Config> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -373,7 +383,7 @@ mod tests {
 
     fn stream_handler(request: &[u8]) -> Box<dyn StreamHandler> {
         let head = parse_head(request);
-        match exchange(&head, &lan(), test_config("install-face")).expect("streamed exchange") {
+        match exchange_test(&head, test_config("install-face")).expect("streamed exchange") {
             Exchange::Stream(handler) => handler,
             Exchange::Response(_) => panic!("a package route must stream"),
         }
@@ -421,7 +431,7 @@ mod tests {
                 .as_bytes(),
             );
             let mut handler =
-                match exchange(&head, &lan(), small_package_config()).expect("streamed exchange") {
+                match exchange_test(&head, small_package_config()).expect("streamed exchange") {
                     Exchange::Stream(handler) => handler,
                     Exchange::Response(_) => panic!("a package route must stream"),
                 };
@@ -472,7 +482,7 @@ mod tests {
             )
             .as_bytes(),
         );
-        let handler = match exchange(&head, &lan(), config.clone()).expect("streamed exchange") {
+        let handler = match exchange_test(&head, config.clone()).expect("streamed exchange") {
             Exchange::Stream(handler) => handler,
             Exchange::Response(_) => panic!("a package route must stream"),
         };
@@ -516,7 +526,7 @@ mod tests {
             )
             .as_bytes(),
         );
-        let handler = match exchange(&head, &lan(), config.clone()).expect("streamed exchange") {
+        let handler = match exchange_test(&head, config.clone()).expect("streamed exchange") {
             Exchange::Stream(handler) => handler,
             Exchange::Response(_) => panic!("a package route must stream"),
         };
@@ -568,6 +578,9 @@ mod tests {
             false,
             test_config("install-face"),
             8,
+            Arc::new(InstallGate::default())
+                .try_acquire()
+                .expect("a free install slot"),
         );
         // Two 5-byte chunks exceed the 8-byte decoded limit.
         let body = b"5\r\nabcde\r\n5\r\nfghij\r\n0\r\n\r\n";
@@ -615,5 +628,49 @@ mod tests {
             "only one response head may be written: {text}"
         );
         assert!(text.starts_with("HTTP/1.1 400 Bad Request"), "{text}");
+    }
+
+    /// 同一时刻只允许一个包在装：第二个上传直接 409，并像其它拒绝一样把 body
+    /// 排空，浏览器看到的才是这句话而不是连接被重置。
+    #[test]
+    fn a_second_upload_is_refused_while_one_is_in_flight() {
+        let gate = Arc::new(InstallGate::default());
+        let head = parse_head(
+            b"POST /api/v1/plugins HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: 7\r\n\r\n",
+        );
+        let Exchange::Stream(first) =
+            exchange_with_gate(&head, &lan(), test_config("install-face"), gate.clone())
+                .expect("the first upload streams")
+        else {
+            panic!("a package route must stream")
+        };
+        let Exchange::Stream(mut second) =
+            exchange_with_gate(&head, &lan(), test_config("install-face"), gate.clone())
+                .expect("the refusal streams")
+        else {
+            panic!("a refused upload still drains")
+        };
+        let (response, reason, consumed) =
+            crate::server::http::test_support::drive_body(&mut *second, 4096, b"ignored", 3);
+        assert_eq!(reason, CloseReason::Completed);
+        assert_eq!(consumed, 7, "the refused body must still be drained");
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 409 Conflict"), "{text}");
+        assert!(
+            text.contains("another package is being installed"),
+            "{text}"
+        );
+
+        // The slot releases with the running upload, and not with the refusal.
+        drop(first);
+        drop(second);
+        let gate = Arc::new(InstallGate::default());
+        let first = gate.try_acquire().expect("a free slot");
+        assert!(gate.try_acquire().is_none(), "only one install at a time");
+        drop(first);
+        assert!(
+            gate.try_acquire().is_some(),
+            "dropping the permit releases the slot"
+        );
     }
 }

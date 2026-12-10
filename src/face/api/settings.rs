@@ -330,7 +330,11 @@ pub(super) fn effective(
         "max_subscribers_per_plugin" => json!(limits.max_subscribers_per_plugin),
         "pending_queue" => json!(limits.pending_queue),
         "progress_queue" => json!(limits.progress_queue),
-        "max_package_bytes" => json!(limits.max_package_bytes),
+        // u64::MAX 表示没有固定上限：真正的绑定是安装时可用空间的 90%。
+        "max_package_bytes" => match limits.max_package_bytes {
+            u64::MAX => Value::Null,
+            value => json!(value),
+        },
         "http_idle_timeout_secs" => json!(limits.idle_timeout.as_secs()),
         "transfer_timeout_secs" => json!(limits.transfer_timeout.as_secs()),
         "control_timeout_secs" => json!(limits.control_timeout.as_secs()),

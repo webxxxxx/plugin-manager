@@ -65,6 +65,8 @@ pub struct Limits {
     pub log_level: crate::platform::log::Level,
     /// Master switch: `false` suppresses every log line (file and stderr).
     pub log_enabled: bool,
+    /// 安装包的绝对策略上限；`u64::MAX` 表示没有固定上限，真正的绑定是安装
+    /// 时可用空间的 90%（`manage::ops::install_plugin::storage_package_cap`）。
     pub max_package_bytes: u64,
     pub transfer_timeout: Duration,
     /// Bound for one management route's control-channel round trip.

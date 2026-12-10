@@ -54,6 +54,8 @@ pub(crate) fn installed_version_bytes_at(directory: &Path) -> u64 {
 }
 
 pub(crate) use root::install_root;
+pub(crate) use root::storage_package_cap;
+pub(crate) use root::with_headroom;
 
 /// Preflight a package that has already been streamed into a staging directory.
 /// This mirrors [`crate::manage::verify_package_for`] but never holds the payload
