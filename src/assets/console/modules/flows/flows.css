@@ -10,13 +10,30 @@
 #flowPage { overflow-y:auto; }
 /* 没有数据时空状态也不该吃掉整页高度。 */
 #flowPage #flowEmpty { flex:none; padding:40px 20px; }
-/* 表格放弃插件列表的 720px 下限、收紧单元格，行内操作始终点得到。 */
-.tablewrap.flows { flex:none; overflow:visible; }
-.tablewrap.flows table { min-width:0; }
-.flow-name { display:block; max-width:42ch; padding:0; border:0; background:none; color:var(--text); font-weight:650; font-size:15px; text-align:left; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* 表格放弃插件列表的 720px 下限、收紧单元格，行内操作始终点得到。
+   流 id 是用户输入，长度没有上限：固定布局让名称列吃剩余宽度、其余列锁死，
+   操作列就不会被长 id 顶出视口；窗口窄到装不下时表格横向滚动，操作列钉在
+   右侧，仍然点得到。761px 以下交给手机版（responsive.css 的卡片/滚动规则）。 */
+@media (min-width:761px) {
+  .tablewrap.flows { flex:none; overflow-x:auto; }
+  .tablewrap.flows table { min-width:990px; width:100%; table-layout:fixed; }
+  .tablewrap.flows th, .tablewrap.flows td { padding:14px 12px; }
+  .tablewrap.flows th:last-child, .tablewrap.flows td:last-child {
+    width:186px; padding-right:16px; text-align:right;
+    position:sticky; right:0; background:var(--surface);
+    box-shadow:-8px 0 8px -8px rgba(16,24,40,.18);
+  }
+  .tablewrap.flows th:nth-child(2) { width:64px; }
+  .tablewrap.flows th:nth-child(3) { width:108px; }
+  .tablewrap.flows th:nth-child(4) { width:84px; }
+  .tablewrap.flows th:nth-child(5) { width:196px; }
+  .tablewrap.flows th:nth-child(6) { width:112px; }
+  .tablewrap.flows th:nth-child(7) { width:80px; }
+}
+.flow-name { display:block; max-width:100%; padding:0; border:0; background:none; color:var(--text); font-weight:650; font-size:15px; text-align:left; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .flow-name:hover:not(:disabled) { background:none; border-color:transparent; color:var(--brand); text-decoration:underline; }
 .flow-name:active:not(:disabled) { transform:none; }
-.flow-cell { min-width:0; }
+.flow-cell { min-width:0; overflow:hidden; }
 .flow-version { font-family:var(--mono); font-size:12px; color:var(--muted); white-space:nowrap; }
 .flow-issues { display:flex; flex-direction:column; gap:2px; margin-top:4px; max-width:44ch; }
 .flow-issue { color:var(--danger); font-size:11.5px; overflow-wrap:anywhere; }

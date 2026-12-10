@@ -809,7 +809,8 @@ function run() {
     assert.ok(html.includes("fv4-field-complex"), "complex field wraps");
     assert.ok(html.includes('title="可视化映射"'), "mapping icon tooltip");
     assert.ok(!html.includes("fv4-map-visual"), "no text visual button");
-    assert.ok(html.includes('data-action="open-map-dialog"'), "reference icon");
+    assert.ok(html.includes('data-action="open-expr-dialog"'), "mapping row edit icon");
+    assert.ok(!html.includes('title="引用参数"'), "no separate reference icon on the row");
     assert.ok(html.includes('data-action="map-remove"'), "delete icon");
     assert.ok(html.includes('data-action="map-add"'), "add icon");
   }
@@ -870,7 +871,7 @@ function run() {
     assert.ok(!mapHtml.includes("fv4-map-chip"), "field chips removed");
     assert.ok(
       mapHtml.includes('data-action="open-map-dialog"'),
-      "reference entry remains"
+      "visual mapping entry remains on the section label"
     );
     assert.ok(mapHtml.includes('data-map-target="1"'), "mapping row is a drop target");
     state.doc.setNodePath(task.id, ["in", "note"], "hello");
@@ -937,6 +938,16 @@ function run() {
     assert.ok(state.exprDialog && state.exprDialog.error.includes("JSON"), "dialog error");
     assert.equal(state.saveExprDialog('{"$eq": [1, 2]}'), true, "dialog saves JSON");
     assert.deepEqual(plain(state.doc.node(node.id).in.y), { $eq: [1, 2] });
+    state.doc.setNodePath(node.id, ["in", "url"], { $from: "/nodes/x/out/y" });
+    const fieldHtml = state.render().inspector;
+    assert.ok(fieldHtml.includes('data-action="open-expr-dialog"'), "field row opens the same editor");
+    state.openExprDialog(node.id, "in", "url");
+    assert.ok(
+      state.render().exprDialog.includes("/nodes/x/out/y"),
+      "field reference is shown as JSON in the big textarea"
+    );
+    assert.equal(state.saveExprDialog("/input/url"), true, "a bare pointer saves as $from");
+    assert.deepEqual(plain(state.doc.node(node.id).in.url), { $from: "/input/url" });
     state.doc.setNodePath(node.id, ["in"], null);
     state.selectNode(node.id);
     const nullHtml = state.render().inspector;
@@ -1001,7 +1012,7 @@ function run() {
     assert.ok(!html.includes('<code class="fv4-map-key">$from</code>'), "operator key is not a field");
     assert.ok(html.includes('data-mode="expression"'), "expression out input");
     state.openExprDialog(node.id, "out", "");
-    assert.ok(state.render().exprDialog.includes("表达式 · out"), "section expression dialog");
+    assert.ok(state.render().exprDialog.includes("编辑映射值 · out"), "section mapping dialog");
     assert.equal(state.saveExprDialog('{"$add": [1, 2]}'), true);
     assert.deepEqual(plain(state.doc.node(node.id).out), { $add: [1, 2] });
 
@@ -1815,13 +1826,13 @@ if (process.argv.includes("--self-test")) {
   ) {
     throw new Error("self-test: missing region.next field still passed");
   }
-  if (noMapEntryRun.status === 0 || !String(noMapEntryRun.stderr).includes("reference")) {
+  if (noMapEntryRun.status === 0 || !String(noMapEntryRun.stderr).includes("visual mapping entry")) {
     throw new Error("self-test: missing map reference entry still passed");
   }
   if (noFromRun.status === 0 || !String(noFromRun.stderr).includes("expression reference has $from")) {
     throw new Error("self-test: missing expression reference still passed");
   }
-  if (noExprButtonRun.status === 0 || !String(noExprButtonRun.stderr).includes("expression view button")) {
+  if (noExprButtonRun.status === 0 || !String(noExprButtonRun.stderr).includes("mapping row edit icon")) {
     throw new Error("self-test: missing expression view button still passed");
   }
   if (noHumanAddRun.status === 0 || !String(noHumanAddRun.stderr).includes("human schema add field")) {

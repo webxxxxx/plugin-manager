@@ -290,11 +290,17 @@
       return false;
     }
     var value;
-    try {
-      value = JSON.parse(text);
-    } catch (error) {
-      dialog.error = 'JSON 不合法：' + error.message;
-      return false;
+    // 只有一个 `/...` 路径时按字段引用处理：行内文本框也是这个写法，
+    // 贴进来不该被当成字符串常量存盘。
+    if (text.charAt(0) === '/') {
+      value = { $from: text };
+    } else {
+      try {
+        value = JSON.parse(text);
+      } catch (error) {
+        dialog.error = 'JSON 不合法：' + error.message;
+        return false;
+      }
     }
     this.setMappingValue(dialog.node, dialog.section, dialog.key, value);
     this.exprDialog = null;
