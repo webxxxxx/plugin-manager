@@ -616,6 +616,10 @@
       '" transform="translate(' + box.x + ',' + box.y + ')">' +
       '<title>' + esc(node.id + ' · ' + (STATE_TEXT[state] || state) + hint) + '</title>' +
       '<rect class="frg-box" width="' + NODE_W + '" height="' + NODE_H + '" rx="12"></rect>' +
+      // 选中/聚焦用一圈细浅蓝（#906）：不再依赖浏览器默认的黑色 focus 框。
+      (selected
+        ? '<rect class="frg-select-ring" x="-4" y="-4" width="' + (NODE_W + 8) + '" height="' + (NODE_H + 8) + '" rx="16"></rect>'
+        : '') +
       '<text class="frg-kind" x="12" y="20">' + esc(kindLabel(node.kind) + ' · ' + node.kind) + '</text>' +
       (badge ? '<text class="frg-count" x="' + (NODE_W - 12) + '" y="20" text-anchor="end">' + esc(badge) + '</text>' : '') +
       '<text class="frg-id" x="12" y="39">' + esc(node.id) + '</text>' +

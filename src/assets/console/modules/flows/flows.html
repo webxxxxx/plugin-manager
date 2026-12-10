@@ -53,6 +53,9 @@
           <span class="frg-pause" id="frgPause" hidden></span>
         </div>
         <div class="frg-actions">
+          <button type="button" class="ghost frg-btn" id="frgPauseBtn" onclick="runGraphPause()" hidden title="暂停这条运行（已派发的节点继续收尾）">暂停</button>
+          <button type="button" class="ghost frg-btn" id="frgCancelBtn" onclick="runGraphCancel()" hidden title="取消这条运行">取消</button>
+          <button type="button" class="ghost frg-btn" id="frgDeleteBtn" onclick="runGraphDelete()" hidden title="删除这条运行记录">删除记录</button>
           <button type="button" class="ghost frg-btn" onclick="fitRunGraph()" title="把视口拉回节点包围盒中心">定位</button>
           <button type="button" class="ghost frg-btn" onclick="openRunGraphDetail()" title="打开这条 run 的运行详情">运行详情</button>
           <button type="button" class="ghost frg-btn" onclick="closeRunGraph()" aria-label="关闭运行图">关闭</button>
@@ -74,7 +77,7 @@
             <span class="frg-legend-item"><i class="is-idle"></i>未执行</span>
             <span class="frg-legend-item frg-legend-enter">› 可进入内部 / 子 run</span>
           </div>
-          <p class="frg-hint">点击节点查看输入 / 输出；带 › 的节点双击进入内部或子 run；滚轮缩放，拖动画布。</p>
+          <p class="frg-hint">点击节点查看输入 / 输出；带 › 的节点双击进入内部或子 run；暂停后点标题条上的「继续」提交表单；滚轮缩放，拖动画布。</p>
         </section>
         <aside class="frg-side hidden" id="frgSide" aria-label="节点详情"></aside>
       </div>
