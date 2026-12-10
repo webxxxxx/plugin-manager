@@ -26,14 +26,14 @@ use crate::platform::test_support::TempDir;
 
 use super::pause_tests::wait_doc;
 
-const AT: u64 = 1_700_000_000_000;
+pub(super) const AT: u64 = 1_700_000_000_000;
 
-struct FakeClock {
+pub(super) struct FakeClock {
     now: Rc<Cell<u64>>,
 }
 
 impl FakeClock {
-    fn new(now: u64) -> FakeClock {
+    pub(super) fn new(now: u64) -> FakeClock {
         FakeClock {
             now: Rc::new(Cell::new(now)),
         }
@@ -54,7 +54,7 @@ impl Clock for FakeClock {
     }
 }
 
-fn config() -> JournalConfig {
+pub(super) fn config() -> JournalConfig {
     JournalConfig {
         fsync: FsyncMode::Tick,
         limit: JournalLimit {
@@ -66,7 +66,7 @@ fn config() -> JournalConfig {
     }
 }
 
-fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
+pub(super) fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
     let value = json!({
         "ir": "flow/2.0",
         "id": "demo",
@@ -80,7 +80,7 @@ fn doc(nodes: Value, edges: Value) -> (FlowDoc, Plan) {
     (doc, plan)
 }
 
-fn bindings(entries: &[(&str, &str)]) -> Value {
+pub(super) fn bindings(entries: &[(&str, &str)]) -> Value {
     let mut map = serde_json::Map::new();
     for (uses, provider) in entries {
         map.insert(uses.to_string(), json!({"provider": provider}));
@@ -88,7 +88,7 @@ fn bindings(entries: &[(&str, &str)]) -> Value {
     Value::Object(map)
 }
 
-fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
+pub(super) fn run_log(store: &JournalStore, bindings: Option<Value>) -> RunLog {
     RunLog::create(
         store,
         "r-1",
@@ -118,7 +118,7 @@ fn send() -> ProviderDecl {
     decl("test:send", "echo@1", Effect::Write, false, false)
 }
 
-fn human(out: Option<Value>, timeout_secs: Option<u64>, on_timeout: &str) -> Value {
+pub(super) fn human(out: Option<Value>, timeout_secs: Option<u64>, on_timeout: &str) -> Value {
     let mut node = json!({
         "id": "ask",
         "kind": "human",
@@ -575,7 +575,7 @@ fn wait_and_gate_in_a_loop_body_use_frame_qualified_ids() {
 }
 
 #[derive(Default)]
-struct Catalog {
+pub(super) struct Catalog {
     flows: BTreeMap<String, FlowDoc>,
 }
 
@@ -585,7 +585,7 @@ impl FlowCatalog for Catalog {
     }
 }
 
-fn catalog_with(name: &str, doc: FlowDoc) -> Catalog {
+pub(super) fn catalog_with(name: &str, doc: FlowDoc) -> Catalog {
     let mut catalog = Catalog::default();
     catalog.flows.insert(name.into(), doc);
     catalog
@@ -1001,124 +1001,6 @@ fn a_paused_wait_survives_a_reopen() {
     let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("wake");
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.nodes["w"].output, Some(json!({"waited_ms": 5_000})));
-}
-
-#[test]
-fn a_subflow_inside_a_map_body_gets_one_child_per_item() {
-    let (child, _) = doc(
-        json!([{
-            "id": "echo",
-            "kind": "value",
-            "out": {"v": {"$from": "/input/v"}}
-        }]),
-        json!([]),
-    );
-    let catalog = catalog_with("child", child);
-    let (parent, plan) = doc(
-        json!([{
-            "id": "m",
-            "kind": "region",
-            "mode": "map",
-            "over": {"$from": "/input/items"},
-            "body": {
-                "nodes": [{
-                    "id": "s",
-                    "kind": "subflow",
-                    "flow": "child",
-                    "in": {"v": {"$from": "/item"}},
-                    "out": {"v": {"$from": "/reply/v"}}
-                }],
-                "edges": []
-            }
-        }]),
-        json!([]),
-    );
-    let dir = TempDir::new();
-    let store = JournalStore::new(&dir.0, config());
-    let mut log = RunLog::create(
-        &store,
-        "r-4",
-        RunQueued {
-            flow: "demo".into(),
-            version: "1.0.0".into(),
-            input: Some(json!({"items": [1, 2]})),
-            params: None,
-            trigger: None,
-            bindings: None,
-            parent: None,
-        },
-        AT,
-    )
-    .expect("run log");
-    let mut set = ProviderSet::new();
-    let mut clock = FakeClock::new(AT);
-    let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache);
-    env.catalog = Some(&catalog);
-
-    let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("run");
-    assert_eq!(view.status, RunStatus::Succeeded);
-    assert_eq!(view.output, Some(json!([{"v": 1}, {"v": 2}])));
-    for (prefix, expected) in [("m#1", 1), ("m#2", 2)] {
-        let run_id = format!("r-4.{prefix}%2Fs.1.child");
-        let child = crate::flow::runlog::replay(&store, &run_id).expect(&run_id);
-        assert_eq!(child.status, RunStatus::Succeeded);
-        assert_eq!(child.output, Some(json!({"v": expected})));
-    }
-}
-
-/// 派发上下文进 journal（#913）：map 里的 value 节点要记下 `/item` 与 `/index`，
-/// 根层节点什么都不记——运行图的输入页靠它显示真实值，而不是显示时现推。
-#[test]
-fn a_value_node_inside_a_map_records_its_dispatch_context() {
-    let (parent, plan) = doc(
-        json!([{
-            "id": "m",
-            "kind": "region",
-            "mode": "map",
-            "over": {"$from": "/input/items"},
-            "body": {
-                "nodes": [{"id": "v", "kind": "value", "out": {"v": {"$from": "/item"}}}],
-                "edges": []
-            }
-        }]),
-        json!([]),
-    );
-    let dir = TempDir::new();
-    let store = JournalStore::new(&dir.0, config());
-    let mut log = RunLog::create(
-        &store,
-        "r-ctx",
-        RunQueued {
-            flow: "demo".into(),
-            version: "1.0.0".into(),
-            input: Some(json!({"items": ["a", "b"]})),
-            params: None,
-            trigger: None,
-            bindings: None,
-            parent: None,
-        },
-        AT,
-    )
-    .expect("run log");
-    let mut set = ProviderSet::new();
-    let mut clock = FakeClock::new(AT);
-    let mut cache = CallCache::new();
-    let mut env = Drive::new(&mut clock, &mut cache);
-
-    drive(&mut log, &parent, &plan, &mut set, &mut env).expect("run");
-    let view = crate::flow::runlog::replay(&store, "r-ctx").expect("view");
-    // `/index` 是表达式里那个 0 起的序号（与 map 的语义一致），帧号另算。
-    for (node, item, index) in [("m#1/v", "a", 0), ("m#2/v", "b", 1)] {
-        let seen = view.nodes.get(node).expect(node);
-        assert_eq!(
-            seen.frame,
-            Some(json!({"item": item, "index": index})),
-            "{node} 的派发上下文"
-        );
-    }
-    // 根层的区域节点自身没有上下文：不写空对象。
-    assert!(view.nodes["m"].frame.is_none());
 }
 
 /// N10：depth=2 的 region 里 human 超时 `fail`。暂停点带正确 deadline，

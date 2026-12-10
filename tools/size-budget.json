@@ -26,8 +26,8 @@
       "total": 1182
     },
     "src/flow/engine/mod.rs": {
-      "production": 3344,
-      "total": 3344
+      "production": 3300,
+      "total": 3300
     },
     "src/flow/expr.rs": {
       "production": 905,
