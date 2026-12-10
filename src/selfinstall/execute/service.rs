@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
-use super::plan::LAUNCHD_PLIST;
+use crate::selfinstall::plan::LAUNCHD_PLIST;
 
 #[cfg(all(unix, not(target_os = "macos")))]
-use super::plan::{PROCD_SCRIPT, SYSTEMD_UNIT};
+use crate::selfinstall::plan::{PROCD_SCRIPT, SYSTEMD_UNIT};
 
 use super::plan_exec::dispatch;
 use super::*;
