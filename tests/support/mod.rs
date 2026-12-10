@@ -49,6 +49,18 @@ pub fn sandbox_root(prefix: &str) -> PathBuf {
     root
 }
 
+/// 一个当前空闲的 `127.0.0.1:<port>`。
+///
+/// 沙箱用系统分配的端口，不要和机器上已安装的 daemon 抢默认的 8787：
+/// `cargo test --test daemon` 以前在第一个用例就卡在绑定失败上（#901）。
+/// 绑 0 端口拿到端口后立刻释放，随后由 daemon 自己绑同一地址。
+pub fn free_bind() -> String {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe a free port");
+    let port = probe.local_addr().expect("probe address").port();
+    drop(probe);
+    format!("127.0.0.1:{port}")
+}
+
 pub fn sandbox_dirs(prefix: &str) -> SandboxDirs {
     let root = sandbox_root(prefix);
     let config = root.join("config");
