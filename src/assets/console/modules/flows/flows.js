@@ -1374,8 +1374,12 @@ function refreshRunGraph() {
   return api('/api/v1/runs/' + encodeURIComponent(state.id)).then(function (run) {
     if (!RUN_GRAPH || RUN_GRAPH !== state || !run) return;
     // 轮询拿回同一份投影时什么都不重画：静置的图页不该每秒重绘（#909）。
+    //
+    // 「没变」的前提是上一次拿到的就是完整投影：运行记录的行没有 `nodes`，
+    // 不能拿它跟完整投影比较，否则打开图的第一帧会停在全灰的列表视图上（#912）。
     const previous = state.run;
     const unchanged = previous &&
+      previous.nodes &&
       previous.last_seq === run.last_seq &&
       previous.status === run.status &&
       previous.pause_reason === run.pause_reason &&
@@ -2633,6 +2637,7 @@ function refreshRunDialog() {
     // 等待数据表单每秒被清空一次，字根本打不进去（#910）。
     const previous = state.run;
     const unchanged = previous &&
+      previous.nodes &&
       previous.last_seq === run.last_seq &&
       previous.status === run.status &&
       previous.pause_reason === run.pause_reason &&
