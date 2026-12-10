@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::plan::executable_names;
 use crate::platform::config::Config;
 #[cfg(feature = "http")]
 use crate::platform::paths::Paths;
@@ -237,16 +238,6 @@ pub fn apply_file(config: &Config, archive: &Path, sums: Option<&Path>) -> Resul
         restarting,
         hint,
     })
-}
-
-pub(super) fn executable_names() -> [String; 4] {
-    let suffix = std::env::consts::EXE_SUFFIX;
-    [
-        format!("svcd{}", suffix),
-        format!("svc{}", suffix),
-        format!("plugin{}", suffix),
-        format!("mcp{}", suffix),
-    ]
 }
 
 /// Anywhere under a cargo `target/` tree is a development build: replacing the

@@ -55,19 +55,6 @@ fn print_core_plan(executable: &Path, cores: &Path) {
     }
 }
 
-/// 请这次安装即将覆盖的 daemon 停下；停不掉就把安装挡在这里。
-///
-/// 注册和文件都还没动，操作者停掉 daemon 再跑一遍即可（#899）。
-fn refuse_running_daemon(control_dir: &Path, target: &Path) -> Option<i32> {
-    let error = stop_daemon_at(control_dir).err()?;
-    eprintln!("svcd: {}", error);
-    eprintln!(
-        "svcd: refusing to replace {}; stop the daemon and rerun the install",
-        target.display()
-    );
-    Some(EXIT_ERROR)
-}
-
 /// Add the install prefix to the machine PATH: every install except
 /// `--manual`, whose launcher is started by an init script (#311).
 ///

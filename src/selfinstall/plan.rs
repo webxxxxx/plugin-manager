@@ -9,8 +9,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub(super) mod scm; // `super` re-exports SCM_NAME from here on Windows.
+mod stop;
+mod tree;
 
 pub(crate) use scm::{scm_install, scm_stop, scm_uninstall};
+pub(crate) use stop::stop_ops;
+pub(crate) use tree::{alias_names, executable_names};
 
 pub(crate) const EXIT_OK: i32 = 0;
 
@@ -731,14 +735,6 @@ pub(crate) fn parse_request(action: Action, args: &[String]) -> Result<Request, 
     Ok(request)
 }
 
-pub(crate) fn alias_names() -> Vec<&'static str> {
-    if cfg!(windows) {
-        vec!["svc.exe", "plugin.exe", "mcp.exe", "flow.exe"]
-    } else {
-        vec!["svc", "plugin", "mcp", "flow"]
-    }
-}
-
 /// The plan for registering (or removing) the daemon with the host init
 /// system: install-service / uninstall-service and `--install` share it.
 pub(crate) fn service_plan(
@@ -750,28 +746,6 @@ pub(crate) fn service_plan(
     match action {
         Action::Install => install_plan(target, layout),
         Action::Uninstall => uninstall_plan(target, layout, purge),
-    }
-}
-
-/// 停掉 `target` 注册的东西，但保留注册（#899）。
-///
-/// 它不是一份可执行的安装计划：没有 `Action` 可标、也没有成功/失败报告，
-/// 只是一串「换映像之前先跑」的宿主操作。BusyBox 的 inittab `::respawn:` 行
-/// 没有 stop 动词，所以它是空的——调用方会直接问 daemon（走控制通道），而
-/// respawn 会把这行重新拉起来。
-pub(crate) fn stop_ops(target: Target) -> Vec<Op> {
-    match target {
-        Target::Systemd => vec![run_allowing(
-            &["systemctl", "stop", "svcd"],
-            &[0, 1, 3, 4, 5],
-        )],
-        Target::Launchd => vec![run_allowing(
-            &["launchctl", "bootout", &launchd_domain()],
-            &[0, 3, 5, 37, 112, 113],
-        )],
-        Target::Scm => scm_stop(),
-        Target::Busybox => Vec::new(),
-        Target::Procd => vec![run_allowing(&[PROCD_SCRIPT, "stop"], &[0, 1])],
     }
 }
 
@@ -788,11 +762,9 @@ pub(crate) struct SelfInstallPlan {
     pub(crate) launcher: Option<PathBuf>,
     /// Registration plan; `None` for `--manual` and `--no-service`.
     pub(crate) service: Option<InstallPlan>,
-    /// 换掉运行中的映像之前先执行的 stop，目标与 [`SelfInstallPlan::service`]
-    /// 相同。
-    ///
-    /// 它有意不做卸载：`sc create` 容忍已存在的服务（1073）、`sc config` 会改
-    /// 写路径，而先删注册会在随后的换文件失败时让机器上什么都没有（#899）。
+    /// 换掉运行中的映像之前先执行的 stop（见 [`stop_ops`]）；有意不做卸载：
+    /// `sc create` 容忍已存在的服务、`sc config` 会改写路径，先删注册只会让一次
+    /// 失败的换文件变成一台没有服务的机器（#899）。
     pub(crate) stop: Option<Vec<Op>>,
 }
 

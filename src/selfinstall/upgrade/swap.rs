@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 #[cfg(not(windows))]
 use super::super::execute::install_alias;
-use super::executable_names;
+use crate::selfinstall::plan::executable_names;
 
 pub(super) fn install_files(dir: &Path, unpacked: &Path) -> Result<(), String> {
     let names = executable_names();
@@ -243,7 +243,7 @@ pub(super) fn link_or_copy(from: &Path, to: &Path) {
 mod tests {
     use super::*;
 
-    use super::super::executable_names;
+    use crate::selfinstall::plan::executable_names;
 
     /// #304: the archive ships the aliases as hard links, and an upgrade must
     /// land that shape. Copying every name left four independent binaries
