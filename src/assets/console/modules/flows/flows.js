@@ -1798,11 +1798,32 @@ function renderRunGraphPanel() {
   if (!nodeId) {
     side.classList.add('hidden');
     side.textContent = '';
+    // 关掉抽屉就忘了签名：下次选中同一个节点要能重建。
+    delete side.dataset.panelSignature;
     return;
   }
   const node = runGraphNode(state.run, nodeId);
   const nodeState = node ? node.state : 'idle';
+  const tab = state.tab || (nodeState === 'failed' ? 'input' : 'output');
+  // 兜底轮询每秒都会调进来，内容没变就别重建：重建会把展开着的 `<details>`
+  // 和滚动位置一起丢掉（#905）。last_seq 变了说明 run 真有新事件。
+  const signature = [
+    state.id,
+    nodeId,
+    tab,
+    state.run && state.run.last_seq,
+    JSON.stringify(node || null)
+  ].join('|');
+  if (side.dataset.panelSignature === signature && !side.classList.contains('hidden')) return;
+  side.dataset.panelSignature = signature;
   side.classList.remove('hidden');
+  // 重建时保住交互状态：滚动位置与每个 `<details>` 的展开状态。
+  const scrolledSide = side.scrollTop;
+  const previousBody = side.querySelector('.frg-tab-body');
+  const scrolledBody = previousBody ? previousBody.scrollTop : 0;
+  const opened = Array.prototype.map.call(side.querySelectorAll('details'), function (element) {
+    return element.open;
+  });
   side.textContent = '';
 
   const head = flowEl('div', 'frg-side-head');
@@ -1857,7 +1878,6 @@ function renderRunGraphPanel() {
       (node.error.class ? node.error.class + '：' : '') + (node.error.detail || '')));
   }
 
-  const tab = state.tab || (nodeState === 'failed' ? 'input' : 'output');
   const tabs = flowEl('div', 'frg-tabs');
   [['输入', 'input'], ['输出', 'output'], ['执行', 'run']].forEach(function (pair) {
     const buttonEl = flowEl('button', tab === pair[1] ? 'on' : '', pair[0]);
@@ -1872,7 +1892,12 @@ function renderRunGraphPanel() {
   else if (tab === 'run') executionTabBody(body, node);
   else outputTabBody(body, state.run, nodeId, node);
   side.appendChild(body);
-
+  Array.prototype.forEach.call(side.querySelectorAll('details'), function (element, index) {
+    if (opened[index]) element.open = true;
+  });
+  side.scrollTop = scrolledSide;
+  const nextBody = side.querySelector('.frg-tab-body');
+  if (nextBody) nextBody.scrollTop = scrolledBody;
 }
 
 function setRunGraphTab(tab) {

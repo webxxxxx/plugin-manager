@@ -5761,6 +5761,37 @@ const CHECKS = [
     },
   },
   {
+    id: "run-graph-panel-keeps-its-open-state",
+    run(page) {
+      const panel = functionBody(page, "renderRunGraphPanel");
+      if (!panel.includes("side.dataset.panelSignature === signature")) {
+        throw new Error("the panel rebuilds even when nothing changed");
+      }
+      if (!panel.includes("state.run && state.run.last_seq")) {
+        throw new Error("the panel signature ignores new run events");
+      }
+      if (!panel.includes("element.open = true")) {
+        throw new Error("an open <details> is not restored after a rebuild");
+      }
+      if (!panel.includes("scrolledBody")) {
+        throw new Error("the tab scroll position is not restored");
+      }
+      if (!panel.includes("delete side.dataset.panelSignature")) {
+        throw new Error("closing the drawer keeps a stale signature");
+      }
+      if (!panel.includes("'frg-tab-body'")) {
+        throw new Error("the panel no longer looks up the tab body");
+      }
+      return "the drawer keeps its open/scroll state across re-renders";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (side.dataset.panelSignature === signature && !side.classList.contains('hidden')) return;",
+        "",
+      );
+    },
+  },
+  {
     id: "run-graph-keeps-up-when-the-stream-stalls",
     run(page) {
       const poll = functionBody(page, "startRunViewPoll");
