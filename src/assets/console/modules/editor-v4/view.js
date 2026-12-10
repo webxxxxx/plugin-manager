@@ -1144,7 +1144,9 @@
     );
   }
 
-  function exprViewButton(node, section, key) {
+  /// 映射行只有一个「编辑」图标：字段引用、表达式、常量都在同一个大文本框里
+  /// 改全文（行内只留单行摘要），不再分「引用」和「查看」两个入口。
+  function mappingEditButton(node, section, key) {
     return (
       '<button type="button" class="fv4-icon-btn" data-action="open-expr-dialog" data-node="' +
       attr(node.id) +
@@ -1152,8 +1154,8 @@
       attr(section) +
       '" data-key="' +
       attr(key) +
-      '" title="查看/编辑表达式" aria-label="查看表达式">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>' +
+      '" title="编辑映射值" aria-label="编辑映射值">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>' +
       '</button>'
     );
   }
@@ -1201,7 +1203,7 @@
         '" data-key="" data-type="json" data-mode="expression" value="' +
         attr(jsonInline(mapping)) +
         '" placeholder=\'{"$from": "/nodes/a/out"}\'></div>' +
-        exprViewButton(node, section, '') +
+        mappingEditButton(node, section, '') +
         '</div>'
       );
     }
@@ -1261,17 +1263,8 @@
         var flagged =
           state.highlightField === section + '/' + key ||
           String(state.highlightField).indexOf(section + '/' + key + '/') === 0;
-        // expression 用「查看」图标打开编辑弹框；其它模式保持引用参数弹框。
-        var refControl =
-          mode === 'expression'
-            ? exprViewButton(node, section, key)
-            : '<button type="button" class="fv4-icon-btn" data-action="open-map-dialog" data-node="' +
-              attr(node.id) +
-              '" data-section="' +
-              attr(section) +
-              '" data-key="' +
-              attr(key) +
-              '" title="引用参数" aria-label="引用参数">⤴</button>';
+        // 所有模式共用同一个编辑图标：点开就是整段映射值的大文本框。
+        var refControl = mappingEditButton(node, section, key);
         return (
           '<div class="fv4-map-row' +
           (flagged ? ' fv4-flagged' : '') +
@@ -1346,9 +1339,9 @@
     if (!dialog) return '';
     return (
       '<div class="fv4-modal" data-expr-dialog="1" role="dialog" aria-modal="true" aria-label="编辑表达式">' +
-      '<div class="fv4-dialog fv4-dialog-wide"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">表达式 · ' +
+      '<div class="fv4-dialog fv4-dialog-wide"><header class="fv4-dialog-head"><h2 class="fv4-dialog-title">编辑映射值 · ' +
       esc(dialog.key || dialog.section) +
-      '</h2><p class="fv4-dialog-hint">JSON 表达式；点「保存」写回 <code>' +
+      '</h2><p class="fv4-dialog-hint">整段映射值都在这里编辑：JSON 表达式写全文；只写 <code>/nodes/a/out/x</code> 这样的路径会当成字段引用。点「保存」写回 <code>' +
       esc(dialog.key ? dialog.section + '/' + dialog.key : dialog.section) +
       '</code>。</p></header><div class="fv4-dialog-body"><div class="fv4-expr-dialog">' +
       expressionInsert() +

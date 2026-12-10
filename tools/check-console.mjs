@@ -3776,6 +3776,58 @@ const CHECKS = [
     },
   },
   {
+    id: "map-wires-stay-out-of-the-scrollbars",
+    run(page) {
+      // 连线画在两列外缘之间：行的右边缘被列的滚动条压住，从行边缘出发的线
+      // 会被滚动条盖掉；连线层也必须画在列（含滚动条）之上。
+      const wires = cssRule(page, ".fv4-map-wires");
+      const side = cssRule(page, ".fv4-map-side");
+      const z = (rule) => {
+        const match = /z-index:\s*(\d+)/.exec(rule || "");
+        return match ? Number(match[1]) : 0;
+      };
+      if (!wires || !side || z(wires) <= z(side)) {
+        throw new Error("the mapping wires paint under the column scrollbars");
+      }
+      const body = functionBody(page, "drawMapWires");
+      for (const needle of ["leftBox.right", "rightBox.left"]) {
+        if (!body.includes(needle)) {
+          throw new Error("the wire endpoints still sit on the row edge: missing " + needle);
+        }
+      }
+    },
+    mutate(page) {
+      return page.replace(
+        ".fv4-map-wires { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3; }",
+        ".fv4-map-wires { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; }",
+      );
+    },
+  },
+  {
+    id: "map-columns-scrollbars-are-quiet",
+    run(page) {
+      // 默认滚动条又宽又深，会压住连线、抢走视线：映射弹框两列收成细滚动条，
+      // 轨道透明、滑块半透明（WebKit 与 Firefox 两套属性都写）。
+      const side = cssRule(page, ".fv4-map-side");
+      if (!side || !/scrollbar-width:\s*thin/.test(side)) {
+        throw new Error("the map columns still use the wide default scrollbar");
+      }
+      if (!/scrollbar-color:rgba\(16,24,40,\.22\)\s+transparent/.test(side)) {
+        throw new Error("the map column scrollbar is not translucent");
+      }
+      const thumb = cssRule(page, ".fv4-map-side::-webkit-scrollbar-thumb");
+      if (!thumb || !/background:rgba\(16,24,40,\.16\)/.test(thumb)) {
+        throw new Error("the webkit scrollbar thumb lost its translucent colour");
+      }
+    },
+    mutate(page) {
+      return page.replace(
+        "scrollbar-width:thin; scrollbar-color:rgba(16,24,40,.22) transparent;",
+        "",
+      );
+    },
+  },
+  {
     id: "form-mapping-row-is-a-text-box",
     run(page) {
       // #889：属性表单的字段名是常驻文本框（回车/失焦走 renameMapKey），旧的
@@ -5102,6 +5154,33 @@ const CHECKS = [
       return page.replace(
         "    .tablewrap.flows table { display:table; min-width:860px; }",
         "    .tablewrap.flows table { display:table; }",
+      );
+    },
+  },
+  {
+    id: "flow-table-keeps-the-actions-in-view",
+    run(page) {
+      const table = cssRule(page, ".tablewrap.flows table");
+      if (!table || !/table-layout:\s*fixed/.test(table)) {
+        throw new Error("the flow list is back to automatic layout: a long flow id pushes the action column out of the card");
+      }
+      const actions = cssRule(page, ".tablewrap.flows th:last-child, .tablewrap.flows td:last-child");
+      if (!actions || !/width:\s*\d+px/.test(actions)) {
+        throw new Error("the action column has no fixed width, so its buttons can leave the viewport");
+      }
+      if (!/position:\s*sticky/.test(actions)) {
+        throw new Error("a narrow window scrolls the flow table away from its action column");
+      }
+      const name = cssRule(page, ".flow-name");
+      if (!name || !/max-width:\s*100%/.test(name)) {
+        throw new Error("the flow name is not clipped to its own cell");
+      }
+      return "a long flow id ellipsizes inside the name column and the fixed action column stays in the card";
+    },
+    mutate(page) {
+      return page.replace(
+        ".tablewrap.flows table { min-width:990px; width:100%; table-layout:fixed; }",
+        ".tablewrap.flows table { min-width:990px; width:100%; table-layout:auto; }",
       );
     },
   },

@@ -381,6 +381,12 @@
     cuts.innerHTML = '';
     var sources = dialog.querySelectorAll('[data-action="map-source"]');
     var targets = dialog.querySelectorAll('[data-wire]');
+    // 连线的水平端点落在两列的外边框上，不落在行边缘：滚动条压在行右侧，
+    // 从行边缘出发的线会被它盖住。纵向仍按行中心对齐。
+    var leftSide = columns.querySelector('[data-side="left"]');
+    var rightSide = columns.querySelector('[data-side="right"]');
+    var leftBox = leftSide && leftSide.getBoundingClientRect ? leftSide.getBoundingClientRect() : null;
+    var rightBox = rightSide && rightSide.getBoundingClientRect ? rightSide.getBoundingClientRect() : null;
     for (var ti = 0; ti < targets.length; ti += 1) {
       var target = targets[ti];
       var from = target.getAttribute('data-wire');
@@ -395,9 +401,9 @@
       if (!source) continue;
       var a = source.getBoundingClientRect();
       var b = target.getBoundingClientRect();
-      var x1 = a.right - box.left;
+      var x1 = (leftBox ? leftBox.right : a.right) - box.left;
       var y1 = a.top - box.top + a.height / 2;
-      var x2 = b.left - box.left;
+      var x2 = (rightBox ? rightBox.left : b.left) - box.left;
       var y2 = b.top - box.top + b.height / 2;
       var mid = (x1 + x2) / 2;
       var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
