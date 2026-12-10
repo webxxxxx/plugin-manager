@@ -2629,10 +2629,23 @@ function refreshRunDialog() {
   state.loading = true;
   return api('/api/v1/runs/' + encodeURIComponent(state.id)).then(function (run) {
     if (!RUN_DIALOG || RUN_DIALOG !== state) return;
+    // 兜底轮询每秒都会调进来；投影没变就别重建弹框内容——否则正在输入的
+    // 等待数据表单每秒被清空一次，字根本打不进去（#910）。
+    const previous = state.run;
+    const unchanged = previous &&
+      previous.last_seq === run.last_seq &&
+      previous.status === run.status &&
+      previous.pause_reason === run.pause_reason &&
+      previous.wait_id === run.wait_id &&
+      previous.pause_node === run.pause_node &&
+      JSON.stringify(previous.form || null) === JSON.stringify(run.form || null) &&
+      JSON.stringify(previous.signal_schema || null) === JSON.stringify(run.signal_schema || null);
     state.run = run;
-    mergeRunIntoList(run);
-    loadRunOrder(state, run.flow);
-    renderRunDetail(run);
+    if (!unchanged) {
+      mergeRunIntoList(run);
+      loadRunOrder(state, run.flow);
+      renderRunDetail(run);
+    }
     if (isTerminalStatus(run.status)) {
       stopRunStream();
       stopRunViewPoll();
