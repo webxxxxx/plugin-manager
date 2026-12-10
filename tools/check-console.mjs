@@ -5389,12 +5389,16 @@ const CHECKS = [
       if (canvas.includes("fv4-node-tools") || canvas.includes("delete-selection")) {
         throw new Error("the run canvas kept an editing tool");
       }
-      return "the run canvas renders read-only nodes without editor tools";
+      const panel = functionBody(page, "renderRunGraphPanel");
+      if (panel.includes("retryNodeButton(") || panel.includes("flowPost(")) {
+        throw new Error("the read-only graph page kept a run write action");
+      }
+      return "the run canvas renders read-only nodes without editor or run tools";
     },
     mutate(page) {
       return page.replace(
-        "var classes = ['frg-node', 'is-' + state];",
-        "var classes = ['fv4-node', 'is-' + state];",
+        "function renderRunGraphPanel() {",
+        "function renderRunGraphPanel() { retryNodeButton(null, null);",
       );
     },
   },
@@ -5408,8 +5412,8 @@ const CHECKS = [
       if (!input.includes("openFullOutput(run, node.input_blob, '完整输入')")) {
         throw new Error("blob input has no full-value action");
       }
-      if (!input.includes("这条运行没有记录输入")) {
-        throw new Error("old runs must say input was not recorded");
+      if (!input.includes("这条运行没有可显示的输入")) {
+        throw new Error("missing inputs must explain the failed/old record");
       }
       const output = functionBody(page, "outputTabBody");
       if (!output.includes("appendOutputBlocks(container, run, node")) {
@@ -5494,12 +5498,16 @@ const CHECKS = [
           nodes: [
             { id: "start", kind: "value" },
             { id: "fetch", kind: "task", uses: "http.get@1" },
+            { id: "after", kind: "task", uses: "http.post@1" },
           ],
-          edges: [{ from: "start", to: "fetch" }],
+          edges: [
+            { from: "start", to: "fetch" },
+            { from: "fetch", to: "after" },
+          ],
         },
-        layout: { positions: { start: { x: 0, y: 0 }, fetch: { x: 240, y: 0 } } },
+        layout: { positions: { start: { x: 0, y: 0 }, fetch: { x: 240, y: 0 }, after: { x: 480, y: 0 } } },
       };
-      const run = { nodes: { start: { state: "succeeded" }, fetch: { state: "failed" } } };
+      const run = { nodes: { start: { state: "succeeded" }, fetch: { state: "failed" }, after: { state: "idle" } } };
       const rendered = canvas.render(definition, run, "fetch");
       if (!rendered.html.includes("frg-node is-succeeded")) {
         throw new Error("a succeeded node lost its status class");
@@ -5510,11 +5518,14 @@ const CHECKS = [
       if (!rendered.html.includes("is-selected")) {
         throw new Error("the selected node is not marked");
       }
+      if (!rendered.html.includes("frg-edge is-succeeded")) {
+        throw new Error("the edge from the succeeded node is not green");
+      }
       if (!rendered.html.includes("frg-edge is-failed")) {
-        throw new Error("the edge into the failed node is not red");
+        throw new Error("the edge from the failed node is not red");
       }
       const bounds = canvas.bounds(rendered.boxes);
-      if (!bounds || bounds.w !== 430) throw new Error("the canvas bounds are wrong");
+      if (!bounds || bounds.w !== 670) throw new Error("the canvas bounds are wrong");
       return "the run canvas renders node/edge status and selection";
     },
     mutate(page) {
@@ -5524,6 +5535,29 @@ const CHECKS = [
       );
     },
   },
+  {
+    id: "run-graph-shows-the-pause-reason",
+    run(page) {
+      if (!page.includes('id="frgPause"')) {
+        throw new Error("the run bar has no pause reason");
+      }
+      const render = functionBody(page, "renderRunGraph");
+      if (!render.includes("PAUSE_TEXT[reason]")) {
+        throw new Error("the pause reason is not localized");
+      }
+      if (!render.includes("pause_node")) {
+        throw new Error("the paused node is not shown");
+      }
+      return "the run bar shows the pause reason and node";
+    },
+    mutate(page) {
+      return page.replace(
+        "(PAUSE_TEXT[reason] || reason)",
+        "reason",
+      );
+    },
+  },
+
 ];
 
 // The lazy README row only needs these five helpers from the page; the

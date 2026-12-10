@@ -287,10 +287,11 @@ impl RunView {
         self.status.is_terminal()
     }
 
-    /// 按总预算裁剪节点 preview：超出预算的节点只保留 `blob`/`bytes`。
+    /// 按总预算裁剪节点输入/输出的 preview：超出预算的节点只保留 `blob`/`bytes`。
     ///
     /// 单节点 8 KiB preview × 128 节点会超过 1 MiB 本机管理帧；[`VIEW_PREVIEW_BUDGET_BYTES`]
-    /// 保证整份视图装得下。只影响控制面投影，不改 journal 与恢复用的完整值。
+    /// 保证整份视图装得下。输入与输出共用这一份预算：blob 引用仍在，完整值
+    /// 按需从 `/blobs/{digest}` 读回。只影响控制面投影，不改 journal 与恢复用的完整值。
     pub fn trim_previews(&mut self, budget: usize) {
         let mut used = self.preview.as_ref().map_or(0, String::len);
         for node in self.nodes.values_mut() {
@@ -300,6 +301,15 @@ impl RunView {
             if used + preview.len() <= budget {
                 used += preview.len();
                 node.preview = Some(preview);
+            }
+        }
+        for node in self.nodes.values_mut() {
+            let Some(preview) = node.input_preview.take() else {
+                continue;
+            };
+            if used + preview.len() <= budget {
+                used += preview.len();
+                node.input_preview = Some(preview);
             }
         }
     }
@@ -341,7 +351,7 @@ impl RunView {
     }
 
     /// 视图里内联输入/输出的序列化字节数；[`VIEW_INLINE_BUDGET_BYTES`] 是它的上限。
-    pub fn inline_output_bytes(&self) -> usize {
+    pub fn inline_payload_bytes(&self) -> usize {
         fn len(value: &Value) -> usize {
             serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
         }

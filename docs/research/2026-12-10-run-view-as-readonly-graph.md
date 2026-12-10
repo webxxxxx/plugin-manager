@@ -193,8 +193,9 @@ error`。要显示「输入」，引擎必须在派发时把输入记下来：
 
 - `task`：`eval_mapping(task.in)` 的结果（provider 实际收到的 payload）；
 - `subflow`：`eval(subflow.in)` 的结果；
-- 其它节点（`value` / `human` / `wait` / `region` / `recursion`）没有统一
-  `in`，先显示「该节点类型没有输入映射」。
+- `recursion`：首轮 `in`（缺省是调用方帧的 input）；
+- 其它节点（`value` / `human` / `wait` / `region`）没有统一 `in`，显示
+  「该节点类型没有输入映射」。
 
 落盘位置沿用现有输出投影：`node.started` 增加可选 `input`，超预算时走
 `<journal-root>/<run>/blobs/<sha256>` + preview；`RunView` 与 SSE 都带同一份

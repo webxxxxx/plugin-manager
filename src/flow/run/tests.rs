@@ -27,6 +27,21 @@ fn event(seq: u64, kind: EventKind) -> Event {
     Event::new(seq, format!("2026-12-08T00:00:0{seq}Z"), "r-1".into(), kind)
 }
 
+#[test]
+fn node_started_without_input_still_deserializes() {
+    // #897 之前的 journal 没有 input/input_blob/input_preview 字段；旧事件
+    // 必须按“没有记录输入”重放，而不是反序列化失败。
+    let value = serde_json::json!({
+        "node": "n0",
+        "attempt": 1,
+        "admission": null
+    });
+    let started: NodeStarted = serde_json::from_value(value).expect("旧 node.started");
+    assert_eq!(started.input, None);
+    assert_eq!(started.input_blob, None);
+    assert_eq!(started.input_preview, None);
+}
+
 fn started(node: &str, attempt: u32) -> EventKind {
     EventKind::NodeStarted(NodeStarted {
         node: node.into(),
@@ -681,6 +696,47 @@ fn previews_are_trimmed_to_the_view_frame_budget() {
         .count();
     assert!(kept > 0 && kept < 128, "只保留预算内的 preview：{kept}");
     assert!(view.preview.is_some(), "run 级 preview 不受节点预算影响");
+}
+
+/// 输入 preview 与输出 preview 共用视图预算：128 个 8 KiB 输入 preview
+/// 会超过本机帧；裁剪只丢 preview，`input_blob` 仍可读回完整值。
+#[test]
+fn input_previews_share_the_view_frame_budget() {
+    let preview = "x".repeat(8 * 1024);
+    let blob = BlobRef {
+        id: format!("sha256:{}", "c".repeat(64)),
+        bytes: 16 * 1024,
+    };
+    let mut events = vec![queued(), event(2, EventKind::RunStarted)];
+    for (index, seq) in (0..128).zip(3..) {
+        events.push(event(
+            seq,
+            EventKind::NodeStarted(NodeStarted {
+                node: format!("n{index}"),
+                attempt: 1,
+                admission: None,
+                input: None,
+                input_blob: Some(blob.clone()),
+                input_preview: Some(preview.clone()),
+            }),
+        ));
+    }
+    let mut view = project(&events).expect("view");
+    let before = serde_json::to_vec(&view).expect("json").len();
+    assert!(before > 1024 * 1024, "构造的视图应超过本机帧上限：{before}");
+    view.trim_previews(VIEW_PREVIEW_BUDGET_BYTES);
+    let after = serde_json::to_vec(&view).expect("json").len();
+    assert!(after < 1024 * 1024, "裁剪后必须装进帧：{after}");
+    let kept = view
+        .nodes
+        .values()
+        .filter(|node| node.input_preview.is_some())
+        .count();
+    assert!(kept > 0 && kept < 128, "只保留预算内的输入 preview：{kept}");
+    assert!(
+        view.nodes.values().all(|node| node.input_blob.is_some()),
+        "preview 被裁掉后 blob 引用必须还在"
+    );
 }
 
 /// #801：`output.pruned` 可以在终态之后出现（run 终态先落盘、prune 紧随），

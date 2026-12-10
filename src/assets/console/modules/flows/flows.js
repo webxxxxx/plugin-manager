@@ -1435,6 +1435,15 @@ function renderRunGraph() {
     error.hidden = !state.error;
     error.textContent = state.error || '';
   }
+  const pause = document.getElementById('frgPause');
+  if (pause) {
+    const reason = state.run && state.run.pause_reason;
+    pause.hidden = !reason;
+    pause.textContent = reason
+      ? '暂停：' + (PAUSE_TEXT[reason] || reason) +
+        (state.run.pause_node ? ' · ' + state.run.pause_node : '')
+      : '';
+  }
   runGraphCanvasHtml(state);
   renderRunGraphPanel();
   if (state.selection) ensureRunGraphNodeVisible(state.selection);
@@ -1443,10 +1452,23 @@ function renderRunGraph() {
 function runGraphNode(run, nodeId) {
   const nodes = (run && run.nodes) || {};
   if (nodes[nodeId]) return nodes[nodeId];
-  const key = Object.keys(nodes).filter(function (id) {
-    return logicalNodeId(id) === nodeId;
-  })[0];
-  return key ? nodes[key] : null;
+  // 帧限定事件（loop#1/step）可能有多次执行；抽屉与画布一样取状态优先级
+  // 最高的一次，同优先级取 attempt 更大的，避免画布显示失败、抽屉显示第一轮成功。
+  let best = null;
+  let bestRank = -1;
+  let bestAttempt = -1;
+  Object.keys(nodes).forEach(function (id) {
+    if (logicalNodeId(id) !== nodeId) return;
+    const node = nodes[id];
+    const rank = window.FlowRunCanvas.stateRank(node.state);
+    const attempt = node.attempts || 0;
+    if (rank > bestRank || (rank === bestRank && attempt >= bestAttempt)) {
+      best = node;
+      bestRank = rank;
+      bestAttempt = attempt;
+    }
+  });
+  return best;
 }
 
 function definitionNodeById(definition, nodeId) {
@@ -1492,7 +1514,7 @@ function inputTabBody(container, run, nodeId, node, definition) {
   }
   const definitionNode = definitionNodeById(definition, nodeId);
   if (definitionNode && definitionNode.in !== undefined) {
-    container.appendChild(flowEl('p', 'frg-note', '这条运行没有记录输入（记录功能上线前的运行）。'));
+    container.appendChild(flowEl('p', 'frg-note', '这条运行没有可显示的输入（输入求值失败，或运行早于输入记录功能）。'));
     return;
   }
   container.appendChild(flowEl('p', 'frg-note', '该节点类型没有输入映射。'));
@@ -1583,11 +1605,6 @@ function renderRunGraphPanel() {
   else outputTabBody(body, state.run, nodeId, node);
   side.appendChild(body);
 
-  if (node && node.state === 'failed' && state.run && state.run.status === 'failed') {
-    const foot = flowEl('div', 'frg-side-foot');
-    foot.appendChild(retryNodeButton(state.run, nodeId));
-    side.appendChild(foot);
-  }
 }
 
 function setRunGraphTab(tab) {

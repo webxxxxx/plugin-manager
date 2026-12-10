@@ -87,15 +87,20 @@
     return merged;
   }
 
+  /// 连线状态按**源节点**推导（#898）：源失败→红、源运行中→蓝虚线、源
+  /// 成功→绿；只有下游没走进（未执行/跳过/取消）时把这条线画灰，表示
+  /// 数据没有再往下走。下游自己失败不算这条线的错。
   function edgeState(run, edge) {
     var from = nodeState(run, edge.from);
     var to = nodeState(run, edge.to);
-    if (from === 'failed' || to === 'failed') return 'failed';
-    if (from === 'started' || to === 'started') return 'started';
-    if (from === 'pending' || to === 'pending') return 'pending';
-    if (to === 'succeeded') return 'succeeded';
-    if (to === 'skipped') return 'skipped';
-    if (to === 'cancelled') return 'cancelled';
+    if (from === 'failed') return 'failed';
+    if (from === 'started') return 'started';
+    if (from === 'pending') return 'pending';
+    if (from === 'succeeded') {
+      if (to === 'idle' || to === 'skipped' || to === 'cancelled') return 'skipped';
+      return 'succeeded';
+    }
+    if (from === 'skipped') return 'skipped';
     return 'idle';
   }
 
@@ -268,11 +273,9 @@
   global.FlowRunCanvas = {
     render: render,
     bounds: bounds,
-    nodeState: nodeState,
-    edgeState: edgeState,
-    STATE_TEXT: STATE_TEXT,
     kindLabel: kindLabel,
-    NODE_W: NODE_W,
-    NODE_H: NODE_H
+    stateRank: function (state) {
+      return STATE_RANK[state] || 0;
+    }
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
