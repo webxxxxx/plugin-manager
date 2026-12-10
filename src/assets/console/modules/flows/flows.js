@@ -1283,6 +1283,8 @@ let RUN_GRAPH_DRAG = null;
 
 function openRunGraph(run) {
   if (!run || !run.run_id) return;
+  // 运行记录是「选一条看」的入口：打开图就把它关掉，别让弹框压在图上（#908）。
+  if (RUN_HISTORY) RUN_HISTORY.dialog.close();
   // 运行详情弹框和运行图共用一条 run 事件流：先关掉另一侧，避免两条流。
   if (RUN_DIALOG && RUN_DIALOG.active) RUN_DIALOG.close();
   closeRunGraph();
@@ -2553,6 +2555,7 @@ function submitRun(ui) {
 
 function openRunDetail(runId) {
   if (!runId) return;
+  if (RUN_HISTORY) RUN_HISTORY.dialog.close();
   if (RUN_GRAPH) closeRunGraph();
   if (RUN_DIALOG && RUN_DIALOG.active) RUN_DIALOG.close();
   stopRunStream();
@@ -2730,7 +2733,7 @@ function pausePanel(run) {
   } else if (run.pause_reason === 'wait_input') {
     panel.appendChild(pauseHeading('等待数据'));
     panel.appendChild(runFormFields(run.form));
-    actions.appendChild(button('提交', '', function () { submitRunForm(run); }));
+    actions.appendChild(button('提交', '', function () { submitRunForm(run, panel); }));
   } else if (run.pause_reason === 'wait') {
     panel.appendChild(pauseHeading('等待数据', run.signal ? '信号 ' + run.signal : undefined));
     const schema = run.signal_schema;
@@ -2752,7 +2755,7 @@ function pausePanel(run) {
   } else if (run.pause_reason === 'interrupted') {
     panel.appendChild(pauseHeading('等待裁决', '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
     panel.appendChild(recoverFields(run));
-    actions.appendChild(button('提交', '', function () { recoverRun(run); }));
+    actions.appendChild(button('提交', '', function () { recoverRun(run, panel); }));
   } else if (run.pause_reason === 'manual') {
     panel.appendChild(pauseHeading('已暂停', '手动暂停：点上方「恢复运行」继续执行。'));
   } else if (run.pause_reason === 'journal_limit') {
@@ -2967,13 +2970,17 @@ function approveRun(run) {
   }).catch(function (error) { controlFailed('批准失败', error); });
 }
 
-function submitRunForm(run) {
+function submitRunForm(run, pausePanel) {
   let values;
   let waitId;
   try {
     waitId = waitIdOf(run);
-    const panel = RUN_DIALOG.dialog.body.querySelector('.run-pause .run-form');
-    values = panel ? gatherFormValues(panel) : {};
+    // 表单在调用方给的面板里（运行详情或运行图的继续弹框），不依赖 RUN_DIALOG。
+    const form = pausePanel && pausePanel.querySelector
+      ? pausePanel.querySelector('.run-form')
+      : null;
+    if (!form) throw new Error('没有可提交的表单，先刷新这条运行');
+    values = gatherFormValues(form);
   } catch (error) {
     runError(error.message);
     return;
@@ -3082,9 +3089,14 @@ function signalRun(run, payloadArea) {
   postSignal(run, payload);
 }
 
-function recoverRun(run) {
-  const panel = RUN_DIALOG.dialog.body.querySelector('.run-recover');
-  if (!panel) return;
+function recoverRun(run, pausePanel) {
+  const panel = pausePanel && pausePanel.querySelector
+    ? pausePanel.querySelector('.run-recover')
+    : null;
+  if (!panel) {
+    runError('没有可提交的裁决表单，先刷新这条运行');
+    return;
+  }
   const node = panel.querySelector('[data-recover-node]');
   const action = panel.querySelector('[data-recover-action]');
   const outputArea = panel.querySelector('[data-recover-output]');
