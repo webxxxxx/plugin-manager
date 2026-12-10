@@ -32,6 +32,9 @@ pub(super) fn dispatch(action: Action, args: &[String]) -> i32 {
     let plan = match action {
         Action::Install => install_plan(target, &layout),
         Action::Uninstall => uninstall_plan(target, &layout, request.purge),
+        // The CLI exposes install and uninstall; stop is a step `--install`
+        // runs on its own, not a command an operator asks for.
+        Action::Stop => return EXIT_USAGE,
     };
 
     if request.dry_run {
@@ -64,6 +67,7 @@ fn usage(action: Action) {
         Action::Uninstall => eprintln!(
             "usage: svcd uninstall-service [--target systemd|launchd|scm|busybox|procd] [--program <path>] [--purge] [--dry-run]"
         ),
+        Action::Stop => eprintln!("usage: svcd install-service|uninstall-service"),
     }
 }
 

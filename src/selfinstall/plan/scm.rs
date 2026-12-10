@@ -105,6 +105,19 @@ pub(crate) fn scm_install(layout: &Layout) -> Vec<Op> {
     ]
 }
 
+/// Stop the service without removing it (#899).
+///
+/// `sc stop` only posts the STOP control and returns; the caller waits for the
+/// process itself. Deleting the registration here is what turned a swap that
+/// failed one second later into a host with no service at all.
+pub(crate) fn scm_stop() -> Vec<Op> {
+    // 1051: not started, 1060: no such service, 1062: not active.
+    vec![run_allowing(
+        &["sc", "stop", SCM_NAME],
+        &[0, 1051, 1060, 1062],
+    )]
+}
+
 pub(crate) fn scm_uninstall() -> Vec<Op> {
     vec![
         // 1051: not started, 1060: no such service, 1062: not active.

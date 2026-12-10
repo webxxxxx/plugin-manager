@@ -32,8 +32,8 @@ pub use self_uninstall::self_uninstall;
 #[cfg(windows)]
 pub(crate) use self_uninstall::wait_for_process;
 pub use service::{
-    install_service, service_start, service_status, service_stop, uninstall_service, ServiceStatus,
-    Supervisor, Unmanaged,
+    install_service, service_registered, service_start, service_status, service_stop,
+    uninstall_service, ServiceStatus, Supervisor, Unmanaged,
 };
 
 impl Probe {
@@ -435,12 +435,128 @@ fn copy_executable(source: &Path, target: &Path) -> io::Result<()> {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))?;
         }
-        replace_file(&temporary, target).map_err(io::Error::other)
+        replace_executable(&temporary, target)
     });
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+/// How long a daemon being replaced gets to exit before the install gives up.
+///
+/// The daemon's own shutdown budget is 30 seconds (`STOP_WAIT_HINT_MS` in the
+/// SCM module), and the SCM gives a stop request the same window.
+#[cfg(windows)]
+const STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the swap keeps retrying to delete the old executable.
+#[cfg(windows)]
+const DELETE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Poll period for both waits below.
+#[cfg(windows)]
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Put `temporary` in `target`'s place, waiting for a running image to be
+/// released.
+///
+/// Windows refuses to delete an executing image, and a daemon this install
+/// already asked to stop may take a moment to exit, so the delete retries
+/// instead of failing the whole install on the first attempt (#899). POSIX
+/// `rename` replaces a running binary, so only this host needs the wait.
+#[cfg(not(windows))]
+fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
+    replace_file(temporary, target).map_err(io::Error::other)
+}
+
+#[cfg(windows)]
+fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
+    let removed = wait_until(
+        || match fs::remove_file(target) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        },
+        DELETE_BUDGET,
+        WAIT_POLL,
+    );
+    if !removed {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "cannot remove {}: the daemon that runs it is still exiting",
+                target.display()
+            ),
+        ));
+    }
+    fs::rename(temporary, target).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("cannot replace {}: {}", target.display(), error),
+        )
+    })
+}
+
+/// Wait until `ready` answers `true`, up to `budget`.
+///
+/// The one waiting primitive behind both reinstall waits: asking the daemon to
+/// stop, and swapping an image Windows still has mapped. Both are bounded so a
+/// wedged daemon fails the install instead of hanging it.
+#[cfg(windows)]
+fn wait_until(
+    mut ready: impl FnMut() -> bool,
+    budget: std::time::Duration,
+    poll: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if ready() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Whether nothing answers on this control endpoint.
+///
+/// `svcd.ping` is the user-tier probe: it costs the daemon nothing and every
+/// caller `--install` supports may send it.
+#[cfg(windows)]
+fn control_dir_quiet(control_dir: &Path) -> bool {
+    crate::wire::control::channel::request(control_dir, "svcd.ping", serde_json::json!({})).is_err()
+}
+
+/// Ask the daemon this install is about to overwrite to stop, then wait for it
+/// to go quiet.
+///
+/// The init system's stop is only a request: `sc stop` returns before the
+/// process exits, and a daemon installed with `--no-service`, or one whose
+/// registration an operator removed by hand, has no service to ask at all. All
+/// three are a running image, and Windows will not replace one, so the
+/// installer asks the control endpoint the document it is installing names
+/// (#899).
+#[cfg(windows)]
+fn stop_daemon_at(control_dir: &Path) -> Result<(), String> {
+    if control_dir_quiet(control_dir) {
+        return Ok(());
+    }
+    println!("svcd: stopping the running daemon ...");
+    // A lost reply is the normal Windows ending: the frame reached a daemon
+    // that then exited. Either way the wait below decides.
+    let _ =
+        crate::wire::control::channel::request(control_dir, "svcd.shutdown", serde_json::json!({}));
+    if wait_until(|| control_dir_quiet(control_dir), STOP_BUDGET, WAIT_POLL) {
+        return Ok(());
+    }
+    Err(format!(
+        "the daemon at {} is still running after {} seconds",
+        control_dir.display(),
+        STOP_BUDGET.as_secs()
+    ))
 }
 
 /// Give `target` a directory entry for `source`.
@@ -697,6 +813,34 @@ fn run_command(argv: &[String], allow_codes: Option<&[i32]>) -> Result<(), Strin
 mod tests {
     use super::*;
     use crate::platform::test_support::TempDir;
+
+    /// #899：换映像的等待有界，等到就立刻返回，等不到就报超时而不是挂住。
+    #[cfg(windows)]
+    #[test]
+    fn the_reinstall_wait_bounds_a_daemon_that_never_exits() {
+        let poll = std::time::Duration::from_millis(10);
+        let budget = std::time::Duration::from_millis(80);
+
+        let started = std::time::Instant::now();
+        let mut attempts = 0;
+        assert!(wait_until(
+            || {
+                attempts += 1;
+                attempts >= 3
+            },
+            budget,
+            poll
+        ));
+        assert!(attempts >= 3);
+        assert!(started.elapsed() < budget, "a ready daemon costs no wait");
+
+        let started = std::time::Instant::now();
+        assert!(!wait_until(|| false, budget, poll));
+        assert!(
+            started.elapsed() >= budget,
+            "a daemon that never exits is waited for exactly the budget"
+        );
+    }
 
     /// #303: `--uninstall` on a `--manual` host has no init script to stop.
     /// The step already tolerates the init system answering "not running", so a

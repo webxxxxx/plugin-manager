@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) mod scm; // `super` re-exports SCM_NAME from here on Windows.
 
-pub(crate) use scm::{scm_install, scm_uninstall};
+pub(crate) use scm::{scm_install, scm_stop, scm_uninstall};
 
 pub(crate) const EXIT_OK: i32 = 0;
 
@@ -95,6 +95,12 @@ impl fmt::Display for Target {
 pub enum Action {
     Install,
     Uninstall,
+    /// Stop what is running without removing its registration (#899).
+    ///
+    /// A reinstall needs the previous process gone; it does not need the unit
+    /// or service gone, and removing it first is what turned a failed file swap
+    /// into a host with nothing registered.
+    Stop,
 }
 
 impl Action {
@@ -102,6 +108,7 @@ impl Action {
         match self {
             Action::Install => "install-service",
             Action::Uninstall => "uninstall-service",
+            Action::Stop => "stop-service",
         }
     }
 
@@ -109,6 +116,7 @@ impl Action {
         match self {
             Action::Install => "installed",
             Action::Uninstall => "uninstalled",
+            Action::Stop => "stopped",
         }
     }
 }
@@ -750,6 +758,32 @@ pub(crate) fn service_plan(
     match action {
         Action::Install => install_plan(target, layout),
         Action::Uninstall => uninstall_plan(target, layout, purge),
+        Action::Stop => stop_plan(target, layout),
+    }
+}
+
+/// Stop the registration `target` owns, leaving it registered.
+///
+/// BusyBox has no stop verb for an inittab `::respawn:` line, so its plan is
+/// empty: the caller still asks the daemon itself over the control channel,
+/// which is what the line's `respawn` would otherwise undo (#899).
+pub fn stop_plan(target: Target, _layout: &Layout) -> InstallPlan {
+    InstallPlan {
+        target,
+        action: Action::Stop,
+        ops: match target {
+            Target::Systemd => vec![run_allowing(
+                &["systemctl", "stop", "svcd"],
+                &[0, 1, 3, 4, 5],
+            )],
+            Target::Launchd => vec![run_allowing(
+                &["launchctl", "bootout", &launchd_domain()],
+                &[0, 3, 5, 37, 112, 113],
+            )],
+            Target::Scm => scm_stop(),
+            Target::Busybox => Vec::new(),
+            Target::Procd => vec![run_allowing(&[PROCD_SCRIPT, "stop"], &[0, 1])],
+        },
     }
 }
 
@@ -766,9 +800,14 @@ pub(crate) struct SelfInstallPlan {
     pub(crate) launcher: Option<PathBuf>,
     /// Registration plan; `None` for `--manual` and `--no-service`.
     pub(crate) service: Option<InstallPlan>,
-    /// The removal that runs before a reinstall, with the same target and
-    /// layout as [`SelfInstallPlan::service`].
-    pub(crate) previous_service: Option<InstallPlan>,
+    /// The stop that runs before this install replaces a running image, with
+    /// the same target and layout as [`SelfInstallPlan::service`].
+    ///
+    /// It deliberately does not uninstall: `sc create` tolerates an existing
+    /// service (1073) and `sc config` rewrites the path, while a delete first
+    /// leaves the host with no registration when the swap that follows fails
+    /// (#899).
+    pub(crate) stop_service: Option<InstallPlan>,
 }
 
 /// The inputs of [`plan_self_install`]: every value that needs the environment
@@ -812,8 +851,8 @@ pub(crate) fn plan_self_install(input: SelfInstallInputs<'_>) -> SelfInstallPlan
     };
     let service = register_service
         .then(|| service_plan(Action::Install, input.service_target, &layout, false));
-    let previous_service = register_service
-        .then(|| service_plan(Action::Uninstall, input.service_target, &layout, false));
+    let stop_service =
+        register_service.then(|| service_plan(Action::Stop, input.service_target, &layout, false));
     SelfInstallPlan {
         install_root: input.install_root.to_path_buf(),
         target,
@@ -822,7 +861,7 @@ pub(crate) fn plan_self_install(input: SelfInstallInputs<'_>) -> SelfInstallPlan
         record_install_dir: input.record_install_dir,
         launcher,
         service,
-        previous_service,
+        stop_service,
     }
 }
 

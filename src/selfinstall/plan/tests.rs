@@ -602,12 +602,12 @@ fn the_self_install_plan_is_the_only_decision() {
         plain.service.is_some(),
         "a plain install registers a service"
     );
-    assert!(plain.previous_service.is_some());
+    assert!(plain.stop_service.is_some());
     assert!(plain.launcher.is_none());
 
     let manual = planned(true, false);
     assert!(manual.service.is_none(), "--manual registers nothing");
-    assert!(manual.previous_service.is_none());
+    assert!(manual.stop_service.is_none());
     let expected_launcher = root.join(launcher);
     assert_eq!(
         manual.launcher.as_deref(),
@@ -617,4 +617,50 @@ fn the_self_install_plan_is_the_only_decision() {
     let bare = planned(false, true);
     assert!(bare.service.is_none(), "--no-service registers nothing");
     assert!(bare.launcher.is_none());
+}
+
+/// #899: 覆盖安装只停旧服务，不先把它删掉。
+///
+/// 旧形状把 `uninstall_plan` 当「重装前先停掉旧服务」用，于是 `sc delete`
+/// 先跑、再用 1 秒睡眠去删仍在运行的映像；换文件失败后机器上什么都没有了。
+#[test]
+fn a_reinstall_stops_the_previous_service_without_uninstalling_it() {
+    let root = Path::new("/opt/svcd");
+    let layout = Layout {
+        program: root.join(if cfg!(windows) { "svcd.exe" } else { "svcd" }),
+        ..layout()
+    };
+    let stop = stop_plan(Target::Scm, &layout);
+    assert_eq!(stop.action, Action::Stop);
+    assert!(has_run(&stop, &["sc", "stop", SCM_NAME]));
+    assert!(
+        !has_run(&stop, &["sc", "delete", SCM_NAME]),
+        "a stop must leave the registration the install is about to reuse"
+    );
+
+    let uninstall = uninstall_plan(Target::Scm, &layout, false);
+    assert!(
+        has_run(&uninstall, &["sc", "delete", SCM_NAME]),
+        "removing the registration is the uninstall's job"
+    );
+}
+
+/// 每个注册方式都有自己的 stop 动词；BusyBox 的 `::respawn:` 没有 stop，
+/// 计划因此为空，由安装方直接问控制通道。
+#[test]
+fn every_target_stops_what_it_registered() {
+    let layout = layout();
+    for (target, expected) in [
+        (Target::Systemd, Some(&["systemctl", "stop", "svcd"][..])),
+        (Target::Scm, Some(&["sc", "stop", SCM_NAME][..])),
+        (Target::Procd, Some(&[PROCD_SCRIPT, "stop"][..])),
+        (Target::Busybox, None),
+    ] {
+        let plan = stop_plan(target, &layout);
+        assert_eq!(plan.action, Action::Stop, "{target}");
+        match expected {
+            Some(argv) => assert!(has_run(&plan, argv), "{target} stops itself"),
+            None => assert!(plan.ops.is_empty(), "{target} has no stop verb"),
+        }
+    }
 }

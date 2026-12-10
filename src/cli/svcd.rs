@@ -31,11 +31,15 @@ pub(crate) fn start() -> i32 {
 }
 
 pub(crate) fn stop(host: &dyn Host) -> i32 {
-    if paths::user_mode() {
-        host.shutdown()
-    } else {
-        crate::selfinstall::service_stop()
+    if paths::user_mode() || !crate::selfinstall::service_registered() {
+        // No registration to ask: a user install, a `--no-service` or
+        // `--manual` install, or an install whose registration was removed by
+        // hand. The daemon may still be running, and the control channel is the
+        // only thing that can stop it — the same answer `svcd status` gives for
+        // an unsupervised install (#899).
+        return host.shutdown();
     }
+    crate::selfinstall::service_stop()
 }
 
 pub(crate) fn status() -> i32 {

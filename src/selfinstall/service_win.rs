@@ -55,9 +55,9 @@ static EXIT_CODE: AtomicI32 = AtomicI32::new(1);
 
 /// The service name registered by the install plan. Tests start a throwaway
 /// service under a unique name and pass it through the service environment, so
-/// the dispatcher and the control handler register the name the SCM is actually
-/// starting.
-fn service_name() -> String {
+/// the dispatcher, the control handler and the runtime verbs
+/// (`sc start|stop|query`) all name the service the SCM is actually running.
+pub(crate) fn scm_name() -> String {
     std::env::var("SVCD_TEST_SCM_NAME").unwrap_or_else(|_| SCM_NAME.to_string())
 }
 
@@ -92,7 +92,7 @@ pub fn run_if_service(
     let _ = SERVICE_CONF.set(conf);
     let _ = DAEMON_RUN.set(run_daemon);
     let _ = DAEMON_SHUTDOWN.set(request_shutdown);
-    let mut name = wide(&service_name());
+    let mut name = wide(&scm_name());
     let table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: name.as_mut_ptr(),
@@ -123,7 +123,7 @@ pub fn run_if_service(
 }
 
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core::PWSTR) {
-    let name = wide(&service_name());
+    let name = wide(&scm_name());
     // SAFETY: `name` is NUL-terminated and lives until the call returns; the
     // handler pointer is a valid `extern "system"` function for the process.
     let handle =

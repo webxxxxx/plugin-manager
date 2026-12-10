@@ -201,7 +201,7 @@ pub fn self_install(args: &[String]) -> i32 {
         record_install_dir: record_root,
         launcher,
         service,
-        previous_service,
+        stop_service,
     } = plan;
     // The dry run and the real run read the plan's own values from here on.
     let install_root = planned_root;
@@ -251,6 +251,18 @@ pub fn self_install(args: &[String]) -> i32 {
             println!("  service: program {}", target.display());
         } else if request.manual {
             println!("  service:  skipped (--manual)");
+        }
+        // A reinstall replaces a running image, so the dry run names the stop
+        // it performs first — the step that used to be an uninstall (#899).
+        if target.exists() {
+            match &stop_service {
+                Some(stop) => {
+                    for op in &stop.ops {
+                        println!("  stop:    {}", op);
+                    }
+                }
+                None => println!("  stop:    ask the daemon on the control channel"),
+            }
         }
         return EXIT_OK;
     }
@@ -315,13 +327,28 @@ pub fn self_install(args: &[String]) -> i32 {
         }
     }
 
-    if target.exists() && register_service {
-        if let Some(previous) = &previous_service {
-            if let Err(error) = execute(previous) {
-                eprintln!("svcd: uninstall failed: {}", error);
+    if target.exists() {
+        // Stop what this prefix already runs, and keep it registered: the
+        // install below rewrites the same registration. Replacing the file
+        // needs the process gone on Windows, so the wait is part of the stop,
+        // not an optimistic sleep (#899).
+        if let Some(stop) = &stop_service {
+            if let Err(error) = execute(stop) {
+                eprintln!(
+                    "svcd: warning: could not stop the previous service: {}",
+                    error
+                );
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        #[cfg(windows)]
+        if let Err(error) = stop_daemon_at(config.paths.control_dir()) {
+            eprintln!("svcd: {}", error);
+            eprintln!(
+                "svcd: refusing to replace {}; stop the daemon and rerun the install",
+                target.display()
+            );
+            return EXIT_ERROR;
+        }
     }
 
     if current != target {
@@ -489,6 +516,12 @@ fn self_install_user(request: SelfRequest) -> i32 {
         } else {
             println!("  service: skipped (user mode; use svcd user start or systemd --user)");
         }
+        // A user install has no registration to stop; the running daemon is
+        // asked over its own control channel before the image is replaced
+        // (#899).
+        if target.exists() {
+            println!("  stop:    ask the daemon on the control channel");
+        }
         if let Some(target) = request.target {
             println!("  note: --target {} ignored in user mode", target);
         }
@@ -551,6 +584,20 @@ fn self_install_user(request: SelfRequest) -> i32 {
         }
     }
 
+    // Nothing supervises a user install, so the running daemon is the only
+    // thing that can hold the image this install replaces. Windows will not
+    // replace one that is running; ask it to stop first (#899).
+    if target.exists() {
+        #[cfg(windows)]
+        if let Err(error) = stop_daemon_at(config.paths.control_dir()) {
+            eprintln!("svcd: {}", error);
+            eprintln!(
+                "svcd: refusing to replace {}; stop the daemon and rerun the install",
+                target.display()
+            );
+            return EXIT_ERROR;
+        }
+    }
     if current != target {
         if let Err(error) = copy_executable(&current, &target) {
             eprintln!("svcd: cannot install {}: {}", target.display(), error);
