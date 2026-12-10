@@ -137,10 +137,8 @@ flow show-run <run-id>               # run 记录：节点状态、preview、失
 控制台是 daemon 自己托管的单页（`http://127.0.0.1:8787/`），不依赖 Node，也没有外部前端构建。
 
 - **插件页**：已安装 / 可安装 / 待更新三个视图，列表给出运行状态、开机自启开关，以及配置 / 更新 / 日志 / 删除。
-- **编排页**：定义列表给出 id、版本、触发器、armed 与校验状态；「新建」把 `flow/2.0` 文档交给 v4 编辑器（画布、检查器与参数映射）；「上传」先校验 JSON，通过后直接写入并刷新列表；点流名称打开同一个编辑器。运行列表按时间倒序，可起一条 run（按 `bindings` 选 provider）、暂停 / 继续 / 取消；运行详情走 run 级 SSE 并显示节点状态；「日志」打开 `flows.log` 的 tail，「清空」删掉已结束 run 的运行数据。
+- **编排页**：定义列表给出流名称、版本、启用开关、校验状态、触发器、最新状态与耗时；「新建」把 `flow/2.0` 文档交给 v4 编辑器，「上传」先校验 JSON，通过后直接写入并刷新列表；点流名称打开同一个编辑器。运行列表按时间倒序，可起一条 run（按 `bindings` 选 provider）、暂停 / 继续 / 取消；运行详情走 run 级 SSE 并显示节点状态；「日志」打开 `flows.log` 的 tail，「清空」删掉已结束 run 的运行数据。截图见[编排](#编排flow)。
 - **设置页**：按本次构建带上的 features 隐藏未编译的分组（`编排` 跟 `flow`，`桌面` 跟 `gui`）。
-
-![控制台「编排」页：左边流列表（状态 / 触发器 / 运行状态），点流名称打开节点编辑器，操作列「编辑」打开定义弹框；运行记录里眼睛开运行详情、图图标开只读运行图](docs/images/orchestration-console.png)
 
 实时通道只有一条：每个标签页一条 `GET /api/v1/ws`（JSON 信封，`version` 递增），连上先拿 `services` / `flows` / `runs` 全量快照，之后每次列表变化推最新快照；`runs` 只含每个流最新一条和活跃 run 的摘要。它走独立预算（复用 `max_subscriptions`），不占 `max_streams`，所以下载和插件 UI 的流不会把控制台挤掉。WebSocket 不受同源策略约束，跨站 `Origin` 一律 403。
 
@@ -158,9 +156,16 @@ flow show-run <run-id>               # run 记录：节点状态、preview、失
 | 静态站点 | 把一个本地目录只读地托管在 `/static/`；按扩展名给 MIME，带 ETag/304 | `svcd.conf` 的 `static_root` |
 | 大对象 | `$blob` 引用：大参数/结果不进帧，上传、下载、断点续传 | `POST /api/v1/blobs` |
 | 资源 | 内存预算（字节、百分比、自动）、CPU 预算（软闸 + 内核硬限）、部署档决定派生口径 | `svcd.conf`、`svc config tune` |
+
 ## 编排（flow）
 
 编排是 daemon 的第二个执行线：一份 `flow/2.0` 文档描述节点图，daemon 按图调度、把步骤绑定到插件能力、把 run 的每一步写进 journal，崩溃后从 journal 恢复。run **不是**注册表里的服务——没有复合入口、没有 launcher、没有监督槽，它是一份可回放的执行记录。
+
+![控制台「编排」页：流名称、版本、启用开关、校验状态、触发器、最新状态与耗时、更新时间，右侧是编辑 / 起 run / 历史 / 删除；顶部有搜索、日志、清空数据与新建](docs/images/orchestration-console.png)
+
+点流名称或「编辑」打开 v4 编辑器：左边是节点面板（`task` / `value` / `region` / `subflow` / `recursion` / `human` / `wait` / `opaque`）与流、能力、MCP 工具搜索；中间是画布，拖节点、从右侧端口拉线、双击 `region` / `recursion` 进入 body；右边是选中节点的属性（节点 id、聚合、失败处理、扩展，递归还有模式、首轮状态、最大轮数、最大深度、总调用上限、初始值）。顶栏「校验」跑与 `flow validate` 同一套规则，「保存」写回定义，「表达式参考」给出 `$…` 算子表，导入 / 导出走 JSON。
+
+![flow 编辑器：左边节点面板与搜索，中间是 aggregate 这条流的画布（io、sum、serial、loop、part、approve、pause、final），右边是 loop 节点的属性（递归、iterate、首轮状态 {n:0,sum:0}、最大轮数 200），顶栏校验 / 保存 / 表达式参考 / 导入 / 导出](docs/images/flow-editor.png)
 
 ### 定义与校验
 
