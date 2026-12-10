@@ -5771,6 +5771,31 @@ const CHECKS = [
     },
   },
   {
+    id: "run-detail-poll-does-not-clear-the-form",
+    run(page) {
+      const refresh = functionBody(page, "refreshRunDialog");
+      if (!refresh.includes("previous.last_seq === run.last_seq")) {
+        throw new Error("the run dialog rebuilds on every poll");
+      }
+      if (!refresh.includes("if (!unchanged)")) {
+        throw new Error("the dialog does not skip an unchanged projection");
+      }
+      if (!refresh.includes("JSON.stringify(previous.form || null)")) {
+        throw new Error("a pause form arriving later does not rebuild the dialog");
+      }
+      if (!refresh.includes("wait_id")) {
+        throw new Error("the dialog signature ignores the pause token");
+      }
+      return "the run dialog keeps a stable form while the poll runs";
+    },
+    mutate(page) {
+      return page.replace(
+        "    if (!unchanged) {\n      mergeRunIntoList(run);",
+        "    if (true) {\n      mergeRunIntoList(run);",
+      );
+    },
+  },
+  {
     id: "run-graph-poll-does-not-churn-the-header",
     run(page) {
       // 轮询每秒都会 render；暂停提示与「继续」按钮必须按内容签名重建，否则
