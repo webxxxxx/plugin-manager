@@ -84,16 +84,25 @@ fn a_second_daemon_refuses_to_start() {
     }
 }
 
-/// An HTTP bind failure must disable only HTTP. The control channel owns the
-/// server loop now, so the CLI keeps working on the same daemon.
+/// 端口被占时 daemon 拒绝半死运行：以前这里只警告然后继续跑，结果是「进程在、
+/// IPC 活、HTTP 死」，`svcd status` 还报 running 而控制台打不开（#862）。沙箱
+/// 现在各自用系统分配的端口（#901），这条用「占住一个端口 + 缩短重试窗口」把
+/// 那条失败路径重新钉住。
 #[test]
-fn a_busy_http_port_keeps_the_control_channel_alive() {
+fn a_busy_http_port_stops_the_daemon_instead_of_running_half_dead() {
     let occupied = TcpListener::bind("127.0.0.1:0").expect("occupy a port");
     let port = occupied.local_addr().expect("occupied port").port();
     let bind = format!("127.0.0.1:{}", port);
     let mut sandbox = Sandbox::new();
-    sandbox.start_daemon_with_env(&[("SVCD_BIND", bind.as_str())]);
-    // reload has no offline fallback; answering it proves the control loop is up.
-    sandbox.wait_for_daemon();
-    sandbox.shutdown();
+    sandbox.start_daemon_with_env(&[
+        ("SVCD_BIND", bind.as_str()),
+        ("SVCD_TEST_BIND_ATTEMPTS", "2"),
+    ]);
+    let code = sandbox.wait_for_daemon_exit(Duration::from_secs(20));
+    assert_eq!(code, Some(1), "端口被占时 daemon 应以失败退出");
+    let log = sandbox.daemon_log();
+    assert!(
+        log.contains("cannot bind HTTP listener"),
+        "失败原因应写清是 HTTP 绑定：{log}"
+    );
 }

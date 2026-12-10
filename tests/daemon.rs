@@ -26,11 +26,16 @@ mod support;
 use support::pid_alive;
 use support::target;
 
+/// 失败时打印的日志尾行数（#901）。
+const LOG_TAIL_LINES: usize = 40;
+
 struct Sandbox {
     dirs: support::SandboxDirs,
     daemon: Option<Child>,
     /// Overridable so the bounded-wait test does not spend the production bound.
     stop_timeout: Duration,
+    /// 这份沙箱的 HTTP 地址：系统分配的空闲端口，daemon 与 svc 共用（#901）。
+    bind: String,
 }
 
 impl std::ops::Deref for Sandbox {
@@ -47,6 +52,7 @@ impl Sandbox {
             dirs: support::sandbox_dirs("daemon"),
             daemon: None,
             stop_timeout: support::STOP_TIMEOUT,
+            bind: support::free_bind(),
         }
     }
 
@@ -308,6 +314,9 @@ impl Sandbox {
             .env("SVCD_CONFIG_DIR", &self.config)
             .env("SVCD_DATA_DIR", &self.data)
             .env("SVCD_LOG_DIR", &self.logs)
+            // 沙箱自带端口（#901）：默认的 127.0.0.1:8787 会和机器上已安装的
+            // daemon 抢，整套在第一个用例就挂死。
+            .env("SVCD_BIND", &self.bind)
             .env("SVCD_TEST_UNPRIVILEGED", "1")
             // Tests drive definitions explicitly; the periodic rescan is opt-in
             // per test via `start_daemon_with_env`.
@@ -375,7 +384,11 @@ impl Sandbox {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        panic!("daemon never became reachable; log:\n{}", self.daemon_log());
+        panic!(
+            "daemon never became reachable at {}; log tail:\n{}",
+            self.bind,
+            self.daemon_log_tail()
+        );
     }
 
     /// Wait until the daemon answers over the control channel.
@@ -444,17 +457,46 @@ impl Sandbox {
         support::report_stop(self.stop_daemon());
     }
 
+    /// 等 daemon 自己退出（绑定失败这类启动期失败），返回退出码。
+    fn wait_for_daemon_exit(&mut self, timeout: Duration) -> Option<i32> {
+        let daemon = self.daemon.as_mut()?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(status) = daemon.try_wait().expect("try_wait") {
+                self.daemon = None;
+                return status.code();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "daemon did not exit within {timeout:?}; log tail:\n{}",
+                self.daemon_log_tail()
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     fn daemon_log(&self) -> String {
         fs::read_to_string(&self.daemon_stderr).unwrap_or_default()
+    }
+
+    /// 日志尾部：绑定失败时整份 stderr 可能很长（重试 120 次），只留最后
+    /// [`LOG_TAIL_LINES`] 行，失败信息才看得清（#901）。
+    fn daemon_log_tail(&self) -> String {
+        let log = self.daemon_log();
+        let mut lines: Vec<&str> = log.lines().collect();
+        if lines.len() > LOG_TAIL_LINES {
+            lines = lines.split_off(lines.len() - LOG_TAIL_LINES);
+        }
+        lines.join("\n")
     }
 }
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
         self.shutdown();
-        let log = self.daemon_log();
+        let log = self.daemon_log_tail();
         if !log.is_empty() {
-            eprintln!("daemon log:\n{}", log);
+            eprintln!("daemon log tail:\n{log}");
         }
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -1121,7 +1163,11 @@ esac
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        panic!("daemon never became reachable; log:\n{}", self.daemon_log());
+        panic!(
+            "daemon never became reachable at {}; log tail:\n{}",
+            self.bind,
+            self.daemon_log_tail()
+        );
     }
 
     fn wait_for_state(&self, id: &str, expected: &str, timeout: Duration) -> Value {
