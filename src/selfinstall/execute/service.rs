@@ -216,11 +216,14 @@ pub(crate) fn service_can_restart_itself() -> bool {
     true
 }
 
-/// Windows: the SCM owns the process lifetime and its recovery actions are not
-/// ours to rely on, so a save still points at `sc stop svcd && sc start svcd`.
+/// Windows：SCM 拥有进程生命周期，但 detached helper 能在本进程停下之后让 SCM
+/// 重新 start（`sc start`）。helper 用 `CREATE_BREAKAWAY_FROM_JOB` 离开服务的
+/// 作业对象，停止服务的那次清理带不走它；作业对象不允许 breakaway 时 helper
+/// 根本起不来，保存退回手动提示，daemon 不会白停一次（`restart_route` 的
+/// Manual 分支）。
 #[cfg(windows)]
 pub(crate) fn service_can_restart_itself() -> bool {
-    false
+    crate::selfinstall::service_win::scm_owned()
 }
 
 /// Hosts without an init system this code knows how to ask.

@@ -7,9 +7,10 @@
 //!
 //! * a user-mode daemon is started again by the detached `svcd restart-helper`;
 //! * a service daemon belongs to its init system, which respawns it (systemd,
-//!   OpenWrt procd, a BusyBox `::respawn:` line, launchd);
-//! * a `--manual` install or a Windows SCM service has nobody to lean on, and
-//!   the operator gets the exact command to run by hand.
+//!   OpenWrt procd, a BusyBox `::respawn:` line, launchd); on Windows the
+//!   helper asks the SCM to `sc start` the service after this process stops;
+//! * a `--manual` install has nobody to lean on, and the operator gets the
+//!   exact command to run by hand.
 //!
 //! Restarting is the last step of work that has already succeeded, so it never
 //! turns a save or an upgrade into an error: the worst case is the manual hint.
@@ -43,6 +44,12 @@ pub(crate) fn route_for(user_mode: bool, can_self_restart: bool) -> Route {
 
 /// What this host can do right now.
 pub(crate) fn route() -> Route {
+    // Windows 服务模式下进程由 SCM 托管：服务账户恰好没特权时也不能走 user
+    // 路由，否则 helper 会把 daemon 拉成一个前台进程，SCM 那边只看到服务停了。
+    #[cfg(windows)]
+    if crate::selfinstall::service_win::scm_owned() {
+        return route_for(false, service_can_restart_itself());
+    }
     route_for(
         crate::platform::paths::user_mode(),
         service_can_restart_itself(),
@@ -167,9 +174,8 @@ mod tests {
         );
         assert!(service.contains(&manual_restart_command()), "{service}");
 
-        // The `--manual` install and the Windows SCM service use the same
-        // sentence: their command is the only difference, and it comes from the
-        // platform, not from the route.
+        // A `--manual` install has nobody to lean on: its command is the only
+        // difference, and it comes from the platform, not from the route.
         assert_eq!(hint_for(Route::Manual), service);
     }
 

@@ -422,6 +422,9 @@ pub(crate) fn restart_helper(host: &dyn Host, args: &[String]) -> i32 {
 /// `::respawn:` line and launchd all do. Only when nothing came back does it
 /// start the service itself, which is what a systemd unit with
 /// `Restart=on-failure` needs: a clean exit stays stopped there.
+///
+/// Windows 上没有人会「自己把它拉回来」：helper 等 SCM 把服务落到 STOPPED，再
+/// 用 `sc start` 点名要它起来；`sc start` 在服务还是 STOP_PENDING 时会被拒。
 pub(crate) fn service_restart_helper(host: &dyn Host) -> i32 {
     // The save that spawned this helper still has an HTTP reply in flight, and
     // that response ("正在重启…") must reach the browser first.
@@ -446,12 +449,17 @@ pub(crate) fn service_restart_helper(host: &dyn Host) -> i32 {
     }
     // A respawning supervisor needs a moment; starting a second instance while
     // it is bringing one up would race it for the control socket.
+    #[cfg(not(windows))]
     for _ in 0..150 {
         if ping(control) {
             return 0;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    // Windows 没有「谁自己把它拉回来」这回事，等的是 SCM 收尾；白等 15 秒的
+    // respawn 窗口只会让控制台多转十几秒。
+    #[cfg(windows)]
+    let _ = crate::selfinstall::service_win::wait_stopped(std::time::Duration::from_secs(20));
     // Nobody brought it back: ask the service manager, and wait for the daemon
     // to answer again before reporting success.
     crate::selfinstall::service_start();

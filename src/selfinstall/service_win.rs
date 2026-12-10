@@ -19,7 +19,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -46,6 +46,12 @@ const READY_TIMEOUT_MS: u64 = 20_000;
 /// shutdown budget is 30 seconds.
 const STOP_WAIT_HINT_MS: u32 = 30_000;
 
+/// 这个进程是不是 SCM 拉起来的（控制台跑的 `svcd run --foreground` 不是）。
+///
+/// 重启路由要的是「谁拥有这个进程」，不是「命令行是谁敲的」：服务模式下由
+/// helper 通知 SCM 重新 start，控制台模式由 helper 自己拉起新进程。
+static SCM_OWNED: AtomicBool = AtomicBool::new(false);
+
 static STATUS_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 /// Last reported state, so `SERVICE_CONTROL_INTERROGATE` can answer without
 /// waking the daemon.
@@ -58,6 +64,39 @@ static EXIT_CODE: AtomicI32 = AtomicI32::new(1);
 /// 都是 SCM 真正在跑的那个服务。
 pub(crate) fn scm_name() -> String {
     std::env::var("SVCD_TEST_SCM_NAME").unwrap_or_else(|_| SCM_NAME.to_string())
+}
+
+/// 这个进程是不是由 SCM 启动并托管。
+///
+/// `run_if_service` 只有在 SCM 接管时才进得了 `service_main`，所以控制台里跑的
+/// 同名进程一律答否——它们的生命周期不属于 SCM，重启要自己拉起新进程。
+pub(crate) fn scm_owned() -> bool {
+    SCM_OWNED.load(Ordering::SeqCst)
+}
+
+/// 等 SCM 把服务落到 STOPPED。
+///
+/// 重启在 Windows 上是「停 → 起」两步：服务还是 STOP_PENDING 时 `sc start` 会被
+/// 拒绝（1052/1062）。这里等的是 SCM 真的收尾，而不是 Unix 那种「等 init 自己
+/// 把它拉回来」——Windows 上没有人会拉。
+pub(crate) fn wait_stopped(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let queried = std::process::Command::new("sc")
+            .args(["query", &scm_name()])
+            .output();
+        if let Ok(output) = queried {
+            let text = String::from_utf8_lossy(&output.stdout);
+            // 查不到这个服务时没有可等的东西：让 `sc start` 去报真正的错误。
+            if !output.status.success() || text.contains("STOPPED") {
+                return true;
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 static SERVICE_CONF: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -122,6 +161,8 @@ pub fn run_if_service(
 }
 
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core::PWSTR) {
+    // 走到这里就是 SCM 在托管这个进程：重启时要让 SCM 重新 start。
+    SCM_OWNED.store(true, Ordering::SeqCst);
     let name = wide(&scm_name());
     // SAFETY: `name` is NUL-terminated and lives until the call returns; the
     // handler pointer is a valid `extern "system"` function for the process.
