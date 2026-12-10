@@ -1378,8 +1378,11 @@ function refreshRunGraph() {
     // 「没变」的前提是上一次拿到的就是完整投影：运行记录的行没有 `nodes`，
     // 不能拿它跟完整投影比较，否则打开图的第一帧会停在全灰的列表视图上（#912）。
     const previous = state.run;
+    // 列表投影的 `nodes` 是空对象而不是缺省，只判 truthy 会把列表行当完整投影
+    // （#912 的教训，#914）：必须看它有没有节点。
     const unchanged = previous &&
       previous.nodes &&
+      Object.keys(previous.nodes).length > 0 &&
       previous.last_seq === run.last_seq &&
       previous.status === run.status &&
       previous.pause_reason === run.pause_reason &&
@@ -2637,8 +2640,11 @@ function refreshRunDialog() {
     // 兜底轮询每秒都会调进来；投影没变就别重建弹框内容——否则正在输入的
     // 等待数据表单每秒被清空一次，字根本打不进去（#910）。
     const previous = state.run;
+    // 列表投影的 `nodes` 是空对象而不是缺省，只判 truthy 会把列表行当完整投影
+    // （#912 的教训，#914）：必须看它有没有节点。
     const unchanged = previous &&
       previous.nodes &&
+      Object.keys(previous.nodes).length > 0 &&
       previous.last_seq === run.last_seq &&
       previous.status === run.status &&
       previous.pause_reason === run.pause_reason &&
