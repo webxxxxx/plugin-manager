@@ -416,6 +416,9 @@ fn a_crash_before_the_pause_event_repauses_the_human_node() {
                 node: "ask".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )
@@ -632,6 +635,37 @@ fn a_subflow_pause_propagates_to_the_parent() {
 }
 
 #[test]
+fn a_subflow_records_the_input_it_hands_to_the_child() {
+    let (child, _) = doc(json!([human(None, None, "fail")]), json!([]));
+    let catalog = catalog_with("child", child);
+    let (parent, plan) = doc(
+        json!([
+            {"id": "seed", "kind": "value", "out": {"order": "ord-9"}},
+            {
+                "id": "s",
+                "kind": "subflow",
+                "flow": "child",
+                "in": {"order": {"$from": "/nodes/seed/out/order"}}
+            }
+        ]),
+        json!([{"from": "seed", "to": "s"}]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+    env.catalog = Some(&catalog);
+
+    let view = drive(&mut log, &parent, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(view.nodes["s"].input, Some(json!({"order": "ord-9"})));
+    let child_view = crate::flow::runlog::replay(&store, "r-1.s.1.child").expect("child");
+    assert_eq!(child_view.input, Some(json!({"order": "ord-9"})));
+}
+
+#[test]
 fn a_subflow_pause_survives_a_parent_reopen() {
     let (child, _) = doc(json!([human(None, None, "fail")]), json!([]));
     let catalog = catalog_with("child", child);
@@ -832,6 +866,9 @@ fn a_child_interrupted_crash_is_decided_through_the_parent() {
                     node: "t".into(),
                     attempt: 1,
                     admission: None,
+                    input: None,
+                    input_blob: None,
+                    input_preview: None,
                 }),
                 AT,
             )
@@ -894,6 +931,9 @@ fn a_crashed_subflow_is_unsafe_and_waits_for_a_decision() {
                 node: "s".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )

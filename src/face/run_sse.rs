@@ -359,6 +359,9 @@ mod tests {
                 node: "a".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )

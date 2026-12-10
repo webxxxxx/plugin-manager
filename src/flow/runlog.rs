@@ -12,8 +12,8 @@ use serde_json::Value;
 use crate::platform::clock::iso8601;
 
 use super::event::{
-    preview_text_within, BlobRef, Event, EventKind, NodeRecovered, NodeSucceeded, RecoveryAction,
-    RunQueued, RunSucceeded, PREVIEW_BYTES,
+    preview_text_within, BlobRef, Event, EventKind, NodeRecovered, NodeStarted, NodeSucceeded,
+    RecoveryAction, RunQueued, RunSucceeded, PREVIEW_BYTES,
 };
 use super::journal::{Boundary, Error as JournalError, JournalRead, JournalStore, JournalWriter};
 use super::run::{apply, NodeView, ProjectionError, RunView, VIEW_INLINE_BUDGET_BYTES};
@@ -197,12 +197,17 @@ impl RunLog {
         Ok(())
     }
 
-    /// 这条事件会替换掉的旧内联输出字节数：同一节点重试、run 输出重写时，
+    /// 这条事件会替换掉的旧内联输入/输出字节数：同一节点重试、run 输出重写时，
     /// 旧值已经算在 `inline_bytes` 里，要扣掉再加新值。
     fn previous_inline_bytes(&self, kind: &EventKind) -> usize {
         let node = match kind {
-            // node.started 会把节点重置成 Started（旧输出清空），先扣掉旧值。
-            EventKind::NodeStarted(started) => Some(&started.node),
+            // node.started 会把节点重置成 Started（旧输入与旧输出都清空），先扣掉旧值。
+            EventKind::NodeStarted(started) => {
+                return self.view.nodes.get(&started.node).map_or(0, |node| {
+                    node.input.as_ref().map_or(0, serialized_len)
+                        + node.output.as_ref().map_or(0, serialized_len)
+                });
+            }
             EventKind::NodeSucceeded(succeeded) => Some(&succeeded.node),
             EventKind::NodeRecovered(recovered) if recovered.action == RecoveryAction::Success => {
                 Some(&recovered.node)
@@ -392,6 +397,9 @@ fn project(
     envelope: &Envelope<'_>,
 ) -> Result<EventKind, LogError> {
     match kind {
+        EventKind::NodeStarted(started) => {
+            project_node_started(started, store, run, inline_limit, view_remaining, envelope)
+        }
         EventKind::NodeSucceeded(succeeded) => project_node_succeeded(
             succeeded,
             store,
@@ -418,6 +426,44 @@ fn project(
         ),
         other => Ok(other),
     }
+}
+
+fn project_node_started(
+    mut started: NodeStarted,
+    store: &JournalStore,
+    run: &str,
+    inline_limit: usize,
+    view_remaining: usize,
+    envelope: &Envelope<'_>,
+) -> Result<EventKind, LogError> {
+    let Some(input) = started.input.take() else {
+        return Ok(EventKind::NodeStarted(started));
+    };
+    let bytes = serialize(&input)?;
+    if inline_limit != 0 && bytes.len() <= inline_limit.min(view_remaining) {
+        started.input = Some(input);
+        let kind = EventKind::NodeStarted(started);
+        if envelope.fits(&kind) {
+            return Ok(kind);
+        }
+        let EventKind::NodeStarted(mut started) = kind else {
+            unreachable!("刚装好的就是 node.started 事件");
+        };
+        // 内联放不下：完整值已经写成 blob，事件里不能再带一份 input。
+        started.input = None;
+        return blob_kind(store, run, &bytes, envelope, |blob, preview| {
+            let mut candidate = started.clone();
+            candidate.input_blob = Some(blob.clone());
+            candidate.input_preview = preview.map(str::to_string);
+            EventKind::NodeStarted(candidate)
+        });
+    }
+    blob_kind(store, run, &bytes, envelope, |blob, preview| {
+        let mut candidate = started.clone();
+        candidate.input_blob = Some(blob.clone());
+        candidate.input_preview = preview.map(str::to_string);
+        EventKind::NodeStarted(candidate)
+    })
 }
 
 fn project_node_succeeded(
@@ -546,13 +592,13 @@ fn project_node_recovered(
 
 /// 事件里内联输出的序列化字节数；blob 投影的事件是 0。
 fn inline_output_bytes(kind: &EventKind) -> usize {
-    let output = match kind {
-        EventKind::NodeSucceeded(succeeded) => succeeded.output.as_ref(),
-        EventKind::RunSucceeded(succeeded) => succeeded.output.as_ref(),
-        EventKind::NodeRecovered(recovered) => recovered.output.as_ref(),
-        _ => None,
-    };
-    output.map_or(0, serialized_len)
+    match kind {
+        EventKind::NodeStarted(started) => started.input.as_ref().map_or(0, serialized_len),
+        EventKind::NodeSucceeded(succeeded) => succeeded.output.as_ref().map_or(0, serialized_len),
+        EventKind::RunSucceeded(succeeded) => succeeded.output.as_ref().map_or(0, serialized_len),
+        EventKind::NodeRecovered(recovered) => recovered.output.as_ref().map_or(0, serialized_len),
+        _ => 0,
+    }
 }
 
 /// 输出值的序列化字节数；序列化失败按 0 计（与 `project` 的失败路径分开）。
@@ -660,6 +706,9 @@ mod tests {
                 node: node.into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )
@@ -730,6 +779,9 @@ mod tests {
                 node: "n0".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )
@@ -804,6 +856,79 @@ mod tests {
             .read_blob_value("run-out", &blob)
             .expect("读回 run 输出");
         assert_eq!(value["pad"].as_str().map(str::len), Some(20 * 1024));
+        assert_eq!(log.inline_bytes, view.inline_output_bytes());
+    }
+
+    /// 节点输入超过单条事件上限时与输出同一套投影：完整值进 blob，事件只留
+    /// 引用 + preview；重开 run 后仍能读回。
+    #[test]
+    fn an_oversized_node_input_becomes_a_blob_and_replays() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        let mut log = RunLog::create(&store, "run-input", queued(), AT).expect("create");
+        log.append(EventKind::RunStarted, AT).expect("run.started");
+        let input = serde_json::json!({"pad": "x".repeat(70 * 1024)});
+        log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: "t".into(),
+                attempt: 1,
+                admission: None,
+                input: Some(input.clone()),
+                input_blob: None,
+                input_preview: None,
+            }),
+            AT,
+        )
+        .expect("node.started");
+
+        let node = &log.view().nodes["t"];
+        assert!(node.input.is_none(), "放不进事件时不应内联输入");
+        let blob = node.input_blob.clone().expect("input blob");
+        assert!(node.input_preview.is_some(), "blob 投影要留 preview");
+        assert_eq!(
+            store.read_blob_value("run-input", &blob).expect("读回输入"),
+            input
+        );
+
+        drop(log);
+        let reopened = RunLog::open(&store, "run-input").expect("reopen");
+        assert_eq!(reopened.view().nodes["t"].input_blob, Some(blob));
+    }
+
+    /// 视图总预算把节点输入和输出算在一起：前两个输入内联，第三个转 blob。
+    #[test]
+    fn node_inputs_share_the_view_inline_budget() {
+        let dir = TempDir::new();
+        let store = JournalStore::new(
+            &dir.0,
+            JournalConfig {
+                max_event_bytes: 2 * 1024 * 1024,
+                output_inline_bytes: 2 * 1024 * 1024,
+                ..JournalConfig::default()
+            },
+        );
+        let mut log = RunLog::create(&store, "run-budget", queued(), AT).expect("create");
+        log.append(EventKind::RunStarted, AT).expect("run.started");
+        for index in 0..3 {
+            log.append(
+                EventKind::NodeStarted(NodeStarted {
+                    node: format!("n{index}"),
+                    attempt: 1,
+                    admission: None,
+                    input: Some(serde_json::json!({"pad": "x".repeat(200 * 1024)})),
+                    input_blob: None,
+                    input_preview: None,
+                }),
+                AT,
+            )
+            .expect("node.started");
+        }
+        let view = log.view();
+        assert!(view.nodes["n0"].input.is_some(), "第一个输入应内联");
+        assert!(view.nodes["n1"].input.is_some(), "第二个输入应内联");
+        assert!(view.nodes["n2"].input.is_none(), "第三个输入超过视图预算");
+        assert!(view.nodes["n2"].input_blob.is_some());
+        assert!(view.inline_output_bytes() <= VIEW_INLINE_BUDGET_BYTES);
         assert_eq!(log.inline_bytes, view.inline_output_bytes());
     }
 

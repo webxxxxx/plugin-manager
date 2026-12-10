@@ -113,11 +113,12 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 - 每条 run 一个或多个 append-only 事件段（`<data>/run/flow/<run>.journal.<seq>.jsonl`），
   加 `<run>.journal.meta` 与 `<run>.snapshot.<seq>.json`；单条事件上限由
   `flow_journal_max_event_bytes` 配置（默认 64 KiB，run 创建时写进 meta）。
-- 输出 blob 投影（#798）：`node.succeeded` / `run.succeeded` 的输出序列化后超过
-  `flow_output_inline_bytes`（默认 8 KiB，0 = 一律 blob）时，完整值先写成内容寻址
-  blob `<data>/run/flow/<run>/blobs/<sha256 hex>`（临时文件 + fsync + rename，
+- 大对象 blob 投影（#798 / #897）：`node.started` 的输入、`node.succeeded` /
+  `run.succeeded` 的输出序列化后超过 `flow_output_inline_bytes`（默认 8 KiB，
+  0 = 一律 blob）时，完整值先写成内容寻址 blob
+  `<data>/run/flow/<run>/blobs/<sha256 hex>`（临时文件 + fsync + rename，
   Unix 同时 fsync 目录，与 journal 自身同一落盘强度）；事件与 run 视图只留
-  `blob: {id, bytes}` + preview（默认前 8 KiB），未超限仍内联成 `output`。
+  `blob: {id, bytes}` + preview（默认前 8 KiB），未超限仍内联成 `input` / `output`。
 - 内联还要装得进单事件上限：`flow_output_inline_bytes` 与
   `flow_journal_max_event_bytes` 互相独立，投影按真实序列化后的事件判断，
   放不下就改走 blob，preview 也按该上限收缩；不会写出 writer 拒绝的事件。
@@ -188,7 +189,7 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `flow_journal_max_bytes` | 单 run 保留段字节上限（0 = 不限；只算 segments） |
 | `flow_journal_on_exceed` | 超限动作：`pause`（默认，停在安全边界等 `flow.runs.compact`）/ `compact` / `fail`（终态失败，class=`limit`，保留现场） |
 | `flow_journal_max_event_bytes` | 单条 journal 事件的序列化字节上限（默认 64 KiB；大输出走 blob，一般不必调高）；内联投影也受它约束 |
-| `flow_output_inline_bytes` | 输出内联上限（默认 8192；0 = 一律 blob；上限 1 MiB）；超过就写 blob，事件/视图只留引用 + preview；与单事件上限谁先到谁生效 |
+| `flow_output_inline_bytes` | 输入/输出内联上限（默认 8192；0 = 一律 blob；上限 1 MiB）；节点输入与节点/run 输出超过就写 blob，事件/视图只留引用 + preview；与单事件上限谁先到谁生效 |
 | `flow_eval_max_ops` | 一次表达式求值的步数上限（默认 100000） |
 | `flow_eval_max_collection_items` | `$split`/`$map`/`$filter`/`$reduce`/`$flatten`/`$join` 单次集合项数上限（默认 1000） |
 | `flow_eval_max_reduce_bytes` | `$reduce` 累加值的序列化字节上限（默认 1 MiB） |

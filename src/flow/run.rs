@@ -96,6 +96,15 @@ pub struct NodeView {
     pub state: NodeState,
     /// 已经开始的尝试次数。
     pub attempts: u32,
+    /// 这一轮派发实际收到的输入；blob 投影时是 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    /// 输入超过内联预算时的 blob 引用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_blob: Option<BlobRef>,
+    /// blob 投影时的输入预览。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_preview: Option<String>,
     /// 未超内联上限时的完整输出；blob 投影时是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
@@ -331,15 +340,14 @@ impl RunView {
         self.wait_id = None;
     }
 
-    /// 视图里内联输出的序列化字节数；[`VIEW_INLINE_BUDGET_BYTES`] 是它的上限。
+    /// 视图里内联输入/输出的序列化字节数；[`VIEW_INLINE_BUDGET_BYTES`] 是它的上限。
     pub fn inline_output_bytes(&self) -> usize {
         fn len(value: &Value) -> usize {
             serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
         }
         self.nodes
             .values()
-            .filter_map(|node| node.output.as_ref())
-            .map(len)
+            .map(|node| node.input.as_ref().map_or(0, len) + node.output.as_ref().map_or(0, len))
             .sum::<usize>()
             + self.output.as_ref().map_or(0, len)
     }

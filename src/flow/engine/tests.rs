@@ -314,6 +314,47 @@ fn the_same_ir_runs_against_a_different_provider_unchanged() {
 }
 
 #[test]
+fn node_started_carries_the_task_input_the_provider_receives() {
+    let (doc, plan) = doc(
+        json!([{
+            "id": "t",
+            "kind": "task",
+            "uses": "echo@1",
+            "in": {"order": {"$from": "/input/order"}}
+        }]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let input = json!({"order": "ord-9"});
+    let mut log = run_log(&store, input, Some(bindings(&[("echo@1", "test:echo")])));
+    let provider = ScriptedProvider::replying(
+        decl("test:echo", "echo@1", Effect::Read, true, false),
+        json!({"ok": true}),
+    );
+    let calls = provider.calls();
+    let mut set = ProviderSet::new();
+    set.insert(provider);
+    let mut clock = FakeClock::new(AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("run");
+
+    let expected = json!({"order": "ord-9"});
+    assert_eq!(view.nodes["t"].input, Some(expected.clone()));
+    assert_eq!(calls.borrow().as_slice(), std::slice::from_ref(&expected));
+
+    // journal 里的 node.started 也带同一份输入，重放结果一致。
+    let events = store.read("r-1").expect("read").events;
+    let started = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventKind::NodeStarted(started) if started.node == "t" => Some(started),
+            _ => None,
+        })
+        .expect("node.started");
+    assert_eq!(started.input, Some(expected));
+}
+
+#[test]
 fn a_transient_failure_is_retried_until_success() {
     let (doc, plan) = doc(
         json!([{
@@ -740,6 +781,9 @@ fn bound_and_in_flight(store: &JournalStore, provider: &str, effect: Effect, ide
             node: "t".into(),
             attempt: 1,
             admission: None,
+            input: None,
+            input_blob: None,
+            input_preview: None,
         }),
         AT,
     )
@@ -814,6 +858,9 @@ fn a_crash_from_before_binding_resolution_is_rejected() {
                 node: "t".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )
@@ -1104,6 +1151,9 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
                 node: "t".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )
@@ -1126,6 +1176,9 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
                 node: "t".into(),
                 attempt: 2,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )

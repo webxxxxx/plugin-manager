@@ -57,6 +57,9 @@ fn a_terminal_child_is_reattached_and_settles_the_parent() {
                 node: "s".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )
@@ -130,6 +133,9 @@ fn a_live_child_is_reattached_and_keeps_the_pause_routing() {
                 node: "s".into(),
                 attempt: 1,
                 admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
             }),
             AT,
         )

@@ -261,6 +261,16 @@ pub struct NodeStarted {
     /// 准入记录：join 模式与每条入边的 on/when/armed（IR 规格 §6）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<Value>,
+    /// 这一轮派发实际收到的输入（task 是 `in` 映射的求值结果，subflow 是
+    /// `in` 的值）。超过内联预算时这里是 `None`，完整值在 [`BlobRef`] 里。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    /// 输入超过内联预算时的 blob 引用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_blob: Option<BlobRef>,
+    /// blob 投影时的输入预览（完整序列化文本的前 8 KiB）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_preview: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

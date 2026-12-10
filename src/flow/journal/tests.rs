@@ -60,6 +60,9 @@ fn node_started(node: &str) -> EventKind {
         node: node.into(),
         attempt: 1,
         admission: None,
+        input: None,
+        input_blob: None,
+        input_preview: None,
     })
 }
 
