@@ -5771,6 +5771,26 @@ const CHECKS = [
     },
   },
   {
+    id: "a-list-row-is-never-an-unchanged-projection",
+    run(page) {
+      // 运行记录的行是列表投影（没有 nodes）：打开图的第一帧不能因为
+      // last_seq 相同就跳过渲染，否则画布停在全灰（#912）。
+      for (const name of ["refreshRunGraph", "refreshRunDialog"]) {
+        const body = functionBody(page, name);
+        if (!body.includes("previous.nodes &&")) {
+          throw new Error(name + " treats a list row as a complete projection");
+        }
+      }
+      return "list rows never count as an unchanged projection";
+    },
+    mutate(page) {
+      return page.replace(
+        "    const unchanged = previous &&\n      previous.nodes &&\n      previous.last_seq === run.last_seq &&",
+        "    const unchanged = previous &&\n      previous.last_seq === run.last_seq &&",
+      );
+    },
+  },
+  {
     id: "run-detail-poll-does-not-clear-the-form",
     run(page) {
       const refresh = functionBody(page, "refreshRunDialog");
