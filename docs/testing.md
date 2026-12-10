@@ -72,7 +72,7 @@ MCP 不是 W3C，不要用 WPT 套；官方 SDK + 规范逐条向量就是这一
 
 ## 4. 内存预算、形状与 `svcd.conf` 边界
 
-`MEM_LEVEL=low|middle|high` 现在是**编译期预算上限**（128 MiB / 512 MiB / 8 GiB，只收紧），`svcd.conf` 的 `mem_budget_bytes` / `mem_budget_percent` / `workload` 与其余键是运行期输入；显式 `mem_budget_bytes` 与 `mem_budget_percent`（可用内存的百分比，解析成字节后同样只受上限约束）按原值生效，`auto` 才受 64 MiB 下限与量化台阶约束；派生全部落在 [limits.rs](../src/platform/limits.rs)，探测落在 [resources.rs](../src/platform/resources.rs)。测试分五段：
+`MEM_LEVEL=low|middle|high` 是**编译期预算上限**（128 MiB / 512 MiB / 8 GiB，只收紧），但按 ADR-0066 **只约束 edge 档**：pc/server 的上限是运行时事实「可用内存 − 保留」（pc 留 25%、server 留 50%，provisional），探测不到内存时退回编译期上限。`svcd.conf` 的 `mem_budget_bytes` / `mem_budget_percent` / `workload` / `profile` 与其余键是运行期输入；显式 `mem_budget_bytes` 与 `mem_budget_percent`（可用内存的百分比，解析成字节后同样只受上限约束）按原值生效，`auto` 才受 64 MiB 下限与量化台阶约束；派生全部落在 [limits.rs](../src/platform/limits.rs)，探测落在 [resources.rs](../src/platform/resources.rs)。测试分五段：
 
 1. **档位矩阵**：CI 用 `low/middle/high` 各编译并跑 `limits::tests`
    （`cargo test --bin svcd platform::limits`）。断言的是不变量恒成立或启动被拒，
@@ -91,8 +91,8 @@ MCP 不是 W3C，不要用 WPT 套；官方 SDK + 规范逐条向量就是这一
      同量级（比值 1/4..4），偏差在测试里逐条记录。
    - `a_maxed_out_legal_configuration_is_shrunk_until_the_invariant_holds` /
      `a_configuration_that_cannot_fit_is_refused_with_the_terms`：收缩顺序与拒绝启动。
-   - `the_build_cap_only_tightens_the_budget`：任意注入 profile 与任意文档都不能把预算推过
-     编译期上限——这条不依赖机器，是保留 `MEM_LEVEL` 成上限的直接收益。
+   - `the_build_cap_only_tightens_the_budget`：显式 `profile = edge` 时任意文档都不能把预算推过
+     编译期上限；pc/server 改由「可用内存 − 保留」夹取并记 `memory-limit`（ADR-0066）。
 4. **平台补充分测**：Linux `/proc/meminfo` + cgroup v2（`memory.max` 为 `max` 时忽略、
    v1 层级忽略）与 Windows `GlobalMemoryStatusEx` 各一条，只验证取数正确，不替代主路径。
 5. **端到端**：`tests/daemon.rs` 的 sandbox 启动真实 daemon，读 `run/resources/startup.json`

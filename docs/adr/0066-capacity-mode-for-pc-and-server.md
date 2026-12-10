@@ -48,10 +48,13 @@ Proposed（2026-12-11）。待实现。P1（安装包 ≤ 安装开始时可用�
 
 - 解析顺序改成：**先算不带 cap 的 auto 预算**（25% 可用内存、量化）→ 用显式
   `profile` 或由该预算推导档位 → **只有 edge** 套 `MEM_LEVEL`。
-- pc/server 的预算上限改为运行时事实：`可用内存 − 保留`；保留比例是待校准值
-  （provisional：pc 取 `max(25% 可用, 1 GiB)`，server 取 `max(50% 可用, 2 GiB)`）。
+- pc/server 的预算上限改为运行时事实：`可用内存 − 保留`，保留量取可用内存的
+  25%（pc）/ 50%（server），这是 provisional 值；探测不到内存时退回编译期上限
+  （没有依据的预算不放行）。
   显式写了更大的 `mem_budget_bytes` 也被这条夹住，并记一条 `memory-limit` 覆盖
   说明，而不是让不变式证明一个物理上放不下的数。
+  （初稿给保留量加了 `max(…, 1 GiB)` 的绝对值下限，实测在 1 GiB 机器上会把上限
+  压到 0；已去掉，见 Open questions 的校准项。）
 - 受限构建（`MEM_LEVEL=low|middle`）在生成配置时写入 `profile = edge`，让构建
   承诺与部署声明对齐；不靠「内存恰好小于 256 MiB」来猜它是不是嵌入式。
 

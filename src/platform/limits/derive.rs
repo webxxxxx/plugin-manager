@@ -28,11 +28,24 @@ pub fn derive(settings: &settings::Settings) -> Derived {
 ///
 /// Pure: same document plus same profile, same result (user story 14).
 pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> Derived {
+    // 档位可能由预算推导，而预算的 cap 又取决于档位（ADR-0066）：先按「不夹
+    // cap」的预算定档，再按档位决定 cap，最后用 cap 重算预算。
+    let uncapped = budget(
+        settings.mem_budget_bytes,
+        settings.mem_budget_percent,
+        profile,
+        u64::MAX,
+    );
+    let deployment = settings
+        .profile
+        .unwrap_or_else(|| DeploymentProfile::from_budget(uncapped.quantized));
+    // 编译期上限只约束嵌入式；pc/server 的上限是「可用内存 − 保留」这条运行时事实。
+    let cap = deployment_cap(deployment, profile);
     let budget = budget(
         settings.mem_budget_bytes,
         settings.mem_budget_percent,
         profile,
-        BUDGET_CAP,
+        cap,
     );
     let workload = settings
         .workload
@@ -43,17 +56,22 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
     };
 
     let mut notes = Vec::new();
+    let clipped = |requested: u64| -> Option<OverrideReason> {
+        if requested <= cap {
+            return None;
+        }
+        Some(if cap == BUDGET_CAP {
+            OverrideReason::BuildCap
+        } else {
+            OverrideReason::MemoryLimit
+        })
+    };
     // The ceiling still tightens an explicit number; the floor and the
     // quantization step apply to `auto` only, so there is no below-floor
     // rewrite of `mem_budget_bytes` to report here.
     if let Some(configured) = settings.mem_budget_bytes {
-        if configured > BUDGET_CAP {
-            notes.push(Override::new(
-                "mem_budget_bytes",
-                configured,
-                BUDGET_CAP,
-                OverrideReason::BuildCap,
-            ));
+        if let Some(reason) = clipped(configured) {
+            notes.push(Override::new("mem_budget_bytes", configured, cap, reason));
         }
     }
     // A percentage is resolved against the probe before the ceiling can tighten
@@ -63,13 +81,13 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
         let requested = profile
             .available_memory
             .map(|available| available.saturating_mul(percent as u64) / 100)
-            .unwrap_or(BUDGET_CAP);
-        if requested > BUDGET_CAP {
+            .unwrap_or(cap);
+        if let Some(reason) = clipped(requested) {
             notes.push(Override::new(
                 "mem_budget_percent",
                 percent as u64,
-                BUDGET_CAP,
-                OverrideReason::BuildCap,
+                cap,
+                reason,
             ));
         }
     }
@@ -83,11 +101,8 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
     solve_connections(&mut limits, budget.quantized, settings);
     let refusal = apply_invariant(&mut limits, budget.quantized, &mut notes);
     let worst_case = limits.worst_case_bytes();
-    // 部署档：未配置时按内存预算推导；档位上限只夹取 flow 预算，不动内存预算
-    // 本身（那是 ADR-0026 的账）。每次夹取记一条 `profile-cap` 覆盖说明。
-    let deployment = settings
-        .profile
-        .unwrap_or_else(|| DeploymentProfile::from_budget(budget.quantized));
+    // 档位上限只夹取 flow 预算，不动内存预算本身（那是 ADR-0026 的账）；
+    // 每次夹取记一条 `profile-cap` 覆盖说明。
     let caps = Caps::for_budget(deployment, budget.quantized);
     let (flow, clips) = caps.derive_flow(settings);
     notes.extend(clips);
@@ -106,6 +121,27 @@ pub fn derive_with(settings: &settings::Settings, profile: &ResourceProfile) -> 
             refusal,
         },
     }
+}
+
+/// 这个档位允许的预算上限。
+///
+/// edge 继续被编译期 `MEM_LEVEL` 夹住（那是发给受限 SKU 的承诺）；pc/server 的
+/// 上限是运行时事实「可用内存 − 保留」，保留比例是 provisional 值，等基准校准
+/// （ADR-0066）。
+fn deployment_cap(deployment: DeploymentProfile, profile: &ResourceProfile) -> u64 {
+    let Some(available) = profile.available_memory else {
+        // 量不到内存时没有运行时上限可算；退回编译期上限，而不是放行一个
+        // 没有依据的预算。
+        return BUDGET_CAP;
+    };
+    let reserve = match deployment {
+        DeploymentProfile::Edge => return BUDGET_CAP,
+        // pc 留 25%、server 留 50%（provisional，ADR-0066）。不设绝对值下限：
+        // 小内存机器上 `max(25% 可用, 1 GiB)` 会把上限压到 0。
+        DeploymentProfile::Pc => available / 4,
+        DeploymentProfile::Server => available / 2,
+    };
+    available.saturating_sub(reserve)
 }
 
 /// The limits an unconfigured process would run with. Unit tests use this
