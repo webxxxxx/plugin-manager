@@ -81,10 +81,18 @@ Proposed（2026-12-11）。待实现。P1（安装包 ≤ 安装开始时可用�
   不把它压到 4 KiB：那只多出约 24 KiB/连接，而 pc/server 的连接数本来就被 4096
   天花板截住，换来的是每次写多几倍 syscall。
 - 功能性约束：`max_complete_body` 不是「内存阈值」，而是 `Body::Complete` 路由的
-  **硬上限**（现在只有 blob / file 分片上传的 `complete`，body 是分片清单）。
-  16 KiB 会在「512 MiB 文件按 1 MiB 分片」时直接 413（清单约 40 KiB）；64 KiB 够
-  到约 650 个分片。更大的清单需要改动路由的 body 策略（见 Open questions），不是
-  把连接预留放大。
+  **硬上限**。它现在唯一的使用者是 blob / file 分片上传的 `complete`（body 是分片
+  清单），所以 64 KiB 不能直接套上去：16 GiB 文件按 1 MiB 分片时清单可达约 1 MB。
+- **分片清单改走 `Body::Json`**：blob / file 的 `complete` 本来就是 JSON
+  （`{"parts":[{"partNumber","etag"}]}`），把它从 `Body::Complete` 换成 `Body::Json`，
+  上限就是 `max_json_body`（预算 1/2048，4 KiB–64 MiB）：
+  - 预算 ≥2 GiB 时 ≥1 MiB，10,000 个分片的清单（约 1 MB）放得下；
+  - 512 MiB 预算的 PC 上是 256 KiB，需要分片 ≥8 MiB（16 GiB → 2048 片 ≈ 200 KB）；
+  - 仍不够时显式调大 `max_json_body`（它是策略值，不按连接数计费）。
+  这样 `max_complete_body` 留在 64 KiB 服务并发，而不是被迫放大去接清单。
+- 两个 `complete` 路由改走 JSON 之后，`Body::Complete` 策略没有使用者，应删除；
+  `max_complete_body` 保留为**不变式的缓冲体上界**（JSON 上限在每个形状下都
+  ≤ 它，所以它仍然覆盖所有缓冲请求体），不再对应某条路由。
 - `max_json_body`（预算 1/2048，4 KiB–64 MiB）与 `max_body`（wire 上限）**不参与**
   容量模式的下调：JSON API 的请求体（flow 定义、设置）走它们，与每连接预留无关。
 - 4096 天花板在约 344–400 MiB 预算处先触顶；**抬天花板是独立决定**（fd / epoll /
@@ -148,12 +156,18 @@ Proposed（2026-12-11）。待实现。P1（安装包 ≤ 安装开始时可用�
   写进启动报告的覆盖说明。
 - 测试面：`limits` 派生矩阵、`profile` 推导、`svc config tune` 输出、HTTP 并发
   基准；edge 的现有断言保持不变，作为「没改坏」的证据。
+- 路由面：`routes.rs` 里 `BlobComplete` / `FileComplete` 的 body 策略从
+  `Complete` 改为 `Json`，`Body::Complete` 删除；blob / file 的分片上传测试
+  （含「大量分片」的清单）要补一条超过 64 KiB 的用例，证明它不再被
+  `max_complete_body` 挡住。
 
 ## Open questions
 
 - pc/server 的保留比例与最小值（provisional，待基准校准）。
 - 4096 连接天花板的验证与是否抬（fd / epoll / Windows IOCP 各自的上限）。
 - `blocking_threads` 上限 16 与核数的关系；单线程 server loop 是否成为下一个瓶颈。
-- blob / file 的 `complete` 是否从 `Body::Complete` 改成按月预算缩放的上限
-  （它本来就是 JSON），好让 `max_complete_body` 稳定停在 64 KiB。
+- 不变式对「缓冲请求体」的计费只算 `max_complete_body × 连接数`；JSON body 的驻留
+  实际受「工作线程池里同时在飞的请求数」约束，不与连接数成比例。把分片清单挪到
+  JSON 之后这条欠账更明显，应单独开票修正（所有 JSON 路由都受影响，不是本 ADR
+  引入的）。
 - 基准跑在哪些机器上、通过线怎么定（当前仓库的 perf 文档只覆盖 flow）。
