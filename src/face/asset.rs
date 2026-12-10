@@ -62,7 +62,7 @@ impl AssetStream {
         let Some((path, metadata)) = webui::resolve_asset(assets, sub, headers) else {
             return AssetStream::error(404, "not_found", "not found");
         };
-        AssetStream::file(headers, &path, &metadata, Some(base), false)
+        AssetStream::file(headers, &path, &metadata, Some(base), false, None, None)
     }
 
     /// One file from the configured static-site root. The static site does not
@@ -73,8 +73,18 @@ impl AssetStream {
         path: &Path,
         metadata: &fs::Metadata,
         head_only: bool,
+        content_encoding: Option<&str>,
+        mime_override: Option<&str>,
     ) -> AssetStream {
-        AssetStream::file(headers, path, metadata, None, head_only)
+        AssetStream::file(
+            headers,
+            path,
+            metadata,
+            None,
+            head_only,
+            content_encoding,
+            mime_override,
+        )
     }
 
     /// 内容寻址的输出 blob（#798）：固定 `application/json`、`no-store`，
@@ -150,8 +160,10 @@ impl AssetStream {
         metadata: &fs::Metadata,
         base: Option<&str>,
         head_only: bool,
+        content_encoding: Option<&str>,
+        mime_override: Option<&str>,
     ) -> AssetStream {
-        let mime = http::content_type(&path.to_string_lossy());
+        let mime = mime_override.unwrap_or_else(|| http::content_type(&path.to_string_lossy()));
         let mut file = match fs::File::open(path) {
             Ok(file) => file,
             Err(error) => {
@@ -159,11 +171,16 @@ impl AssetStream {
             }
         };
         let validators = webui::asset_validators(metadata, http::header(headers, "if-none-match"));
+        let mut response_headers = validators.headers().to_vec();
+        if let Some(encoding) = content_encoding {
+            response_headers.push(("Content-Encoding".to_string(), encoding.to_string()));
+            response_headers.push(("Vary".to_string(), "Accept-Encoding".to_string()));
+        }
         if validators.matches_if_none_match() {
             return AssetStream::response(http::response_with_headers(
                 304,
                 mime,
-                validators.headers(),
+                &response_headers,
                 b"",
             ));
         }
@@ -185,7 +202,7 @@ impl AssetStream {
                 // `injected` already contains the file's first `offset` bytes,
                 // so the remainder is `length - offset`; do not count them twice.
                 let body_len = length + injected.len() as u64 - offset;
-                let mut head = http::response_head(200, mime, validators.headers(), body_len);
+                let mut head = http::response_head(200, mime, &response_headers, body_len);
                 head.extend_from_slice(&injected);
                 if offset >= length {
                     return AssetStream::response(head);
@@ -201,7 +218,7 @@ impl AssetStream {
                 };
             }
         }
-        let head = http::response_head(200, mime, validators.headers(), length);
+        let head = http::response_head(200, mime, &response_headers, length);
         if length == 0 || head_only {
             // No file bytes to hand over; the head is the whole response.
             return AssetStream::response(head);

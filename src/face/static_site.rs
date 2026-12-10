@@ -75,12 +75,26 @@ pub(crate) fn exchange(
         return Err(not_found());
     };
     match resolve(root, path_only(&head.path)) {
-        Target::File(path, metadata) => Ok(Exchange::Stream(Box::new(AssetStream::static_file(
-            &head.headers,
-            &path,
-            &metadata,
-            head.method == "HEAD",
-        )))),
+        Target::File(path, metadata) => {
+            let mime = http::content_type(&path.to_string_lossy());
+            let compressed = if accepts_gzip(&head.headers) {
+                gzip_variant(&path)
+            } else {
+                None
+            };
+            let (path, metadata, encoding) = match compressed {
+                Some((path, metadata)) => (path, metadata, Some("gzip")),
+                None => (path, metadata, None),
+            };
+            Ok(Exchange::Stream(Box::new(AssetStream::static_file(
+                &head.headers,
+                &path,
+                &metadata,
+                head.method == "HEAD",
+                encoding,
+                Some(&mime),
+            ))))
+        }
         Target::Directory => Err(redirect(&slash_location(&head.path))),
         Target::Missing => Err(not_found()),
     }
@@ -119,6 +133,23 @@ pub(crate) fn resolve(root: &Path, path: &str) -> Target {
 /// No component may start with a dot: `.git`, `.env` and an operator's editor
 /// backups stay outside the served surface. `.` and `..` never reach here
 /// because `webui::relative_path` rejects them first.
+fn accepts_gzip(headers: &[(String, String)]) -> bool {
+    http::header(headers, "accept-encoding").is_some_and(|value| {
+        value
+            .split(',')
+            .map(str::trim)
+            .any(|coding| coding == "gzip" || coding.starts_with("gzip;"))
+    })
+}
+
+fn gzip_variant(path: &Path) -> Option<(PathBuf, fs::Metadata)> {
+    let mut compressed = path.as_os_str().to_os_string();
+    compressed.push(".gz");
+    let compressed = PathBuf::from(compressed);
+    let metadata = fs::metadata(&compressed).ok()?;
+    metadata.is_file().then_some((compressed, metadata))
+}
+
 fn has_dotfile(relative: &str) -> bool {
     relative.split('/').any(|segment| segment.starts_with('.'))
 }
@@ -161,6 +192,19 @@ mod tests {
             fs::create_dir_all(parent).expect("parent");
         }
         fs::write(path, bytes).expect("write fixture");
+    }
+
+    #[test]
+    fn gzip_variant_is_used_only_when_the_client_accepts_it() {
+        let dir = TempDir::new();
+        write(&dir.0, "app.js", b"raw");
+        write(&dir.0, "app.js.gz", b"gz");
+        let path = dir.0.join("app.js");
+        let variant = gzip_variant(&path).expect("gzip sibling");
+        assert_eq!(variant.0, dir.0.join("app.js.gz"));
+        assert!(accepts_gzip(&[("Accept-Encoding".into(), "br, gzip".into())]));
+        assert!(!accepts_gzip(&[("Accept-Encoding".into(), "br".into())]));
+        assert!(!accepts_gzip(&[]));
     }
 
     #[test]
