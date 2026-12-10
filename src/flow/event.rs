@@ -271,6 +271,19 @@ pub struct NodeStarted {
     /// blob 投影时的输入预览（完整序列化文本的前 8 KiB）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_preview: Option<String>,
+    /// 派发时的求值上下文：`{"frame": …, "item": …, "index": …}`，有几个记几个。
+    ///
+    /// `value` / `wait` / `human` / `region` 没有 `in`，它们读到的就是这几个根；
+    /// 记下来运行图才能显示真实的 `/frame/input`、`/item`、`/index`，而不是等
+    /// 节点输出被保留策略删掉后再去猜（#903 / #913）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Value>,
+    /// 上下文超过内联预算时的 blob 引用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_blob: Option<BlobRef>,
+    /// blob 投影时的上下文预览。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_preview: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -738,6 +738,9 @@ fn a_prefixed_retry_safe_in_flight_can_resume() {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )

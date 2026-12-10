@@ -362,6 +362,9 @@ mod tests {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )

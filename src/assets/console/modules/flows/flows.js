@@ -1825,8 +1825,9 @@ function inputTabBody(container, run, nodeId, node, definition) {
     return;
   }
   const view = runGraphView();
+  // journal 现在记了派发时的上下文（#913），面板优先用它解析 /frame、/item、/index。
   const collected = window.FlowRunCanvas.inputSources(
-    run, definition, view.path, view.iteration, definitionNode);
+    run, definition, view.path, view.iteration, definitionNode, node);
   if (kind === 'value') {
     container.appendChild(flowEl('p', 'frg-note', '该节点没有输入映射：它按 out 读取上游的值，结果就是「输出」。'));
   } else if (kind === 'wait') {

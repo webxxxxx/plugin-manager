@@ -12,11 +12,13 @@ use serde_json::Value;
 use crate::platform::clock::iso8601;
 
 use super::event::{
-    preview_text_within, BlobRef, Event, EventKind, NodeRecovered, NodeStarted, NodeSucceeded,
-    RecoveryAction, RunQueued, RunSucceeded, PREVIEW_BYTES,
+    preview_text_within, BlobRef, Event, EventKind, NodeRecovered, NodeSucceeded, RecoveryAction,
+    RunQueued, RunSucceeded, PREVIEW_BYTES,
 };
 use super::journal::{Boundary, Error as JournalError, JournalRead, JournalStore, JournalWriter};
 use super::run::{apply, NodeView, ProjectionError, RunView, VIEW_INLINE_BUDGET_BYTES};
+
+mod started;
 
 /// journal 写入与投影错误的合并类型。
 pub enum LogError {
@@ -398,7 +400,7 @@ fn project(
 ) -> Result<EventKind, LogError> {
     match kind {
         EventKind::NodeStarted(started) => {
-            project_node_started(started, store, run, inline_limit, view_remaining, envelope)
+            started::project(started, store, run, inline_limit, view_remaining, envelope)
         }
         EventKind::NodeSucceeded(succeeded) => project_node_succeeded(
             succeeded,
@@ -426,44 +428,6 @@ fn project(
         ),
         other => Ok(other),
     }
-}
-
-fn project_node_started(
-    mut started: NodeStarted,
-    store: &JournalStore,
-    run: &str,
-    inline_limit: usize,
-    view_remaining: usize,
-    envelope: &Envelope<'_>,
-) -> Result<EventKind, LogError> {
-    let Some(input) = started.input.take() else {
-        return Ok(EventKind::NodeStarted(started));
-    };
-    let bytes = serialize(&input)?;
-    if inline_limit != 0 && bytes.len() <= inline_limit.min(view_remaining) {
-        started.input = Some(input);
-        let kind = EventKind::NodeStarted(started);
-        if envelope.fits(&kind) {
-            return Ok(kind);
-        }
-        let EventKind::NodeStarted(mut started) = kind else {
-            unreachable!("刚装好的就是 node.started 事件");
-        };
-        // 内联放不下：完整值已经写成 blob，事件里不能再带一份 input。
-        started.input = None;
-        return blob_kind(store, run, &bytes, envelope, |blob, preview| {
-            let mut candidate = started.clone();
-            candidate.input_blob = Some(blob.clone());
-            candidate.input_preview = preview.map(str::to_string);
-            EventKind::NodeStarted(candidate)
-        });
-    }
-    blob_kind(store, run, &bytes, envelope, |blob, preview| {
-        let mut candidate = started.clone();
-        candidate.input_blob = Some(blob.clone());
-        candidate.input_preview = preview.map(str::to_string);
-        EventKind::NodeStarted(candidate)
-    })
 }
 
 fn project_node_succeeded(
@@ -709,6 +673,9 @@ mod tests {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
@@ -725,6 +692,57 @@ mod tests {
             AT,
         )
         .expect("node.succeeded");
+    }
+
+    /// 派发上下文和输入走同一套预算（#913）：小的一起内联，大的那份转 blob，
+    /// 视图里 `frame` 变成 `None` 但保留 blob 引用与预览。
+    #[test]
+    fn the_dispatch_context_is_inlined_or_spilled_like_the_input() {
+        let dir = TempDir::new();
+        let store = store(&dir);
+        let mut log = RunLog::create(&store, "run-1", queued(), AT).expect("create");
+        log.append(EventKind::RunStarted, AT).expect("run.started");
+        log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: "small".into(),
+                attempt: 1,
+                admission: None,
+                input: Some(serde_json::json!({"a": 1})),
+                input_blob: None,
+                input_preview: None,
+                frame: Some(serde_json::json!({"item": 3, "index": 0})),
+                frame_blob: None,
+                frame_preview: None,
+            }),
+            AT,
+        )
+        .expect("node.started");
+        let node = &log.view().nodes["small"];
+        assert_eq!(node.input, Some(serde_json::json!({"a": 1})));
+        assert_eq!(node.frame, Some(serde_json::json!({"item": 3, "index": 0})));
+
+        // `numbers` 那种迭代输入会到几 MB：超过单节点内联上限就写 blob。
+        let big = serde_json::json!({"text": "x".repeat(2 * 1024 * 1024)});
+        log.append(
+            EventKind::NodeStarted(NodeStarted {
+                node: "big".into(),
+                attempt: 1,
+                admission: None,
+                input: None,
+                input_blob: None,
+                input_preview: None,
+                frame: Some(big.clone()),
+                frame_blob: None,
+                frame_preview: None,
+            }),
+            AT,
+        )
+        .expect("node.started");
+        let node = &log.view().nodes["big"];
+        assert!(node.frame.is_none(), "大上下文应转 blob");
+        let blob = node.frame_blob.clone().expect("blob");
+        assert!(node.frame_preview.as_ref().is_some_and(|p| !p.is_empty()));
+        assert_eq!(store.read_blob_value("run-1", &blob).expect("读回"), big);
     }
 
     /// 单个输出没到内联上限，但视图总量超预算：后面的转 blob，重开接上账。
@@ -785,6 +803,9 @@ mod tests {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
@@ -879,6 +900,9 @@ mod tests {
                 input: Some(input.clone()),
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
@@ -921,6 +945,9 @@ mod tests {
                     input: Some(serde_json::json!({"pad": "x".repeat(200 * 1024)})),
                     input_blob: None,
                     input_preview: None,
+                    frame: None,
+                    frame_blob: None,
+                    frame_preview: None,
                 }),
                 AT,
             )

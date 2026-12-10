@@ -784,6 +784,9 @@ fn bound_and_in_flight(store: &JournalStore, provider: &str, effect: Effect, ide
             input: None,
             input_blob: None,
             input_preview: None,
+            frame: None,
+            frame_blob: None,
+            frame_preview: None,
         }),
         AT,
     )
@@ -861,6 +864,9 @@ fn a_crash_from_before_binding_resolution_is_rejected() {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
@@ -1229,6 +1235,9 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
@@ -1254,6 +1263,9 @@ fn a_recovery_redispatch_does_not_reset_the_retry_budget() {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )

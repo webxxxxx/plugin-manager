@@ -60,6 +60,9 @@ fn a_terminal_child_is_reattached_and_settles_the_parent() {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
@@ -136,6 +139,9 @@ fn a_live_child_is_reattached_and_keeps_the_pause_routing() {
                 input: None,
                 input_blob: None,
                 input_preview: None,
+                frame: None,
+                frame_blob: None,
+                frame_preview: None,
             }),
             AT,
         )
