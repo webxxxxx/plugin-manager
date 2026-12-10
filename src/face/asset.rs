@@ -62,7 +62,7 @@ impl AssetStream {
         let Some((path, metadata)) = webui::resolve_asset(assets, sub, headers) else {
             return AssetStream::error(404, "not_found", "not found");
         };
-        AssetStream::file(headers, &path, &metadata, Some(base), false, None, None)
+        AssetStream::file(headers, &path, &metadata, Some(base), false, None, None, None)
     }
 
     /// One file from the configured static-site root. The static site does not
@@ -75,6 +75,7 @@ impl AssetStream {
         head_only: bool,
         content_encoding: Option<&str>,
         mime_override: Option<&str>,
+        cache_control: Option<&str>,
     ) -> AssetStream {
         AssetStream::file(
             headers,
@@ -84,6 +85,7 @@ impl AssetStream {
             head_only,
             content_encoding,
             mime_override,
+            cache_control,
         )
     }
 
@@ -162,6 +164,7 @@ impl AssetStream {
         head_only: bool,
         content_encoding: Option<&str>,
         mime_override: Option<&str>,
+        cache_control: Option<&str>,
     ) -> AssetStream {
         let mime = mime_override.unwrap_or_else(|| http::content_type(&path.to_string_lossy()));
         let mut file = match fs::File::open(path) {
@@ -172,6 +175,10 @@ impl AssetStream {
         };
         let validators = webui::asset_validators(metadata, http::header(headers, "if-none-match"));
         let mut response_headers = validators.headers().to_vec();
+        if let Some(cache) = cache_control {
+            response_headers.retain(|(name, _)| !name.eq_ignore_ascii_case("cache-control"));
+            response_headers.push(("Cache-Control".to_string(), cache.to_string()));
+        }
         if let Some(encoding) = content_encoding {
             response_headers.push(("Content-Encoding".to_string(), encoding.to_string()));
             response_headers.push(("Vary".to_string(), "Accept-Encoding".to_string()));

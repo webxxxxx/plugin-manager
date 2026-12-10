@@ -93,6 +93,11 @@ pub(crate) fn exchange(
                 head.method == "HEAD",
                 encoding,
                 Some(&mime),
+                if path.components().any(|part| part.as_os_str() == "assets") {
+                    Some("public, max-age=31536000, immutable")
+                } else {
+                    None
+                },
             ))))
         }
         Target::Directory => Err(redirect(&slash_location(&head.path))),
