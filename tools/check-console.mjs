@@ -5708,6 +5708,91 @@ const CHECKS = [
     },
   },
   {
+    id: "run-graph-count-text-follows-the-termination-condition",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const run = {
+        nodes: { "n#1/x": { state: "succeeded" }, "n#2/x": { state: "succeeded" } },
+      };
+      const byMode = function (node) {
+        const definition = { graph: { nodes: [node], edges: [] } };
+        return {
+          badge: canvas.iterationText(run, definition, [], {}, node),
+          summary: canvas.iterationSummary(run, definition, [], {}, node),
+        };
+      };
+      // until 驱动的循环：max 只是保险，徽标不能再写成分数。
+      const until = byMode({ id: "n", kind: "recursion", mode: "iterate", max: 200, until: { $ge: [1, 2] } });
+      if (until.badge !== "已跑 2 次") {
+        throw new Error("an until loop still prints a fraction: " + until.badge);
+      }
+      if (until.summary.indexOf("上限 200") < 0 || until.summary.indexOf("until") < 0) {
+        throw new Error("the until loop summary lost its limit / end condition: " + until.summary);
+      }
+      // 只有 max 时它确实是进度。
+      const capped = byMode({ id: "n", kind: "recursion", mode: "iterate", max: 5 });
+      if (capped.badge !== "2 / 5") {
+        throw new Error("a max-capped loop lost its progress fraction: " + capped.badge);
+      }
+      // recurse 说深度，max_depth 只在抽屉里。
+      const recurseRun = { nodes: { "d#0/x": { state: "succeeded" }, "d#2/x": { state: "succeeded" } } };
+      const recurseDef = { graph: { nodes: [{ id: "d", kind: "recursion", mode: "recurse", max_depth: 40 }], edges: [] } };
+      const recurse = recurseDef.graph.nodes[0];
+      if (canvas.iterationText(recurseRun, recurseDef, [], {}, recurse) !== "深度 3") {
+        throw new Error("a recurse badge is not the depth");
+      }
+      if (canvas.iterationSummary(recurseRun, recurseDef, [], {}, recurse).indexOf("上限 40 层") < 0) {
+        throw new Error("the recurse summary lost max_depth");
+      }
+      return "the count badge separates until / max / depth";
+    },
+    mutate(page) {
+      return page.replace(
+        "var capped = node.until === undefined || node.until === null;",
+        "var capped = true;",
+      );
+    },
+  },
+  {
+    id: "run-graph-keeps-up-when-the-stream-stalls",
+    run(page) {
+      const poll = functionBody(page, "startRunViewPoll");
+      if (!poll.includes("refreshRunGraph()") || !poll.includes("refreshRunDialog()")) {
+        throw new Error("the fallback poll does not refresh both run views");
+      }
+      const open = functionBody(page, "openRunGraph");
+      if (!open.includes("startRunViewPoll()")) {
+        throw new Error("opening the graph does not start the fallback poll");
+      }
+      const close = functionBody(page, "closeRunGraph");
+      if (!close.includes("stopRunViewPoll()")) {
+        throw new Error("closing the graph does not stop the fallback poll");
+      }
+      const refresh = functionBody(page, "refreshRunGraph");
+      if (!refresh.includes("stopRunViewPoll()")) {
+        throw new Error("a finished run keeps polling");
+      }
+      const pump = functionBody(page, "pumpRunStream");
+      if (!pump.includes("try {") || !pump.includes("handleRunFrame(state, frame)")) {
+        throw new Error("one bad frame still kills the stream");
+      }
+      return "a stalled stream no longer freezes the graph";
+    },
+    mutate(page) {
+      return page.replace(
+        "        try {\n          handleRunFrame(state, frame);\n        } catch (error) {",
+        "        if (true) {\n          handleRunFrame(state, frame);\n        } else {",
+      );
+    },
+  },
+  {
     id: "run-graph-child-run-id-matches-the-engine",
     run(page) {
       const start = page.indexOf("// 只读运行图的 SVG 生成");

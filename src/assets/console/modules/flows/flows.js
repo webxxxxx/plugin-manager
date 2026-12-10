@@ -1276,6 +1276,7 @@ function renderRunHistory() {
 // 不做任何写操作，只把定义画出来、按 run 状态着色、点节点看输入/输出；要
 // 审批/暂停/删除仍然回运行详情弹框。
 
+const RUN_VIEW_POLL_MS = 1000;
 const RUN_GRAPH_ZOOM_MIN = 0.25;
 const RUN_GRAPH_ZOOM_MAX = 2.5;
 let RUN_GRAPH_DRAG = null;
@@ -1313,6 +1314,7 @@ function openRunGraph(run) {
   if (!isTerminalStatus(run.status)) startRunStream(run.run_id);
   // 运行记录的行是列表投影（没有 nodes）；先拉一次完整投影，SSE 快照到了再覆盖。
   refreshRunGraph();
+  if (!isTerminalStatus(run.status)) startRunViewPoll();
 }
 
 function closeRunGraph() {
@@ -1320,6 +1322,7 @@ function closeRunGraph() {
   RUN_GRAPH = null;
   RUN_GRAPH_DRAG = null;
   stopRunStream();
+  stopRunViewPoll();
   const page = document.getElementById('flowRunGraph');
   if (page) page.classList.add('hidden');
   const side = document.getElementById('frgSide');
@@ -1371,7 +1374,10 @@ function refreshRunGraph() {
     state.run = run;
     mergeRunIntoList(run);
     renderRunGraph();
-    if (isTerminalStatus(run.status)) stopRunStream();
+    if (isTerminalStatus(run.status)) {
+      stopRunStream();
+      stopRunViewPoll();
+    }
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
     if (!RUN_GRAPH || RUN_GRAPH !== state) return;
@@ -1838,6 +1844,12 @@ function renderRunGraphPanel() {
   const meta = flowEl('div', 'frg-side-meta');
   meta.appendChild(nodeStateTag({ state: nodeState }));
   if (node && node.attempts !== undefined) meta.appendChild(flowEl('span', null, '尝试 ' + node.attempts + ' 次'));
+  // 递归 / 循环的完整次数：徽标只写次数，上限与结束条件在这里交代（#904）。
+  if (definitionNode) {
+    const summary = window.FlowRunCanvas.iterationSummary(
+      state.run, state.definition, (state.path || []), (state.iteration || {}), definitionNode);
+    if (summary) meta.appendChild(flowEl('span', null, summary));
+  }
   side.appendChild(meta);
 
   if (node && node.error) {
@@ -2429,6 +2441,7 @@ function openRunDetail(runId) {
     width: '900px',
     onClose: function () {
       stopRunStream();
+      stopRunViewPoll();
       if (RUN_DIALOG && RUN_DIALOG.close === dialog.close) RUN_DIALOG = null;
       // 详情里看到的是权威投影；列表的 FLOW_RUNS 还是打开前的快照，
       // 关闭时重拉一次，终态与暂停元数据立刻回到列表。
@@ -2450,6 +2463,7 @@ function openRunDetail(runId) {
   dialog.body.appendChild(flowEl('p', 'flow-hint', '正在加载运行…'));
   refreshRunDialog();
   startRunStream(runId);
+  startRunViewPoll();
 }
 
 // 运行详情只算一次节点序：定义拿不到就退回事件顺序（#865），但把原因显式
@@ -2481,6 +2495,7 @@ function refreshRunDialog() {
     renderRunDetail(run);
     if (isTerminalStatus(run.status)) {
       stopRunStream();
+      stopRunViewPoll();
       // 终态：列表快照已合并这行，重画一次让「最新状态」立刻跟上（#824）。
       if (PAGE === 'flows') renderFlows();
     } else if (!RUN_STREAM || RUN_STREAM.id !== run.run_id) {
@@ -3397,6 +3412,26 @@ function runResult(run) {
 // fetch + ReadableStream 自己读帧：`id:` 记进 lastEventId，重连时放进
 // Last-Event-ID 请求头。帧里的 event 名仍是事件类型，snapshot 帧带整条 RunView。
 
+// 图页 / 详情页的兜底轮询：SSE 是快路径，但它一旦中断（渲染抛错、连接被
+// 中间设备掐掉、重连退避期间），画面就会冻在最后一帧。视图打开且 run 非终态
+// 时每秒拉一次权威投影，终态或关闭时停（#904）。
+let RUN_VIEW_POLL = null;
+
+function startRunViewPoll() {
+  if (RUN_VIEW_POLL) return;
+  RUN_VIEW_POLL = setInterval(function () {
+    if (RUN_GRAPH) refreshRunGraph();
+    else if (RUN_DIALOG && RUN_DIALOG.active) refreshRunDialog();
+    else stopRunViewPoll();
+  }, RUN_VIEW_POLL_MS);
+}
+
+function stopRunViewPoll() {
+  if (!RUN_VIEW_POLL) return;
+  clearInterval(RUN_VIEW_POLL);
+  RUN_VIEW_POLL = null;
+}
+
 function startRunStream(runId) {
   if (!runId) return;
   stopRunStream();
@@ -3479,7 +3514,15 @@ function pumpRunStream(state, reader) {
       while (at >= 0) {
         const frame = buffer.slice(0, at);
         buffer = buffer.slice(at + 2);
-        handleRunFrame(state, frame);
+        // 一帧渲染抛错只影响那一帧：读循环继续，下一条事件还能救回来（#904）。
+        try {
+          handleRunFrame(state, frame);
+        } catch (error) {
+          if (RUN_GRAPH) {
+            RUN_GRAPH.error = '这一帧没能渲染：' + (error && error.message ? error.message : error);
+            renderRunGraph();
+          }
+        }
         at = buffer.indexOf('\n\n');
       }
       return read();
@@ -3537,6 +3580,7 @@ function handleRunFrame(state, frame) {
     }
     if (isTerminalStatus(parsed.status)) {
       stopRunStream();
+      stopRunViewPoll();
       if (PAGE === 'flows') renderFlows();
     }
     return;
