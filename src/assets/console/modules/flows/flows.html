@@ -61,6 +61,7 @@
       <p class="frg-error" id="frgError" hidden></p>
       <div class="frg-body">
         <section class="frg-stage">
+          <div class="frg-crumbs" id="frgCrumbs" aria-label="下钻路径"></div>
           <svg class="frg-canvas" id="frgCanvas" width="100%" height="100%" role="img" aria-label="运行图"></svg>
           <div class="frg-empty" id="frgEmpty">正在加载运行图…</div>
           <div class="frg-legend" aria-label="运行状态图例">
@@ -72,7 +73,7 @@
             <span class="frg-legend-item"><i class="is-skipped"></i>跳过</span>
             <span class="frg-legend-item"><i class="is-idle"></i>未执行</span>
           </div>
-          <p class="frg-hint">点击节点查看输入 / 输出；滚轮缩放，拖动画布。</p>
+          <p class="frg-hint">点击节点查看输入 / 输出；带 › 的节点双击进入内部或子 run；滚轮缩放，拖动画布。</p>
         </section>
         <aside class="frg-side hidden" id="frgSide" aria-label="节点详情"></aside>
       </div>
