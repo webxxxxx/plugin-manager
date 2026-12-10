@@ -140,3 +140,24 @@ cargo build --release
 node tools/perf/http_concurrency.mjs --budget 536870912 --levels 128,512,1024,2048,4096 --out tmp/conn.json
 node tools/perf/http_concurrency.mjs --kind streams --budget 536870912 --levels 128,512,1024,2048,4096 --out tmp/streams.json
 ```
+
+## 6. 两种模式并存（同日补测）
+
+上面的 §3 是形状表口径、§5 是容量模式口径。两种模式现在**同时存在**，由 `profile` 选：`edge` 走形状表（受限设备），`pc` / `server` 走容量模式（资源充足设备）。为了横向比，同一份 512 MiB 预算各跑一次：
+
+```sh
+node tools/perf/http_concurrency.mjs --profile edge --workload interactive --budget 536870912 --levels 128,512 --out tmp/edge.json
+node tools/perf/http_concurrency.mjs --budget 536870912 --levels 128,512,2048,4096 --out tmp/capacity.json
+```
+
+| 模式 | 生效值 | level 512 | 峰值 RSS |
+|---|---|---:|---:|
+| `profile = edge`、`workload = interactive` | `max_connections = 421`，body 1 MiB，stream 32 KiB | 419 接受 / 93 拒绝（`ECONNRESET`） | 10.0 MiB |
+| `profile = auto → pc`（容量模式） | `max_connections = 4096`，body 73728，stream 8192 | 512 全接受（同预算到 4094） | 18.2 MiB |
+
+顺带量了受限设备常见的小预算：`--profile edge --budget 134217728`（128 MiB）时形状表派生出
+`max_connections = 1211`（`workload = tiny`，body 64 KiB、stream 8 KiB），level 256 全接受，
+峰值 9.6 MiB。
+
+结论：形状表不是「旧版本」，它买的是「每个形状都有可算的上界」；容量模式买的是「固定预算下并发最大」。
+同一预算下容量模式的每连接预留是形状表的 1/12（88 KiB vs 1.07 MiB）。
