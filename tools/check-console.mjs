@@ -4568,6 +4568,28 @@ const CHECKS = [
     },
   },
   {
+    id: "output-dialog-selects-the-whole-value",
+    run(page) {
+      const dialog = functionBody(page, "openOutputDialog");
+      for (const needle of [
+        "flowEl('textarea', 'preview run-output-text')",
+        "area.readOnly = true",
+        "area.select();",
+      ]) {
+        if (!dialog.includes(needle)) {
+          throw new Error("the output dialog must open a read-only textarea with everything selected: " + needle);
+        }
+      }
+      if (!functionBody(page, "openFullOutput").includes("openOutputDialog(")) {
+        throw new Error("the blob full-output view bypasses the selected output dialog");
+      }
+      return "run output and blob output open selected read-only textareas, ready for Ctrl+C";
+    },
+    mutate(page) {
+      return page.replace("area.select();", "area.focus();");
+    },
+  },
+  {
     // #840 / #863：blob 里的图片/视频也要能渲染，不能一律塞进 <pre>。
     id: "blob-media-still-renders",
     run(page) {
