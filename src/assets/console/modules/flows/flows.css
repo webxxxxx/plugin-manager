@@ -9,7 +9,7 @@
    交给这里滚动，而不是被截在卡片底边。 */
 #flowPage { overflow-y:auto; }
 /* 没有数据时空状态也不该吃掉整页高度。 */
-#flowPage #flowEmpty { flex:none; padding:40px 20px; }
+#flowPage #flowEmpty { flex:none; padding:40px 24px; }
 /* 表格放弃插件列表的 720px 下限、收紧单元格，行内操作始终点得到。
    流 id 是用户输入，长度没有上限：固定布局让名称列吃剩余宽度、其余列锁死，
    操作列就不会被长 id 顶出视口；窗口窄到装不下时表格横向滚动，操作列钉在
@@ -18,8 +18,11 @@
   .tablewrap.flows { flex:none; overflow-x:auto; }
   .tablewrap.flows table { min-width:990px; width:100%; table-layout:fixed; }
   .tablewrap.flows th, .tablewrap.flows td { padding:14px 12px; }
+  /* 两端与插件列表对齐：插件表格的单元格左右留白是 24px（chrome.css），这里
+     内层收紧到 12px 才装得下 8 列，所以在首/末列把差额补回来。 */
+  .tablewrap.flows th:first-child, .tablewrap.flows td:first-child { padding-left:24px; }
   .tablewrap.flows th:last-child, .tablewrap.flows td:last-child {
-    width:186px; padding-right:16px; text-align:right;
+    width:186px; padding-right:24px; text-align:right;
     position:sticky; right:0; background:var(--surface);
     box-shadow:-8px 0 8px -8px rgba(16,24,40,.18);
   }

@@ -5185,6 +5185,41 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-list-shares-the-plugin-margin",
+    run(page) {
+      const firstCell = cssRule(page, ".tablewrap.flows th:first-child, .tablewrap.flows td:first-child");
+      if (!firstCell || !/padding-left:\s*24px/.test(firstCell)) {
+        throw new Error("the flow list starts at 12px while the plugin list starts at 24px");
+      }
+      const lastCell = cssRule(page, ".tablewrap.flows th:last-child, .tablewrap.flows td:last-child");
+      if (!lastCell || !/padding-right:\s*24px/.test(lastCell)) {
+        throw new Error("the flow list ends at a different margin than the plugin list");
+      }
+      const row = functionBody(page, "flowRow");
+      if (!row.includes("flowNameText(")) {
+        throw new Error("the flow name is not clamped before it reaches the cell");
+      }
+      if (!/nameButton\.title\s*=\s*String\(flow\.id\)/.test(row)) {
+        throw new Error("a clamped flow name has no tooltip with the full id");
+      }
+      const helper = functionBody(page, "flowNameText");
+      if (!helper.includes("FLOW_NAME_LIMIT") || !helper.includes("'…'")) {
+        throw new Error("the flow name clamp is not ellipsized");
+      }
+      const limit = page.match(/const FLOW_NAME_LIMIT = (\d+);/);
+      if (!limit || Number(limit[1]) !== 30) {
+        throw new Error("the flow name limit is not 30 characters");
+      }
+      return "the flow list uses the plugin list's 24px margins, and a 31+ character id shows 30 characters plus … with the full id in the tooltip";
+    },
+    mutate(page) {
+      return page.replace(
+        ".tablewrap.flows th:first-child, .tablewrap.flows td:first-child { padding-left:24px; }",
+        ".tablewrap.flows th:first-child, .tablewrap.flows td:first-child { padding-left:12px; }",
+      );
+    },
+  },
+  {
     id: "flow-page-matches-the-v4-shell",
     run(page) {
       if (!/<section class="card list-card hidden" id="flowPage">/.test(page)) {
