@@ -5804,6 +5804,170 @@ const CHECKS = [
     },
   },
   {
+    id: "run-graph-honors-saved-fold",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const definition = {
+        graph: {
+          nodes: [
+            {
+              id: "io",
+              kind: "region",
+              mode: "sequence",
+              body: {
+                nodes: [
+                  { id: "a", kind: "task", uses: "http.get@1" },
+                  { id: "b", kind: "value" },
+                ],
+                edges: [{ from: "a", to: "b" }],
+              },
+            },
+            { id: "tail", kind: "task", uses: "http.post@1" },
+          ],
+          edges: [{ from: "io", to: "tail" }],
+        },
+        layout: {
+          positions: {
+            io: { x: 0, y: 0 },
+            a: { x: 40, y: 80 },
+            b: { x: 300, y: 80 },
+            tail: { x: 700, y: 0 },
+          },
+        },
+      };
+      const run = {
+        nodes: {
+          io: { state: "started" },
+          a: { state: "succeeded" },
+          b: { state: "succeeded" },
+          tail: { state: "idle" },
+        },
+      };
+      // 保存时是展开的：查看图也要展开 —— 画框、子节点在位、连线接框边。
+      const expanded = canvas.render(definition, run, null, { path: [], iteration: {} });
+      if (!expanded.html.includes("frg-frame")) {
+        throw new Error("an expanded container is still a plain card in the run graph");
+      }
+      if (!expanded.html.includes('data-frg-node="a"')) {
+        throw new Error("the body of an expanded container is not drawn");
+      }
+      if (!expanded.frames || expanded.frames.length !== 1) {
+        throw new Error("the expanded container has no frame box");
+      }
+      const frame = expanded.frames[0];
+      const inner = expanded.boxes.a;
+      if (!(inner.x >= frame.x && inner.y >= frame.y && inner.x + inner.w <= frame.x + frame.w)) {
+        throw new Error("the frame does not wrap its body");
+      }
+      if (JSON.stringify(expanded.paths.a) !== JSON.stringify(["io"])) {
+        throw new Error("a body node does not know which layer it belongs to");
+      }
+      // 保存时是折叠的：查看图就只画那张卡片，双击照旧下钻。
+      definition.layout.folded = ["io"];
+      const folded = canvas.render(definition, run, null, { path: [], iteration: {} });
+      if (folded.html.includes("frg-frame")) {
+        throw new Error("a container saved as folded is expanded in the run graph");
+      }
+      if (folded.html.includes('data-frg-node="a"')) {
+        throw new Error("a folded container still draws its body");
+      }
+      if (!folded.html.includes('data-frg-node="io"')) {
+        throw new Error("a folded container lost its card");
+      }
+      return "the run graph shows containers expanded or folded as they were saved";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (folded.indexOf(node.id) >= 0) return null;",
+        "if (false) return null;",
+      );
+    },
+  },
+  {
+    id: "run-graph-has-navigator-map",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      if (typeof canvas.minimap !== "function") {
+        throw new Error("the run canvas has no minimap model");
+      }
+      if (!page.includes('id="frgMini"')) {
+        throw new Error("the run graph page has no navigator map element");
+      }
+      if (!cssRule(page, ".frg-mini")) {
+        throw new Error("the navigator map is not styled");
+      }
+      const render = functionBody(page, "renderRunGraphMinimap");
+      if (!render.includes("FlowRunCanvas.minimap")) {
+        throw new Error("the navigator map does not come from the run canvas model");
+      }
+      const jump = functionBody(page, "runGraphMinimapWorld");
+      if (!jump.includes("viewBox")) {
+        throw new Error("clicking the navigator map does not map back to world coordinates");
+      }
+      const boxes = { a: { x: 0, y: 0, w: 190, h: 64 }, b: { x: 400, y: 0, w: 190, h: 64 } };
+      const view = canvas.minimap(boxes, { x: -100, y: 0, zoom: 2 }, { width: 900, height: 600 });
+      if (!view) throw new Error("the navigator map has no model");
+      if (view.rect.x !== 50 || view.rect.w !== 450) {
+        throw new Error("the navigator map does not track the viewport");
+      }
+      if (view.nodes.length !== 2) throw new Error("the navigator map lost a node");
+      if (!(view.view.w > view.rect.w)) {
+        throw new Error("the navigator map view is not bigger than the viewport");
+      }
+      return "the run graph has a navigator map that follows the viewport";
+    },
+    mutate(page) {
+      return page.replace(
+        "x: -(viewport ? viewport.x : 0) / zoom,",
+        "x: 0,",
+      );
+    },
+  },
+  {
+    id: "run-graph-zoom-is-granular",
+    run(page) {
+      for (const needle of ["zoomRunGraphBy(0.25)", "zoomRunGraphBy(-0.2)", "onclick=\"fitRunGraph()\""]) {
+        if (!page.includes(needle)) {
+          throw new Error("the run graph is missing a zoom control: " + needle);
+        }
+      }
+      const zoom = functionBody(page, "zoomRunGraph");
+      if (!zoom.includes("RUN_GRAPH_ZOOM_MIN") || !zoom.includes("RUN_GRAPH_ZOOM_MAX")) {
+        throw new Error("zooming has no bounds");
+      }
+      if (!zoom.includes("px - (px - viewport.x) * ratio")) {
+        throw new Error("zooming does not stay anchored on the pointer");
+      }
+      if (!page.includes("event.deltaMode === 1 ? 16")) {
+        throw new Error("the wheel delta is not normalised across devices");
+      }
+      if (!page.includes("event.key === '+'")) {
+        throw new Error("the +/-/0 keyboard shortcuts are missing");
+      }
+      return "the run graph zooms in fine steps, from buttons, wheel and keyboard";
+    },
+    mutate(page) {
+      return page.replace(
+        "Math.min(RUN_GRAPH_ZOOM_MAX, viewport.zoom * factor)",
+        "viewport.zoom * factor",
+      );
+    },
+  },
+  {
     id: "run-graph-counts-recursion-frames",
     run(page) {
       const start = page.indexOf("// 只读运行图的 SVG 生成");
@@ -5913,7 +6077,7 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "var badge = iterationText(run, definition, path, iteration, node);",
+        "var badge = iterationText(run, definition, layer.path, iteration, node);",
         "var badge = '';",
       );
     },

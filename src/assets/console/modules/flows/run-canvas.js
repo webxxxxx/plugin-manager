@@ -341,29 +341,75 @@
     return 'idle';
   }
 
-  function positionOf(definition, node, index) {
+  // ---- 内联展开：与编辑器同一套规则 --------------------------------------
+  // 查看图要按**最后保存的状态**显示：`layout.folded` 里的容器收成一张卡片
+  // （双击照旧下钻），没在里面的按框展开、子节点直接画在画布上。subflow 的
+  // body 在别的定义里，永远只看它自己的卡片。
+  function foldedIds(definition) {
+    var folded = definition && definition.layout && definition.layout.folded;
+    return Array.isArray(folded) ? folded : [];
+  }
+
+  /// 这个容器的 body 要内联画出来吗？折叠的、没体的、不是 region/recursion 的
+  /// 都不内联。
+  function inlineBody(node, folded) {
+    if (!node || (node.kind !== 'region' && node.kind !== 'recursion')) return null;
+    if (!node.body || !Array.isArray(node.body.nodes) || !node.body.nodes.length) return null;
+    if (folded.indexOf(node.id) >= 0) return null;
+    return {
+      nodes: node.body.nodes,
+      edges: Array.isArray(node.body.edges) ? node.body.edges : []
+    };
+  }
+
+  /// 当前视图要画的每一层：`[{ nodes, edges, path }]`，父层在前。
+  /// `path` 是这一层在定义树里的位置（也是取运行数据要用的路径）。
+  function layersOf(definition, path, folded) {
+    var layers = [];
+    (function walk(body, prefix) {
+      layers.push({ nodes: body.nodes || [], edges: body.edges || [], path: prefix });
+      (body.nodes || []).forEach(function (node) {
+        var inner = inlineBody(node, folded);
+        if (inner) walk(inner, prefix.concat([node.id]));
+      });
+    })(bodyAt(definition, path), (path || []).slice());
+    return layers;
+  }
+
+  function positionOf(definition, node, index, origin) {
     var positions = (definition && definition.layout && definition.layout.positions) || {};
     var position = positions[node.id];
     if (position && typeof position.x === 'number' && typeof position.y === 'number') {
       return { x: position.x, y: position.y };
     }
+    var base = origin || { x: 40, y: 40 };
     return {
-      x: 40 + (index % 4) * COL_GAP,
-      y: 40 + Math.floor(index / 4) * ROW_GAP
+      x: base.x + (index % 4) * COL_GAP,
+      y: base.y + Math.floor(index / 4) * ROW_GAP
     };
   }
 
-  function nodeBoxes(definition, body) {
+  /// 体内节点没有保存坐标时的起点：从容器那张卡片往右下排，别压回根图网格。
+  function originOf(boxes, path) {
+    var parent = path && path.length ? boxes[path[path.length - 1]] : null;
+    if (!parent) return { x: 40, y: 40 };
+    return { x: parent.x + 16, y: parent.y + 42 };
+  }
+
+  function nodeBoxes(definition, layers) {
     var boxes = {};
-    (body.nodes || []).forEach(function (node, index) {
-      var position = positionOf(definition, node, index);
-      boxes[node.id] = {
-        node: node,
-        x: position.x,
-        y: position.y,
-        w: NODE_W,
-        h: NODE_H
-      };
+    (layers || []).forEach(function (layer) {
+      var origin = originOf(boxes, layer.path);
+      (layer.nodes || []).forEach(function (node, index) {
+        var position = positionOf(definition, node, index, origin);
+        boxes[node.id] = {
+          node: node,
+          x: position.x,
+          y: position.y,
+          w: NODE_W,
+          h: NODE_H
+        };
+      });
     });
     return boxes;
   }
@@ -646,7 +692,8 @@
     );
   }
 
-  function edgeSvg(boxes, edge, state) {
+  /// `bodyOnly`：展开容器体内的连线，画得淡一档，和当前层的边区分开。
+  function edgeSvg(boxes, edge, state, bodyOnly) {
     var from = boxes[edge.from];
     var to = boxes[edge.to];
     if (!from || !to) return '';
@@ -654,7 +701,7 @@
     if (edge.when !== undefined && edge.when !== null) label = label ? label + ' · when' : 'when';
     var mid = edgeMidpoint(from, to);
     return (
-      '<g class="frg-edge is-' + state + '">' +
+      '<g class="frg-edge is-' + state + (bodyOnly ? ' is-body' : '') + '">' +
       '<path class="frg-edge-line" d="' + edgePath(from, to) + '"></path>' +
       (label
         ? '<text class="frg-edge-label" x="' + mid.x + '" y="' + (mid.y - 6) + '">' + esc(label) + '</text>'
@@ -663,30 +710,193 @@
     );
   }
 
-  /// 生成整张画布的 SVG 内容：先连线后节点，节点在上层。
+  /// 展开容器的框：包住它所有看得见的后代（含更深层展开的）。和编辑器同一套
+  /// 几何 —— 左右各留 16、标题条 42、下边留 16。算完把框的矩形盖到容器盒子上，
+  /// 这样连线接的是框边，不是被框包住的卡片。
+  function containerFrames(definition, path, folded, boxes) {
+    var frames = [];
+    (function walk(nodes, prefix) {
+      (nodes || []).forEach(function (node) {
+        var inner = inlineBody(node, folded);
+        if (!inner) return;
+        var descendants = [];
+        (function collect(body) {
+          (body.nodes || []).forEach(function (child) {
+            if (boxes[child.id]) descendants.push(boxes[child.id]);
+            var deeper = inlineBody(child, folded);
+            if (deeper) collect(deeper);
+          });
+        })(inner);
+        if (!descendants.length) return;
+        var minX = Infinity;
+        var minY = Infinity;
+        var maxX = -Infinity;
+        var maxY = -Infinity;
+        descendants.forEach(function (box) {
+          minX = Math.min(minX, box.x);
+          minY = Math.min(minY, box.y);
+          maxX = Math.max(maxX, box.x + box.w);
+          maxY = Math.max(maxY, box.y + box.h);
+        });
+        frames.push({
+          node: node,
+          path: prefix,
+          x: minX - 16,
+          y: minY - 42,
+          w: maxX - minX + 32,
+          h: maxY - minY + 58,
+          count: descendants.length
+        });
+        walk(inner.nodes, prefix.concat([node.id]));
+      });
+    })((bodyAt(definition, path).nodes || []), (path || []).slice());
+    frames.forEach(function (frame) {
+      var box = boxes[frame.node.id];
+      if (!box) return;
+      box.x = frame.x;
+      box.y = frame.y;
+      box.w = frame.w;
+      box.h = frame.h;
+      box.frame = frame;
+    });
+    return frames;
+  }
+
+  function frameMeta(node, frame, badge) {
+    var mode = node.mode || (node.kind === 'recursion' ? 'iterate' : 'sequence');
+    var parts = [mode + ' · ' + frame.count];
+    if (badge) parts.push(badge);
+    return parts.join(' · ');
+  }
+
+  function frameSvg(frame, state, selected, badge) {
+    var node = frame.node;
+    var classes = ['frg-frame', 'is-' + state];
+    if (selected) classes.push('is-selected');
+    return (
+      '<g class="' + classes.join(' ') + '" data-frg-node="' + attr(node.id) + '"' +
+      ' role="button" tabindex="0" aria-label="' +
+      attr(node.id + ' · ' + (STATE_TEXT[state] || state) + ' · 已展开') + '">' +
+      '<title>' + esc(node.id + ' · ' + (STATE_TEXT[state] || state) + ' · 展开的' + kindLabel(node.kind)) + '</title>' +
+      '<rect class="frg-frame-box" x="' + frame.x + '" y="' + frame.y +
+      '" width="' + frame.w + '" height="' + frame.h + '" rx="14"></rect>' +
+      '<rect class="frg-frame-head" x="' + frame.x + '" y="' + frame.y +
+      '" width="' + frame.w + '" height="30" rx="14"></rect>' +
+      (selected
+        ? '<rect class="frg-select-ring" x="' + (frame.x - 4) + '" y="' + (frame.y - 4) +
+          '" width="' + (frame.w + 8) + '" height="' + (frame.h + 8) + '" rx="18"></rect>'
+        : '') +
+      '<text class="frg-frame-state" x="' + (frame.x + 12) + '" y="' + (frame.y + 20) + '">' +
+      esc(STATE_ICON[state] || '') + '</text>' +
+      '<text class="frg-frame-kind" x="' + (frame.x + 30) + '" y="' + (frame.y + 20) + '">' +
+      esc(kindLabel(node.kind)) + '</text>' +
+      '<text class="frg-frame-id" x="' + (frame.x + 70) + '" y="' + (frame.y + 20) + '">' +
+      esc(node.id) + '</text>' +
+      '<text class="frg-frame-meta" x="' + (frame.x + frame.w - 14) + '" y="' + (frame.y + 20) +
+      '" text-anchor="end">' + esc(frameMeta(node, frame, badge)) + '</text>' +
+      '</g>'
+    );
+  }
+
+  /// 小地图：节点画成小矩形、当前视口画成高亮框。返回 viewBox 与两组矩形，
+  /// flows.js 只负责拼成 `<svg>`、把点击换算成视口中心。
+  function minimap(boxes, viewport, size) {
+    var ids = Object.keys(boxes || {});
+    if (!ids.length) return null;
+    var width = Number(size && size.width) > 0 ? Number(size.width) : 900;
+    var height = Number(size && size.height) > 0 ? Number(size.height) : 600;
+    var zoom = viewport && viewport.zoom > 0 ? viewport.zoom : 1;
+    var rect = {
+      x: -(viewport ? viewport.x : 0) / zoom,
+      y: -(viewport ? viewport.y : 0) / zoom,
+      w: width / zoom,
+      h: height / zoom
+    };
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+    ids.forEach(function (id) {
+      var box = boxes[id];
+      minX = Math.min(minX, box.x);
+      minY = Math.min(minY, box.y);
+      maxX = Math.max(maxX, box.x + box.w);
+      maxY = Math.max(maxY, box.y + box.h);
+    });
+    var left = Math.min(minX, rect.x);
+    var top = Math.min(minY, rect.y);
+    var right = Math.max(maxX, rect.x + rect.w);
+    var bottom = Math.max(maxY, rect.y + rect.h);
+    var pad = 40;
+    return {
+      view: { x: left - pad, y: top - pad, w: right - left + pad * 2, h: bottom - top + pad * 2 },
+      rect: rect,
+      nodes: ids.map(function (id) {
+        var box = boxes[id];
+        return { x: box.x, y: box.y, w: box.w, h: box.h };
+      })
+    };
+  }
+
+  /// 生成整张画布的 SVG 内容：先框、再连线、最后节点（节点在上层）。
+  ///
+  /// 展开容器的 body 内联画进来，所以一块画布上可能同时有好几层的节点。每个
+  /// 节点属于哪一层由 `paths` 交出去 —— 抽屉要按它自己那层的路径取运行数据，
+  /// 不然递归里的子节点在别的帧上会读成「未执行」。
   function render(definition, run, selection, view) {
     var path = (view && view.path) || [];
     var iteration = (view && view.iteration) || {};
-    var body = bodyAt(definition, path);
-    var boxes = nodeBoxes(definition, body);
-    var edges = (body.edges || [])
-      .map(function (edge) {
-        return edgeSvg(boxes, edge, edgeState(run, definition, path, iteration, edge));
+    var folded = foldedIds(definition);
+    var layers = layersOf(definition, path, folded);
+    var boxes = nodeBoxes(definition, layers);
+    var paths = {};
+    layers.forEach(function (layer) {
+      (layer.nodes || []).forEach(function (node) {
+        paths[node.id] = layer.path;
+      });
+    });
+    var frames = containerFrames(definition, path, folded, boxes);
+    var framed = {};
+    frames.forEach(function (frame) {
+      framed[frame.node.id] = true;
+    });
+    var frameHtml = frames
+      .map(function (frame) {
+        var state = stateAt(run, definition, frame.path, iteration, frame.node.id);
+        var badge = iterationText(run, definition, frame.path, iteration, frame.node);
+        return frameSvg(frame, state, selection === frame.node.id, badge);
       })
       .join('');
-    var nodes = (body.nodes || [])
-      .map(function (node) {
-        var box = boxes[node.id];
-        if (!box) return '';
-        var state = stateAt(run, definition, path, iteration, node.id);
-        var badge = iterationText(run, definition, path, iteration, node);
-        return nodeSvg(box, state, selection === node.id, badge);
+    var edges = layers
+      .map(function (layer) {
+        var bodyOnly = layer.path.length > path.length;
+        return (layer.edges || [])
+          .map(function (edge) {
+            return edgeSvg(boxes, edge, edgeState(run, definition, layer.path, iteration, edge), bodyOnly);
+          })
+          .join('');
       })
       .join('');
+    var nodes = layers
+      .map(function (layer) {
+        return (layer.nodes || [])
+          .map(function (node) {
+            var box = boxes[node.id];
+            if (!box || framed[node.id]) return '';
+            var state = stateAt(run, definition, layer.path, iteration, node.id);
+            var badge = iterationText(run, definition, layer.path, iteration, node);
+            return nodeSvg(box, state, selection === node.id, badge);
+          })
+          .join('');
+      })
+      .join('');
+    var root = bodyAt(definition, path);
     return {
-      html: edges + nodes,
+      html: frameHtml + edges + nodes,
       boxes: boxes,
-      empty: !(body.nodes || []).length
+      frames: frames,
+      paths: paths,
+      empty: !(root.nodes || []).length
     };
   }
 
@@ -721,6 +931,11 @@
   global.FlowRunCanvas = {
     render: render,
     bounds: bounds,
+    minimap: minimap,
+    // 内联展开用的纯函数，交给 flows.js 与 guardrail 共用。
+    foldedIds: foldedIds,
+    inlineBody: inlineBody,
+    layersOf: layersOf,
     kindLabel: kindLabel,
     // #902：下钻用到的纯函数，交给 flows.js 与 guardrail 共用。
     bodyAt: bodyAt,
