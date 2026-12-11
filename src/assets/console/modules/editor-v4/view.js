@@ -316,8 +316,36 @@
     );
   }
 
-  /// 卡片第二行：优先列输出字段（`out` 的对象键），没有就退到最能说明这条
-  /// 节点的那个字段，别留一行空白。
+  /// 单个算子的紧凑写法：`$from /nodes/a/out`、`$join [$from /a, x]`。
+  /// 只认一个 `$` 键的对象（多键或没有算子的对象交给调用方兜底）。
+  function expressionText(value, depth) {
+    if (!isObject(value)) return '';
+    var ops = Object.keys(value).filter(function (key) {
+      return key.charAt(0) === '$';
+    });
+    if (ops.length !== 1) return '';
+    return ops[0] + ' ' + operandText(value[ops[0]], depth === undefined ? 1 : depth);
+  }
+
+  /// 操作数写法：字符串不套引号（卡片窄），数组展开成 `[…]`，嵌套算子递归，
+  /// 深度到 3 就把对象折叠成 `{…}`，免得一行里塞下整棵表达式。
+  function operandText(value, depth) {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (Array.isArray(value)) {
+      return '[' + value.map(function (item) { return operandText(item, depth + 1); }).join(', ') + ']';
+    }
+    if (isObject(value)) {
+      if (depth >= 3) return '{…}';
+      var nested = expressionText(value, depth + 1);
+      if (nested) return nested;
+      return '{…}';
+    }
+    return String(value);
+  }
+
+  /// 卡片第二行：优先列输出字段（`out` 的对象键）；`out` 只有一个表达式时直接
+  /// 显示这个表达式；都没有就退到最能说明这条节点的那个字段，别留一行空白。
   function outputFieldLine(node) {
     var out = node.out;
     if (isObject(out)) {
@@ -329,6 +357,8 @@
         var shown = keys.slice(0, 3).join(', ');
         return 'out: ' + shown + (keys.length > 3 ? ' +' + (keys.length - 3) : '');
       }
+      var expression = expressionText(out);
+      if (expression) return 'out: ' + expression;
     }
     if (node.kind === 'task') return node.uses ? 'uses: ' + node.uses : '(未选能力)';
     if (node.kind === 'subflow') return node.flow ? 'flow: ' + node.flow : '(未选子流)';

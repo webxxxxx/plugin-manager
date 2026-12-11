@@ -168,6 +168,18 @@ function run() {
       catalogHtml.includes("M13 3 5 14h5l-1 7 8-11h-5l1-7"),
       "the catalog icon is the same path the card uses"
     );
+    const projected = state.addNode("value");
+    state.doc.setNodePath(projected.id, ["out"], { $from: "/nodes/t1/out" });
+    assert.ok(
+      state.render().canvas.includes("out: $from /nodes/t1/out"),
+      "a single-expression out shows the expression instead of a blank line"
+    );
+    const joined = state.addNode("value");
+    state.doc.setNodePath(joined.id, ["out"], { $join: [{ $from: "/a" }, "x"] });
+    assert.ok(
+      state.render().canvas.includes("out: $join [$from /a, x]"),
+      "a nested operator stays readable on the one line"
+    );
     const subflow = state.addNode("subflow");
     assert.ok(
       state.render().canvas.includes("(未选子流)"),
@@ -1982,6 +1994,19 @@ if (process.argv.includes("--self-test")) {
       assertion: "barycenter ordering untangles the two crossing edges",
       mutate: function (text) {
         return text.replace("ordered[key] = sequence[position];", "ordered[key] = groups[key];");
+      }
+    },
+    {
+      file: "view-no-expression-line.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "expression-line mutation did not apply",
+      assertion: "a single-expression out shows the expression",
+      mutate: function (text) {
+        return text.replace(
+          "if (expression) return 'out: ' + expression;",
+          "if (false) return '';"
+        );
       }
     },
     {
