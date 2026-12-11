@@ -876,14 +876,19 @@
       }
     });
 
+    // 双击节点：分组/递归展开 body，子流打开它引用的那份定义（没有可展开的
+    // 东西时保持双击前的作用，不报错）。
     root.addEventListener('dblclick', function (event) {
       var node = event.target.closest('[data-action="node"]');
       if (!node) return;
       var id = node.getAttribute('data-node');
-      var value = state().node(id);
-      if (value && (value.kind === 'region' || value.kind === 'recursion') && state().enterGraph(id)) {
-        render();
+      var target = state().doubleClickTarget(id);
+      if (!target) return;
+      if (target.kind === 'graph') {
+        if (state().enterGraph(id)) render();
+        return;
       }
+      enterSubflow(target.flow);
     });
 
     root.addEventListener('change', function (event) {

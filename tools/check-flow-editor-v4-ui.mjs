@@ -775,6 +775,38 @@ function run() {
     assert.ok(!state.render().canvas.includes('data-action="back"'), "no back entry at root");
   }
 
+  // ---- 双击节点的去向：分组/递归进 body，子流进它引用的定义 ---------------
+  {
+    const state = newState();
+    const region = state.addNode("region");
+    assert.deepEqual(
+      plain(state.doubleClickTarget(region.id)),
+      { kind: "graph" },
+      "double-click on a region opens its body"
+    );
+    const recursion = state.addNode("recursion");
+    assert.deepEqual(
+      plain(state.doubleClickTarget(recursion.id)),
+      { kind: "graph" },
+      "double-click on a recursion opens its body"
+    );
+    const subflow = state.addSubflowNode("child");
+    assert.deepEqual(
+      plain(state.doubleClickTarget(subflow.id)),
+      { kind: "subflow", flow: "child" },
+      "subflow double-click opens the child flow"
+    );
+    const blank = state.addNode("subflow");
+    assert.deepEqual(
+      plain(state.doubleClickTarget(blank.id)),
+      { kind: "subflow", flow: "" },
+      "a subflow without a picked flow still targets the slot (the editor then says why)"
+    );
+    const task = state.addNode("task");
+    assert.equal(state.doubleClickTarget(task.id), null, "a plain task has nothing to open");
+    assert.equal(state.doubleClickTarget("missing"), null, "an unknown node has nothing to open");
+  }
+
   // ---- 映射只列已连上游；单行映射 + 图标 --------------------------------
   {
     const state = newState();
@@ -1385,6 +1417,20 @@ await (async () => {
     }
     if (path === "/api/v1/flows/targets") return Promise.resolve({ targets: [] });
     if (path === "/api/v1/mcp/servers") return Promise.resolve({ servers: [] });
+    if (path === "/api/v1/flows/child/definition") {
+      // 双击子流节点要真去取那份定义：这条 mock 让下钻能跑到 enterSubflowDoc。
+      return Promise.resolve({
+        revision: "child-rev",
+        definition: {
+          ir: "flow/2.0",
+          id: "child",
+          version: "1.0.0",
+          contract: {},
+          interface: {},
+          graph: { nodes: [{ id: "inner", kind: "value" }], edges: [] }
+        }
+      });
+    }
     return Promise.resolve({});
   };
   const apiCalls = [];
@@ -1543,6 +1589,41 @@ await (async () => {
     "open() does not inherit the previous revision"
   );
 
+  // ---- 双击：分组节点下钻 body，子流节点打开它引用的那份定义 --------------
+  const dblclickNode = function (id) {
+    elements.fv4Editor.listeners.dblclick({
+      target: {
+        getAttribute: function (name) {
+          if (name === "data-action") return "node";
+          if (name === "data-node") return id;
+          return null;
+        },
+        closest: function (selector) {
+          return selector === '[data-action="node"]' ? this : null;
+        }
+      }
+    });
+  };
+  const drilled = reopened.addNode("region");
+  dblclickNode(drilled.id);
+  assert.equal(reopened.graphPath.length, 1, "double-click on a region drills into its body");
+  assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-breadcrumb"), "the head shows the drill-down path");
+  reopened.leaveGraph(0);
+  const childNode = reopened.addNode("subflow");
+  reopened.doc.setNodeField(childNode.id, "flow", "child");
+  reopened.render();
+  dblclickNode(childNode.id);
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
+  assert.equal(reopened.subflowStack.length, 1, "subflow double-click opens the child flow");
+  assert.equal(reopened.doc.doc.id, "child", "the canvas switched to the child definition");
+  assert.ok(
+    elements.fv4Canvas.innerHTML.includes("子流 child"),
+    "the head shows the subflow breadcrumb"
+  );
+  const leaf = reopened.addNode("value");
+  dblclickNode(leaf.id);
+  assert.equal(reopened.subflowStack.length, 1, "double-click on a plain node opens nothing");
+
   domContext.FlowV4EditorClose();
   assert.equal(elements.fv4Editor.classList.contains("hidden"), true, "close hid the shell");
   domContext.FlowV4EditorExpressionHelp(true);
@@ -1677,15 +1758,36 @@ if (process.argv.includes("--self-test")) {
           "revision: activeOptions.revision || null"
         );
       }
+    },
+    {
+      file: "editor-no-subflow-dblclick.js",
+      mutation: "subflow-dblclick mutation did not apply",
+      assertion: "subflow double-click opens the child flow",
+      mutate: function (text) {
+        return text.replace("enterSubflow(target.flow);", "return;");
+      }
+    },
+    {
+      file: "interaction-no-subflow-dblclick.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "subflow-target mutation did not apply",
+      assertion: "subflow double-click opens the child flow",
+      mutate: function (text) {
+        return text.replace("if (node.kind === 'subflow') {", "if (false) {");
+      }
     }
   ];
   editorMutations.forEach(function (item) {
-    const mutated = item.mutate(editorSource);
-    if (mutated === editorSource) throw new Error(item.mutation);
+    const base = item.source || editorSource;
+    const mutated = item.mutate(base);
+    if (mutated === base) throw new Error(item.mutation);
     const path = join(dir2, item.file);
     writeFileSync(path, mutated);
+    const env = Object.assign({}, process.env);
+    env[item.env || "FLOW_V4_EDITOR_PATH"] = path;
     const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-      env: Object.assign({}, process.env, { FLOW_V4_EDITOR_PATH: path }),
+      env: env,
       encoding: "utf8"
     });
     if (run.status === 0 || !String(run.stderr).includes(item.assertion)) {
