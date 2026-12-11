@@ -99,7 +99,41 @@ html.frg-open .modal { z-index: 1120; }
 .frg-edge.is-cancelled .frg-edge-line { stroke:#c3ccda; stroke-width:1.6; stroke-dasharray:5 4; }
 .frg-edge.is-idle .frg-edge-line { stroke:#d9e1ee; stroke-width:1.4; stroke-dasharray:4 4; }
 .frg-edge-label { fill:var(--faint); font-size:10px; text-anchor:middle; }
+/* 展开容器体内的连线：淡一档，和当前层的边分开。 */
+.frg-edge.is-body .frg-edge-line { stroke-width:1.2; opacity:.62; }
 @keyframes frg-dash { to { stroke-dashoffset:-22; } }
+
+/* ---- 画布：展开的容器框（与编辑器同一套观感） --------------------------- */
+.frg-frame { cursor:pointer; }
+.frg-frame:focus { outline:none; }
+.frg-frame .frg-frame-box { fill:rgba(255,255,255,.55); stroke:#c3ccda; stroke-width:1.4; stroke-dasharray:7 4; }
+.frg-frame:hover .frg-frame-box { stroke-width:1.8; }
+.frg-frame .frg-frame-head { fill:rgba(248,250,252,.95); stroke:#e3e9f2; stroke-width:1; }
+.frg-frame-state { font-size:11px; font-weight:700; fill:#94a3b8; }
+.frg-frame-kind { fill:var(--muted); font-size:10.5px; font-weight:600; }
+.frg-frame-id { fill:var(--text); font-family:var(--mono); font-size:12.5px; font-weight:650; }
+.frg-frame-meta { fill:var(--faint); font-family:var(--mono); font-size:10.5px; }
+.frg-frame.is-succeeded .frg-frame-box { stroke:var(--ok); }
+.frg-frame.is-succeeded .frg-frame-state { fill:var(--ok); }
+.frg-frame.is-failed .frg-frame-box { stroke:var(--danger); stroke-dasharray:none; }
+.frg-frame.is-failed .frg-frame-state { fill:var(--danger); }
+.frg-frame.is-started .frg-frame-box { stroke:var(--brand); animation:frg-breathe 1.6s ease-in-out infinite; }
+.frg-frame.is-started .frg-frame-state { fill:var(--brand); }
+.frg-frame.is-pending .frg-frame-box { stroke:#b45309; }
+.frg-frame.is-pending .frg-frame-state { fill:#b45309; }
+.frg-frame.is-skipped .frg-frame-box, .frg-frame.is-cancelled .frg-frame-box { stroke:#c3ccda; }
+.frg-frame.is-idle .frg-frame-box { stroke:#d9e1ee; }
+.frg-frame.is-selected .frg-frame-box { stroke:#a8c7ff; stroke-width:2; }
+
+/* ---- 缩放控件与导航地图 ------------------------------------------------- */
+.frg-zoom { position:absolute; right:16px; top:44px; display:flex; flex-direction:column; gap:4px; padding:4px; border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.94); box-shadow:var(--shadow-card); }
+.frg-zoom-btn { width:28px; height:26px; border:0; border-radius:7px; background:transparent; color:#4a5768; font:inherit; font-size:14px; line-height:1; cursor:pointer; }
+.frg-zoom-btn.is-wide { width:auto; padding:0 8px; font-size:11.5px; }
+.frg-zoom-btn:hover { background:var(--brand-soft); color:var(--brand); }
+.frg-mini { position:absolute; right:16px; bottom:44px; width:188px; height:124px; border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.92); box-shadow:var(--shadow-card); cursor:crosshair; touch-action:none; }
+.frg-mini[hidden] { display:none; }
+.frg-mini-node { fill:#dfe7f3; stroke:#c3ccda; stroke-width:1; }
+.frg-mini-view { fill:rgba(141,182,255,.18); stroke:#8db6ff; stroke-width:2; }
 
 /* ---- 右侧节点抽屉 ------------------------------------------------------- */
 .frg-side { flex:0 0 388px; display:flex; flex-direction:column; min-height:0; min-width:0; max-width:388px; background:var(--surface); border-left:1px solid var(--line); }

@@ -1423,6 +1423,7 @@ function runGraphViewportTransform(viewport) {
 function applyRunGraphViewport() {
   const group = document.getElementById('frgViewport');
   if (group && RUN_GRAPH) group.setAttribute('transform', runGraphViewportTransform(RUN_GRAPH.viewport));
+  updateRunGraphMinimapView();
 }
 
 function runGraphCanvasHtml(state) {
@@ -1440,10 +1441,139 @@ function runGraphCanvasHtml(state) {
     iteration: state.iteration || {}
   });
   state.boxes = rendered.boxes;
+  // 内联展开以后画布上有好几层的节点：记住每个节点在哪一层，抽屉才取得到它的
+  // 运行数据（递归里的子节点在别的帧上）。
+  state.paths = rendered.paths || {};
   canvas.innerHTML =
     '<g id="frgViewport" transform="' + runGraphViewportTransform(state.viewport) + '">' + rendered.html + '</g>';
   empty.hidden = !rendered.empty;
   if (rendered.empty) empty.textContent = '这份定义还没有节点；运行记录仍然可以查看。';
+  renderRunGraphMinimap();
+}
+
+/// 节点所在的层路径：内联展开的容器 body 里的节点用它自己那层的路径取数据，
+/// 其余就用当前下钻路径。
+function runGraphNodePath(state, nodeId) {
+  const paths = state && state.paths;
+  if (paths && paths[nodeId]) return paths[nodeId];
+  return (state && state.path) || [];
+}
+
+/// 画布右下角的小地图：节点小矩形 + 当前视口高亮框。点一下把视口挪过去。
+function renderRunGraphMinimap() {
+  const state = RUN_GRAPH;
+  const svg = document.getElementById('frgMini');
+  const canvas = document.getElementById('frgCanvas');
+  if (!state || !svg || !canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  // 记住画布尺寸：拖动时每帧都读一次 DOM 会逼着重排。
+  state.miniSize = { width: rect.width, height: rect.height };
+  const view = state.boxes
+    ? window.FlowRunCanvas.minimap(state.boxes, state.viewport, rect)
+    : null;
+  if (!view) {
+    state.miniView = null;
+    svg.setAttribute('hidden', '');
+    svg.textContent = '';
+    return;
+  }
+  state.miniView = view;
+  svg.removeAttribute('hidden');
+  svg.setAttribute('viewBox', [view.view.x, view.view.y, view.view.w, view.view.h].join(' '));
+  svg.innerHTML =
+    view.nodes
+      .map(function (box) {
+        return (
+          '<rect class="frg-mini-node" x="' + box.x + '" y="' + box.y +
+          '" width="' + box.w + '" height="' + box.h + '" rx="10"></rect>'
+        );
+      })
+      .join('') +
+    '<rect class="frg-mini-view" x="' + view.rect.x + '" y="' + view.rect.y +
+    '" width="' + view.rect.w + '" height="' + view.rect.h + '"></rect>';
+}
+
+/// 拖/缩时只挪小地图上那个高亮框，不重画整张小地图。
+function updateRunGraphMinimapView() {
+  const state = RUN_GRAPH;
+  const svg = document.getElementById('frgMini');
+  if (!state || !svg || !state.miniView) return;
+  const frame = svg.querySelector('.frg-mini-view');
+  if (!frame) return;
+  const size = state.miniSize || { width: 900, height: 600 };
+  const rect = window.FlowRunCanvas.viewportRect(state.viewport, size);
+  // 视口挪出了小地图的 viewBox 就整张重画：只挪高亮框会被裁掉，看着像视口丢了。
+  const view = state.miniView.view;
+  const outside =
+    rect.x < view.x ||
+    rect.y < view.y ||
+    rect.x + rect.w > view.x + view.w ||
+    rect.y + rect.h > view.y + view.h;
+  if (outside) {
+    renderRunGraphMinimap();
+    return;
+  }
+  frame.setAttribute('x', rect.x);
+  frame.setAttribute('y', rect.y);
+  frame.setAttribute('width', rect.w);
+  frame.setAttribute('height', rect.h);
+}
+
+/// 把小地图上的点换算成画布世界坐标（`xMidYMid meet` 的逆映射）。
+function runGraphMinimapWorld(event) {
+  const svg = document.getElementById('frgMini');
+  if (!svg || typeof svg.getBoundingClientRect !== 'function') return null;
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const box = String(svg.getAttribute('viewBox') || '')
+    .split(/\s+/)
+    .map(Number);
+  if (box.length !== 4 || !(box[2] > 0) || !(box[3] > 0)) return null;
+  const scale = Math.min(rect.width / box[2], rect.height / box[3]);
+  if (!(scale > 0)) return null;
+  return {
+    x: box[0] + (event.clientX - rect.left - (rect.width - box[2] * scale) / 2) / scale,
+    y: box[1] + (event.clientY - rect.top - (rect.height - box[3] * scale) / 2) / scale
+  };
+}
+
+/// 把某个世界坐标点挪到画布正中（小地图点选用）。
+function centerRunGraphOn(x, y) {
+  const state = RUN_GRAPH;
+  const canvas = document.getElementById('frgCanvas');
+  if (!state || !canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const zoom = state.viewport.zoom > 0 ? state.viewport.zoom : 1;
+  state.viewport.x = rect.width / 2 - x * zoom;
+  state.viewport.y = rect.height / 2 - y * zoom;
+  applyRunGraphViewport();
+}
+
+/// 缩放：默认绕画布中心，滚轮会传指针位置进来。上限/下限之外就停住。
+function zoomRunGraph(factor, anchorX, anchorY) {
+  const state = RUN_GRAPH;
+  const canvas = document.getElementById('frgCanvas');
+  if (!state || !canvas) return;
+  const anchored = typeof anchorX === 'number' && typeof anchorY === 'number';
+  const rect = anchored ? null : canvas.getBoundingClientRect();
+  const px = anchored ? anchorX : rect.width / 2;
+  const py = anchored ? anchorY : rect.height / 2;
+  const viewport = state.viewport;
+  const next = Math.max(
+    RUN_GRAPH_ZOOM_MIN,
+    Math.min(RUN_GRAPH_ZOOM_MAX, viewport.zoom * factor)
+  );
+  if (!(next > 0) || next === viewport.zoom) return;
+  const ratio = next / viewport.zoom;
+  viewport.x = px - (px - viewport.x) * ratio;
+  viewport.y = py - (py - viewport.y) * ratio;
+  viewport.zoom = next;
+  applyRunGraphViewport();
+}
+
+/// 工具条上的「＋ / －」：传倍数，和键盘快捷键同一套量纲。
+function zoomRunGraphBy(factor) {
+  zoomRunGraph(factor);
 }
 
 function renderRunGraph() {
@@ -1588,19 +1718,13 @@ function runGraphDelete() {
 
 let RUN_CONTINUE = null;
 
-/// 当前的观察位置：路径与帧号。
-function runGraphView() {
-  if (!RUN_GRAPH) return { path: [], iteration: {} };
-  return { path: RUN_GRAPH.path || [], iteration: RUN_GRAPH.iteration || {} };
-}
-
 /// 面包屑的内容签名：路径、帧号、每层帧数、父 run。
 function runGraphCrumbsSignature(state) {
   const path = state.path || [];
   const parts = [state.id, path.join('/'), state.parent ? state.parent.id : ''];
-  window.FlowRunCanvas.frameOwners(state.definition, path).forEach(function (entry) {
+  window.FlowRunCanvas.visibleFrameOwners(state.definition, path).forEach(function (entry) {
     const frames = window.FlowRunCanvas.iterations(
-      state.run, state.definition, path.slice(0, entry.depth), state.iteration, entry.node.id);
+      state.run, state.definition, entry.path, state.iteration, entry.node.id);
     const chosen = state.iteration && state.iteration[entry.node.id];
     parts.push(entry.node.id + '#' + (chosen === undefined || chosen === null ? 'all' : chosen) + ':' + frames.join(','));
   });
@@ -1653,9 +1777,11 @@ function renderRunGraphCrumbs(state) {
   }
 
   // 路径上每一层递归各给一个迭代选择器：嵌套循环要能分别选帧。
-  window.FlowRunCanvas.frameOwners(state.definition, path).forEach(function (entry) {
+  // 内联展开的递归也在画布上：不给它一个帧选择器，展开的体只能看「全部帧」
+  // 合并出来的状态，想看清某一次还得先下钻。
+  window.FlowRunCanvas.visibleFrameOwners(state.definition, path).forEach(function (entry) {
     const frames = window.FlowRunCanvas.iterations(
-      state.run, state.definition, path.slice(0, entry.depth), state.iteration, entry.node.id);
+      state.run, state.definition, entry.path, state.iteration, entry.node.id);
     if (!frames.length) return;
     const select = document.createElement('select');
     select.className = 'frg-iter';
@@ -1676,18 +1802,27 @@ function renderRunGraphCrumbs(state) {
   if (tail.childNodes.length) box.appendChild(tail);
 }
 
-/// 当前路径 / 帧号下的节点视图；选「全部迭代」时退回按逻辑 id 聚合（#902）。
+/// 某个节点自己那层的观察位置：抽屉、输入页、子 run 都按它取数据。
+function runGraphNodeView(state, nodeId) {
+  return {
+    path: runGraphNodePath(state, nodeId),
+    iteration: (state && state.iteration) || {}
+  };
+}
+
+/// 节点自己那层路径 / 帧号下的节点视图；选「全部迭代」时退回按逻辑 id 聚合（#902）。
 function runGraphNode(run, nodeId) {
   if (!RUN_GRAPH) return null;
+  const view = runGraphNodeView(RUN_GRAPH, nodeId);
   return window.FlowRunCanvas.nodeAt(
-    run, RUN_GRAPH.definition, RUN_GRAPH.path || [], RUN_GRAPH.iteration || {}, nodeId);
+    run, RUN_GRAPH.definition, view.path, view.iteration, nodeId);
 }
 
 /// 进入复合节点：region / recursion 有体内节点，subflow 去子 run。
 function enterRunGraphNode(nodeId) {
   const state = RUN_GRAPH;
   if (!state || !state.definition) return;
-  const path = state.path || [];
+  const path = runGraphNodePath(state, nodeId);
   const body = window.FlowRunCanvas.bodyAt(state.definition, path);
   const node = (body.nodes || []).find(function (candidate) { return candidate.id === nodeId; });
   if (!node) return;
@@ -1738,7 +1873,7 @@ function setRunGraphIteration(recId, value) {
 function openRunGraphChild(node) {
   const state = RUN_GRAPH;
   if (!state || !node) return;
-  const view = runGraphView();
+  const view = runGraphNodeView(state, node.id);
   const key = window.FlowRunCanvas.eventKeyAt(
     state.run, state.definition, view.path, view.iteration, node.id);
   const current = state.run && state.run.nodes ? state.run.nodes[key] : null;
@@ -1842,7 +1977,7 @@ function inputTabBody(container, run, nodeId, node, definition) {
   const mapping = definitionNode && (definitionNode.out !== undefined ? definitionNode.out : definitionNode.for);
   // `human` / `region` 的 `out` 是可选的：没有映射也照样要显示「这个 kind 怎么
   // 拿值」和已提交的载荷，不能在这里提前返回（#902 / #907 的验收）。
-  const view = runGraphView();
+  const view = runGraphNodeView(RUN_GRAPH, nodeId);
   // journal 现在记了派发时的上下文（#913），面板优先用它解析 /frame、/item、/index。
   const collected = mapping === undefined
     ? { sources: [], pointers: [] }
@@ -1967,7 +2102,7 @@ function renderRunGraphPanel() {
   const definitionNode = definitionNodeById(state.definition, nodeId);
   if (definitionNode) title.appendChild(flowTag(window.FlowRunCanvas.kindLabel(definitionNode.kind), 'off'));
   // 这个节点所在的体跑在第几次迭代：取最深的、会产帧的祖先，中间的 region 不算。
-  const view = runGraphView();
+  const view = runGraphNodeView(state, nodeId);
   const frames = window.FlowRunCanvas.frameOwners(state.definition, view.path);
   if (frames.length) {
     const deepest = frames[frames.length - 1].node;
@@ -2010,7 +2145,7 @@ function renderRunGraphPanel() {
   // 递归 / 循环的完整次数：徽标只写次数，上限与结束条件在这里交代（#904）。
   if (definitionNode) {
     const summary = window.FlowRunCanvas.iterationSummary(
-      state.run, state.definition, (state.path || []), (state.iteration || {}), definitionNode);
+      state.run, state.definition, view.path, (state.iteration || {}), definitionNode);
     if (summary) meta.appendChild(flowEl('span', null, summary));
   }
   side.appendChild(meta);
@@ -2069,17 +2204,21 @@ function bindRunGraphCanvas() {
     if (!RUN_GRAPH) return;
     event.preventDefault();
     const rect = canvas.getBoundingClientRect();
-    const px = event.clientX - rect.left;
-    const py = event.clientY - rect.top;
-    const viewport = RUN_GRAPH.viewport;
-    const factor = Math.exp(-event.deltaY * 0.0015);
-    const next = Math.max(RUN_GRAPH_ZOOM_MIN, Math.min(RUN_GRAPH_ZOOM_MAX, viewport.zoom * factor));
-    const ratio = next / viewport.zoom;
-    viewport.x = px - (px - viewport.x) * ratio;
-    viewport.y = py - (py - viewport.y) * ratio;
-    viewport.zoom = next;
-    applyRunGraphViewport();
+    // deltaMode 1 是「行」、2 是「页」：不归一的话触控板与部分鼠标缩不动。
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+    const factor = Math.exp(-event.deltaY * unit * 0.002);
+    zoomRunGraph(factor, event.clientX - rect.left, event.clientY - rect.top);
   }, { passive: false });
+
+  // 小地图：点一下把视口挪到那里。
+  const mini = document.getElementById('frgMini');
+  if (mini) {
+    mini.addEventListener('click', function (event) {
+      if (!RUN_GRAPH) return;
+      const point = runGraphMinimapWorld(event);
+      if (point) centerRunGraphOn(point.x, point.y);
+    });
+  }
 
   canvas.addEventListener('dblclick', function (event) {
     if (!RUN_GRAPH) return;
@@ -2090,7 +2229,8 @@ function bindRunGraphCanvas() {
     event.preventDefault();
     const id = node.getAttribute('data-frg-node');
     if (drill === 'child') {
-      const body = window.FlowRunCanvas.bodyAt(RUN_GRAPH.definition, RUN_GRAPH.path || []);
+      const body = window.FlowRunCanvas.bodyAt(
+        RUN_GRAPH.definition, runGraphNodePath(RUN_GRAPH, id));
       const definitionNode = (body.nodes || []).find(function (candidate) { return candidate.id === id; });
       if (definitionNode) openRunGraphChild(definitionNode);
     } else {
@@ -2120,7 +2260,25 @@ function bindRunGraphCanvas() {
   });
 
   document.addEventListener('keydown', function (event) {
-    if (!RUN_GRAPH || event.key !== 'Escape') return;
+    if (!RUN_GRAPH) return;
+    const tag = event.target && event.target.tagName;
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if (!typing && (event.key === '+' || event.key === '=')) {
+      event.preventDefault();
+      zoomRunGraph(1.25);
+      return;
+    }
+    if (!typing && (event.key === '-' || event.key === '_')) {
+      event.preventDefault();
+      zoomRunGraph(0.8);
+      return;
+    }
+    if (!typing && event.key === '0') {
+      event.preventDefault();
+      fitRunGraph();
+      return;
+    }
+    if (event.key !== 'Escape') return;
     if (RUN_GRAPH.selection) selectRunGraphNode(null);
     else closeRunGraph();
   });
@@ -2177,6 +2335,7 @@ function fitRunGraph() {
   const bounds = boxes ? window.FlowRunCanvas.bounds(boxes) : null;
   const rect = canvas.getBoundingClientRect();
   if (!bounds || !rect.width || !rect.height) return;
+  state.miniSize = { width: rect.width, height: rect.height };
   const padding = 60;
   const zoom = Math.max(
     RUN_GRAPH_ZOOM_MIN,
