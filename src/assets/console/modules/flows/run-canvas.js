@@ -127,15 +127,39 @@
     });
     return trail;
   }
-  /// 路径上会产出帧段（`id#帧号`）的祖先：recursion，以及 map/loop 模式的
-  /// region。面包屑的迭代选择器、抽屉的「第几次」、子 run id 的兜底都用它。
+  /// 会不会产出帧段（`id#帧号`）：recursion，以及 map/loop 模式的 region。
+  function producesFrames(node) {
+    if (!node) return false;
+    if (node.kind === 'recursion') return true;
+    return node.kind === 'region' && (node.mode === 'map' || node.mode === 'loop');
+  }
+
+  /// 路径上会产出帧段的祖先：recursion，以及 map/loop 模式的 region。面包屑的
+  /// 迭代选择器、抽屉的「第几次」、子 run id 的兜底都用它。
   function frameOwners(definition, path) {
     return walkPath(definition, path).filter(function (entry) {
-      var node = entry.node;
-      if (!node) return false;
-      if (node.kind === 'recursion') return true;
-      return node.kind === 'region' && (node.mode === 'map' || node.mode === 'loop');
+      return producesFrames(entry.node);
     });
+  }
+
+  /// 当前视图里**看得见**的产帧容器：下钻路径上的祖先，加上内联展开在画布上的
+  /// 那些。`path` 是容器所在的那一层 —— 帧号按那一层数。
+  function visibleFrameOwners(definition, path) {
+    var folded = foldedIds(definition);
+    var owners = [];
+    var seen = {};
+    (function walk(nodes, prefix) {
+      (nodes || []).forEach(function (node) {
+        if (!node) return;
+        if (producesFrames(node) && !seen[node.id]) {
+          seen[node.id] = true;
+          owners.push({ node: node, path: prefix });
+        }
+        var inner = inlineBody(node, folded);
+        if (inner) walk(inner.nodes, prefix.concat([node.id]));
+      });
+    })((bodyAt(definition, path).nodes || []), (path || []).slice());
+    return owners;
   }
 
   /// 拆一条 run key：`loop#7/step` → `{ frames: [{owner:'loop', frame:7}], id:'step' }`。
@@ -775,7 +799,7 @@
     if (selected) classes.push('is-selected');
     return (
       '<g class="' + classes.join(' ') + '" data-frg-node="' + attr(node.id) + '"' +
-      ' role="button" tabindex="0" aria-label="' +
+      ' data-frg-drill="body" role="button" tabindex="0" aria-label="' +
       attr(node.id + ' · ' + (STATE_TEXT[state] || state) + ' · 已展开') + '">' +
       '<title>' + esc(node.id + ' · ' + (STATE_TEXT[state] || state) + ' · 展开的' + kindLabel(node.kind)) + '</title>' +
       '<rect class="frg-frame-box" x="' + frame.x + '" y="' + frame.y +
@@ -800,18 +824,23 @@
 
   /// 小地图：节点画成小矩形、当前视口画成高亮框。返回 viewBox 与两组矩形，
   /// flows.js 只负责拼成 `<svg>`、把点击换算成视口中心。
-  function minimap(boxes, viewport, size) {
-    var ids = Object.keys(boxes || {});
-    if (!ids.length) return null;
+  /// 视口在世界坐标里的矩形：小地图的高亮框就是它。
+  function viewportRect(viewport, size) {
+    var zoom = viewport && viewport.zoom > 0 ? viewport.zoom : 1;
     var width = Number(size && size.width) > 0 ? Number(size.width) : 900;
     var height = Number(size && size.height) > 0 ? Number(size.height) : 600;
-    var zoom = viewport && viewport.zoom > 0 ? viewport.zoom : 1;
-    var rect = {
+    return {
       x: -(viewport ? viewport.x : 0) / zoom,
       y: -(viewport ? viewport.y : 0) / zoom,
       w: width / zoom,
       h: height / zoom
     };
+  }
+
+  function minimap(boxes, viewport, size) {
+    var ids = Object.keys(boxes || {});
+    if (!ids.length) return null;
+    var rect = viewportRect(viewport, size);
     var minX = Infinity;
     var minY = Infinity;
     var maxX = -Infinity;
@@ -932,15 +961,13 @@
     render: render,
     bounds: bounds,
     minimap: minimap,
-    // 内联展开用的纯函数，交给 flows.js 与 guardrail 共用。
-    foldedIds: foldedIds,
-    inlineBody: inlineBody,
-    layersOf: layersOf,
     kindLabel: kindLabel,
     // #902：下钻用到的纯函数，交给 flows.js 与 guardrail 共用。
     bodyAt: bodyAt,
     walkPath: walkPath,
     frameOwners: frameOwners,
+    visibleFrameOwners: visibleFrameOwners,
+    viewportRect: viewportRect,
     stateAt: stateAt,
     nodeAt: nodeAt,
     iterations: iterations,

@@ -5940,7 +5940,7 @@ const CHECKS = [
   {
     id: "run-graph-zoom-is-granular",
     run(page) {
-      for (const needle of ["zoomRunGraphBy(0.25)", "zoomRunGraphBy(-0.2)", "onclick=\"fitRunGraph()\""]) {
+      for (const needle of ["zoomRunGraphBy(1.25)", "zoomRunGraphBy(0.8)", "onclick=\"fitRunGraph()\""]) {
         if (!page.includes(needle)) {
           throw new Error("the run graph is missing a zoom control: " + needle);
         }
@@ -5964,6 +5964,61 @@ const CHECKS = [
       return page.replace(
         "Math.min(RUN_GRAPH_ZOOM_MAX, viewport.zoom * factor)",
         "viewport.zoom * factor",
+      );
+    },
+  },
+  {
+    id: "run-graph-inline-expansion-keeps-interactions",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const definition = {
+        graph: {
+          nodes: [
+            {
+              id: "loop",
+              kind: "recursion",
+              mode: "iterate",
+              body: {
+                nodes: [{ id: "step", kind: "task", uses: "http.get@1" }],
+                edges: [],
+              },
+            },
+          ],
+          edges: [],
+        },
+        layout: { positions: { loop: { x: 0, y: 0 }, step: { x: 40, y: 80 } } },
+      };
+      // 展开的框也能双击进去：和折叠的卡片同一套交互。
+      const rendered = canvas.render(definition, { nodes: {} }, null, { path: [], iteration: {} });
+      if (!rendered.html.includes('data-frg-drill="body"')) {
+        throw new Error("an expanded frame cannot be drilled into by double click");
+      }
+      // 展开的递归要能选帧：选择器覆盖「看得见的」产帧容器。
+      if (typeof canvas.visibleFrameOwners !== "function") {
+        throw new Error("the canvas cannot list the frame producers in view");
+      }
+      const owners = canvas.visibleFrameOwners(definition, []);
+      if (owners.length !== 1 || owners[0].node.id !== "loop" || owners[0].path.length !== 0) {
+        throw new Error("an expanded loop is missing from the frame selectors");
+      }
+      // 展开体里的子流双击要按它自己那层找定义节点，否则打不开子 run。
+      const bind = functionBody(page, "bindRunGraphCanvas");
+      if (!bind.includes("runGraphNodePath")) {
+        throw new Error("double-click resolves the node against the drill path, not its own layer");
+      }
+      return "inline expansion keeps drilling, frame selection and double click working";
+    },
+    mutate(page) {
+      return page.replace(
+        "        RUN_GRAPH.definition, runGraphNodePath(RUN_GRAPH, id));",
+        "        RUN_GRAPH.definition, RUN_GRAPH.path || []);",
       );
     },
   },
@@ -6544,8 +6599,13 @@ const CHECKS = [
       if (!crumbs.includes("frg-crumb")) {
         throw new Error("the breadcrumb does not render crumbs");
       }
-      if (!crumbs.includes("FlowRunCanvas.frameOwners")) {
+      // 内联展开的递归也在画布上：选择器要覆盖「看得见的」产帧容器，不只是
+      // 下钻路径上的那些。
+      if (!crumbs.includes("FlowRunCanvas.visibleFrameOwners")) {
         throw new Error("the iteration selectors do not follow the frame-producing ancestors");
+      }
+      if (!functionBody(page, "runGraphCrumbsSignature").includes("visibleFrameOwners")) {
+        throw new Error("the breadcrumb signature ignores the expanded loops");
       }
       const iter = cssRule(page, ".frg-iter");
       if (!iter) throw new Error("the iteration selector has no style");

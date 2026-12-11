@@ -1501,11 +1501,22 @@ function updateRunGraphMinimapView() {
   const frame = svg.querySelector('.frg-mini-view');
   if (!frame) return;
   const size = state.miniSize || { width: 900, height: 600 };
-  const zoom = state.viewport.zoom > 0 ? state.viewport.zoom : 1;
-  frame.setAttribute('x', -state.viewport.x / zoom);
-  frame.setAttribute('y', -state.viewport.y / zoom);
-  frame.setAttribute('width', (size.width || 900) / zoom);
-  frame.setAttribute('height', (size.height || 600) / zoom);
+  const rect = window.FlowRunCanvas.viewportRect(state.viewport, size);
+  // 视口挪出了小地图的 viewBox 就整张重画：只挪高亮框会被裁掉，看着像视口丢了。
+  const view = state.miniView.view;
+  const outside =
+    rect.x < view.x ||
+    rect.y < view.y ||
+    rect.x + rect.w > view.x + view.w ||
+    rect.y + rect.h > view.y + view.h;
+  if (outside) {
+    renderRunGraphMinimap();
+    return;
+  }
+  frame.setAttribute('x', rect.x);
+  frame.setAttribute('y', rect.y);
+  frame.setAttribute('width', rect.w);
+  frame.setAttribute('height', rect.h);
 }
 
 /// 把小地图上的点换算成画布世界坐标（`xMidYMid meet` 的逆映射）。
@@ -1560,9 +1571,9 @@ function zoomRunGraph(factor, anchorX, anchorY) {
   applyRunGraphViewport();
 }
 
-/// 工具条上的「＋ / － / 适应」。
-function zoomRunGraphBy(step) {
-  zoomRunGraph(1 + step);
+/// 工具条上的「＋ / －」：传倍数，和键盘快捷键同一套量纲。
+function zoomRunGraphBy(factor) {
+  zoomRunGraph(factor);
 }
 
 function renderRunGraph() {
@@ -1711,9 +1722,9 @@ let RUN_CONTINUE = null;
 function runGraphCrumbsSignature(state) {
   const path = state.path || [];
   const parts = [state.id, path.join('/'), state.parent ? state.parent.id : ''];
-  window.FlowRunCanvas.frameOwners(state.definition, path).forEach(function (entry) {
+  window.FlowRunCanvas.visibleFrameOwners(state.definition, path).forEach(function (entry) {
     const frames = window.FlowRunCanvas.iterations(
-      state.run, state.definition, path.slice(0, entry.depth), state.iteration, entry.node.id);
+      state.run, state.definition, entry.path, state.iteration, entry.node.id);
     const chosen = state.iteration && state.iteration[entry.node.id];
     parts.push(entry.node.id + '#' + (chosen === undefined || chosen === null ? 'all' : chosen) + ':' + frames.join(','));
   });
@@ -1766,9 +1777,11 @@ function renderRunGraphCrumbs(state) {
   }
 
   // 路径上每一层递归各给一个迭代选择器：嵌套循环要能分别选帧。
-  window.FlowRunCanvas.frameOwners(state.definition, path).forEach(function (entry) {
+  // 内联展开的递归也在画布上：不给它一个帧选择器，展开的体只能看「全部帧」
+  // 合并出来的状态，想看清某一次还得先下钻。
+  window.FlowRunCanvas.visibleFrameOwners(state.definition, path).forEach(function (entry) {
     const frames = window.FlowRunCanvas.iterations(
-      state.run, state.definition, path.slice(0, entry.depth), state.iteration, entry.node.id);
+      state.run, state.definition, entry.path, state.iteration, entry.node.id);
     if (!frames.length) return;
     const select = document.createElement('select');
     select.className = 'frg-iter';
@@ -1789,11 +1802,20 @@ function renderRunGraphCrumbs(state) {
   if (tail.childNodes.length) box.appendChild(tail);
 }
 
+/// 某个节点自己那层的观察位置：抽屉、输入页、子 run 都按它取数据。
+function runGraphNodeView(state, nodeId) {
+  return {
+    path: runGraphNodePath(state, nodeId),
+    iteration: (state && state.iteration) || {}
+  };
+}
+
 /// 节点自己那层路径 / 帧号下的节点视图；选「全部迭代」时退回按逻辑 id 聚合（#902）。
 function runGraphNode(run, nodeId) {
   if (!RUN_GRAPH) return null;
+  const view = runGraphNodeView(RUN_GRAPH, nodeId);
   return window.FlowRunCanvas.nodeAt(
-    run, RUN_GRAPH.definition, runGraphNodePath(RUN_GRAPH, nodeId), RUN_GRAPH.iteration || {}, nodeId);
+    run, RUN_GRAPH.definition, view.path, view.iteration, nodeId);
 }
 
 /// 进入复合节点：region / recursion 有体内节点，subflow 去子 run。
@@ -1851,10 +1873,9 @@ function setRunGraphIteration(recId, value) {
 function openRunGraphChild(node) {
   const state = RUN_GRAPH;
   if (!state || !node) return;
-  const path = runGraphNodePath(state, node.id);
-  const iteration = state.iteration || {};
+  const view = runGraphNodeView(state, node.id);
   const key = window.FlowRunCanvas.eventKeyAt(
-    state.run, state.definition, path, iteration, node.id);
+    state.run, state.definition, view.path, view.iteration, node.id);
   const current = state.run && state.run.nodes ? state.run.nodes[key] : null;
   const attempts = current && current.attempts ? current.attempts : 1;
   const childId = window.FlowRunCanvas.childRunId(state.id, key, attempts, node.flow);
@@ -1956,10 +1977,7 @@ function inputTabBody(container, run, nodeId, node, definition) {
   const mapping = definitionNode && (definitionNode.out !== undefined ? definitionNode.out : definitionNode.for);
   // `human` / `region` 的 `out` 是可选的：没有映射也照样要显示「这个 kind 怎么
   // 拿值」和已提交的载荷，不能在这里提前返回（#902 / #907 的验收）。
-  const view = {
-    path: runGraphNodePath(RUN_GRAPH, nodeId),
-    iteration: RUN_GRAPH ? RUN_GRAPH.iteration || {} : {}
-  };
+  const view = runGraphNodeView(RUN_GRAPH, nodeId);
   // journal 现在记了派发时的上下文（#913），面板优先用它解析 /frame、/item、/index。
   const collected = mapping === undefined
     ? { sources: [], pointers: [] }
@@ -2084,7 +2102,7 @@ function renderRunGraphPanel() {
   const definitionNode = definitionNodeById(state.definition, nodeId);
   if (definitionNode) title.appendChild(flowTag(window.FlowRunCanvas.kindLabel(definitionNode.kind), 'off'));
   // 这个节点所在的体跑在第几次迭代：取最深的、会产帧的祖先，中间的 region 不算。
-  const view = { path: runGraphNodePath(state, nodeId), iteration: state.iteration || {} };
+  const view = runGraphNodeView(state, nodeId);
   const frames = window.FlowRunCanvas.frameOwners(state.definition, view.path);
   if (frames.length) {
     const deepest = frames[frames.length - 1].node;
@@ -2211,7 +2229,8 @@ function bindRunGraphCanvas() {
     event.preventDefault();
     const id = node.getAttribute('data-frg-node');
     if (drill === 'child') {
-      const body = window.FlowRunCanvas.bodyAt(RUN_GRAPH.definition, RUN_GRAPH.path || []);
+      const body = window.FlowRunCanvas.bodyAt(
+        RUN_GRAPH.definition, runGraphNodePath(RUN_GRAPH, id));
       const definitionNode = (body.nodes || []).find(function (candidate) { return candidate.id === id; });
       if (definitionNode) openRunGraphChild(definitionNode);
     } else {
