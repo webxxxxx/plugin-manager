@@ -91,6 +91,8 @@
     this.selection = null;
     this.graphPath = [];
     this.viewport = { x: 40, y: 40, zoom: 1 };
+    // 画布像素尺寸；小地图算视口框用，editor.js 渲染前量一次。
+    this.canvasSize = { width: 900, height: 640 };
     this.connect = null;
     this.issues = [];
     this.remoteIssues = [];
@@ -851,6 +853,24 @@
   FlowV4EditorState.prototype.panBy = function (dx, dy) {
     this.viewport.x += Number(dx) || 0;
     this.viewport.y += Number(dy) || 0;
+    return this;
+  };
+
+  /// 画布像素尺寸：小地图算视口框要用。editor.js 量完写回，量不到就用缺省。
+  FlowV4EditorState.prototype.setCanvasSize = function (width, height) {
+    var w = Number(width);
+    var h = Number(height);
+    if (w > 0 && h > 0) this.canvasSize = { width: w, height: h };
+    return this;
+  };
+
+  /// 把视口中心挪到内容坐标的某一点（小地图点击用），缩放不变。
+  FlowV4EditorState.prototype.centerOn = function (point, size) {
+    var zoom = this.viewport.zoom || 1;
+    var width = size && Number(size.width) > 0 ? Number(size.width) : this.canvasSize.width;
+    var height = size && Number(size.height) > 0 ? Number(size.height) : this.canvasSize.height;
+    this.viewport.x = width / 2 - (Number(point && point.x) || 0) * zoom;
+    this.viewport.y = height / 2 - (Number(point && point.y) || 0) * zoom;
     return this;
   };
 

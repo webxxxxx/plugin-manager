@@ -195,6 +195,60 @@
     );
   }
 
+  /// 卡片上的类型图标：路径画在 24×24 网格里，整组缩到 16px 显示。stroke 用
+  /// `currentColor`，颜色由 `.fv4-icon-<kind>` 给，形状只表达类型不表达状态。
+  var NODE_ICONS = {
+    task: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',
+    value: 'M4 6h16v12H4zM8 12h8',
+    region: 'M3 5h18v14H3zM8 9h8v6H8z',
+    subflow: 'M4 4h9v16H4zM14 12h6M17 9l3 3-3 3',
+    recursion: 'M18 12a6 6 0 1 1-2-4.5M18 6v5h-5',
+    human: 'M12 4a3.2 3.2 0 1 1 0 6.4A3.2 3.2 0 0 1 12 4M5 20c0-3.5 3.1-6.4 7-6.4s7 2.9 7 6.4',
+    wait: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16M12 8v4.5l3 1.8',
+    opaque: 'M12 3 20 8l-8 5-8-5 8-5M4 12l8 5 8-5M4 16l8 5 8-5'
+  };
+
+  /// SVG 文本没有省略号：超字数直接截断并补一个 …（宽度按等宽字体估）。
+  function truncate(text, limit) {
+    var value = String(text === undefined || text === null ? '' : text);
+    return value.length > limit ? value.slice(0, limit - 1) + '…' : value;
+  }
+
+  function nodeIcon(node) {
+    var path = NODE_ICONS[node.kind] || NODE_ICONS.task;
+    return (
+      '<g class="fv4-node-icon fv4-icon-' +
+      attr(node.kind) +
+      '" transform="translate(12,12) scale(0.6667)" aria-hidden="true"><path d="' +
+      path +
+      '"></path></g>'
+    );
+  }
+
+  /// 卡片第二行：优先列输出字段（`out` 的对象键），没有就退到最能说明这条
+  /// 节点的那个字段，别留一行空白。
+  function outputFieldLine(node) {
+    var out = node.out;
+    if (isObject(out)) {
+      var keys = Object.keys(out).filter(function (key) {
+        return key.charAt(0) !== '$';
+      });
+      if (keys.length) {
+        keys.sort();
+        var shown = keys.slice(0, 3).join(', ');
+        return 'out: ' + shown + (keys.length > 3 ? ' +' + (keys.length - 3) : '');
+      }
+    }
+    if (node.kind === 'task') return node.uses ? 'uses: ' + node.uses : '(未选能力)';
+    if (node.kind === 'subflow') return node.flow ? 'flow: ' + node.flow : '(未选子流)';
+    if (node.kind === 'region') return 'mode: ' + (node.mode || 'sequence');
+    if (node.kind === 'recursion') return 'mode: ' + (node.mode || 'iterate');
+    if (node.kind === 'human') return node.form ? 'form' : '';
+    if (node.kind === 'wait') return node.for && node.for.signal ? 'signal' : 'duration';
+    if (node.kind === 'opaque') return node.origin && node.origin.format ? node.origin.format : 'opaque';
+    return '';
+  }
+
   function nodeSvg(state, boxes, key, node) {
     var box = boxes[node.id];
     if (!box) return '';
@@ -202,7 +256,6 @@
     var classes = ['fv4-node'];
     if (nodeSelected(state, node.id)) classes.push('fv4-selected');
     if (issues.length) classes.push('fv4-has-issue');
-    var subtitle = node.kind === 'task' ? node.uses || '(未选能力)' : node.kind === 'subflow' ? node.flow || '(未选子流)' : '';
     var ports =
       '<circle class="fv4-port-hit" cx="0" cy="' +
       NODE_H / 2 +
@@ -243,14 +296,15 @@
       '" height="' +
       NODE_H +
       '" rx="12"></rect>' +
-      '<text class="fv4-node-kind" x="12" y="20">' +
-      esc(kindLabel(node.kind) + ' · ' + node.kind) +
+      '<title>' +
+      esc(kindLabel(node.kind) + ' · ' + node.kind + ' · ' + node.id) +
+      '</title>' +
+      nodeIcon(node) +
+      '<text class="fv4-node-id" x="36" y="23">' +
+      esc(truncate(node.id, 20)) +
       '</text>' +
-      '<text class="fv4-node-id" x="12" y="39">' +
-      esc(node.id) +
-      '</text>' +
-      '<text class="fv4-node-sub" x="12" y="55">' +
-      esc(subtitle) +
+      '<text class="fv4-node-out" x="12" y="47">' +
+      esc(truncate(outputFieldLine(node), 30)) +
       '</text>' +
       (issues.length
         ? '<circle class="fv4-issue-dot" cx="' + (NODE_W - 12) + '" cy="12" r="5"></circle>'
@@ -623,6 +677,93 @@
     return selected(state, 'node', id);
   }
 
+  /// 小地图的取景：节点包围盒 ∪ 当前视口（视口可能扫到节点外），加了留白。
+  /// 画布尺寸由 editor.js 量完写进 `state.canvasSize`，测试里走缺省的 900×640。
+  function minimapView(state, boxes) {
+    var ids = Object.keys(boxes);
+    if (!ids.length) return null;
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+    ids.forEach(function (id) {
+      var box = boxes[id];
+      minX = Math.min(minX, box.x);
+      minY = Math.min(minY, box.y);
+      maxX = Math.max(maxX, box.x + box.w);
+      maxY = Math.max(maxY, box.y + box.h);
+    });
+    var size = state.canvasSize || {};
+    var width = Number(size.width) > 0 ? Number(size.width) : 900;
+    var height = Number(size.height) > 0 ? Number(size.height) : 640;
+    var viewport = state.viewport || { x: 0, y: 0, zoom: 1 };
+    var zoom = viewport.zoom > 0 ? viewport.zoom : 1;
+    var rect = {
+      x: Math.round((-viewport.x / zoom) * 10) / 10,
+      y: Math.round((-viewport.y / zoom) * 10) / 10,
+      w: Math.round((width / zoom) * 10) / 10,
+      h: Math.round((height / zoom) * 10) / 10
+    };
+    var left = Math.min(minX, rect.x);
+    var top = Math.min(minY, rect.y);
+    var right = Math.max(maxX, rect.x + rect.w);
+    var bottom = Math.max(maxY, rect.y + rect.h);
+    var pad = 40;
+    return {
+      x: left - pad,
+      y: top - pad,
+      w: right - left + pad * 2,
+      h: bottom - top + pad * 2,
+      rect: rect,
+      nodes: ids.map(function (id) {
+        var box = boxes[id];
+        return { x: box.x, y: box.y, w: box.w, h: box.h };
+      })
+    };
+  }
+
+  function minimapSvg(state, boxes) {
+    var view = minimapView(state, boxes);
+    if (!view) return '';
+    return (
+      '<div class="fv4-minimap" data-action="minimap" title="小地图：点一下把视口挪到那里">' +
+      '<svg viewBox="' +
+      view.x +
+      ' ' +
+      view.y +
+      ' ' +
+      view.w +
+      ' ' +
+      view.h +
+      '" preserveAspectRatio="xMidYMid meet">' +
+      view.nodes
+        .map(function (rect) {
+          return (
+            '<rect class="fv4-mini-node" x="' +
+            rect.x +
+            '" y="' +
+            rect.y +
+            '" width="' +
+            rect.w +
+            '" height="' +
+            rect.h +
+            '" rx="10"></rect>'
+          );
+        })
+        .join('') +
+      '<rect class="fv4-mini-view" x="' +
+      view.rect.x +
+      '" y="' +
+      view.rect.y +
+      '" width="' +
+      view.rect.w +
+      '" height="' +
+      view.rect.h +
+      '"></rect>' +
+      '</svg></div>'
+    );
+  }
+
   function canvas(state) {
     var graph = graphOf(state);
     var boxes = nodeBoxes(state);
@@ -675,6 +816,7 @@
       ((graph.nodes || []).length ? ' hidden' : '') +
       '><strong>还没有节点</strong><span>从节点列表添加节点，再从右侧端口拖线到目标节点</span><button type="button" class="ghost fv4-mini" data-action="show-catalog">去添加节点</button></div>' +
       '</div>' +
+      minimapSvg(state, boxes) +
       '<p class="fv4-hint">拖节点移动；从右侧端口拖到目标节点连线；滚轮缩放；Delete 删除选中；双击 region/recursion 进入 body，双击 subflow 进入子流定义。</p>'
     );
   }

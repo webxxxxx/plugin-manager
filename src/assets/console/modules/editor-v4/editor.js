@@ -503,6 +503,9 @@
     canvasRectCache = null;
     // 整页重绘已经覆盖所有待画的局部，同时丢掉还在排队的合并请求。
     clearPaint();
+    // 小地图的视口框要知道画布像素尺寸：量一次写回状态，量不到就用缺省值。
+    var measured = canvasRect();
+    state().setCanvasSize(measured.width, measured.height);
     var view = state().render();
     setPane('fv4Head', view.head);
     setPane('fv4Catalog', view.catalog || '');
@@ -548,6 +551,27 @@
     Array.prototype.forEach.call(document.querySelectorAll('.fv4-tabs [data-tab]'), function (button) {
       button.classList.toggle('on', button.getAttribute('data-tab') === name);
     });
+  }
+
+  /// 小地图点击 → 内容坐标。svg 用 `preserveAspectRatio="xMidYMid meet"`，先把
+  /// 缩放取小的一侧，再扣掉居中留下的偏移。
+  function minimapWorld(event) {
+    var svg = document.querySelector('#fv4Canvas .fv4-minimap svg');
+    if (!svg || typeof svg.getBoundingClientRect !== 'function') return null;
+    var rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    var viewBox = String(svg.getAttribute('viewBox') || '')
+      .split(/\s+/)
+      .map(Number);
+    if (viewBox.length !== 4 || !(viewBox[2] > 0) || !(viewBox[3] > 0)) return null;
+    var scale = Math.min(rect.width / viewBox[2], rect.height / viewBox[3]);
+    if (!(scale > 0)) return null;
+    var offsetX = (rect.width - viewBox[2] * scale) / 2;
+    var offsetY = (rect.height - viewBox[3] * scale) / 2;
+    return {
+      x: viewBox[0] + (event.clientX - rect.left - offsetX) / scale,
+      y: viewBox[1] + (event.clientY - rect.top - offsetY) / scale
+    };
   }
 
   function canvasRect() {
@@ -782,6 +806,12 @@
         if (state().connect) state().cancelConnect();
         else state().clearSelection();
         render();
+      } else if (action === 'minimap') {
+        var minimapPoint = minimapWorld(event);
+        if (minimapPoint) {
+          state().centerOn(minimapPoint);
+          render();
+        }
       } else if (action === 'node') {
         var clickedNode = target.getAttribute('data-node');
         if (state().connect) {
