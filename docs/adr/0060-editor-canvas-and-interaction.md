@@ -49,8 +49,9 @@ P2-B 不能等 P4，也不能用测试桩冒充真实后端。v1 编辑器在 P4
 - 节点拖动写 layout；释放后重新校验；`contentJSON()` / `contentText()` 不变。
 - 右侧端口按下开始连线，释放到目标节点建 `success` 边；自连/重复边拒绝。
 - 选中边可改 `on` / `port` / `when`；`join` 属于目标节点，属性面板跳过去改。
-- region / recursion 双击进入 body，面包屑回根图；嵌套 graph 的编辑走
-  `graphAt` / `addNodeAt` / `removeEdgeAt`，id 仍全定义唯一。
+- region / recursion 双击进入 body，面包屑回根图；subflow 双击走 `enterSubflow`
+  打开它引用的那份定义（跨定义下钻），面包屑上多一层「子流 <id>」。嵌套 graph
+  的编辑走 `graphAt` / `addNodeAt` / `removeEdgeAt`，id 仍全定义唯一。
 - Delete 删除选中（节点连边一起）；Escape 取消连线/关闭；文本输入里的
   Escape/Delete 不劫持。
 - 无 undo/redo：P2-B 不做历史栈，交互只保留当前文档；P4 若需要再补。

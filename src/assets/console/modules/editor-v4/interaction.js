@@ -770,6 +770,22 @@
     return this;
   };
 
+  /// 双击节点的去向：分组/递归展开它自己的 body，子流打开它引用的那份定义。
+  /// 返回 `{ kind: 'graph' }`、`{ kind: 'subflow', flow }`，或 `null`（没有可展开的
+  /// 东西）。子流还没选子流时也返回目标（flow 为空字符串），让编辑器能提示
+  /// 「请先在属性面板选择子流」，而不是双击毫无反应。
+  FlowV4EditorState.prototype.doubleClickTarget = function (id) {
+    var node = this.doc.node(id);
+    if (!node) return null;
+    if (util().isNestedKind(node.kind)) {
+      return isObject(node.body) ? { kind: 'graph' } : null;
+    }
+    if (node.kind === 'subflow') {
+      return { kind: 'subflow', flow: typeof node.flow === 'string' ? node.flow : '' };
+    }
+    return null;
+  };
+
   // ---- 连线 --------------------------------------------------------------
 
   FlowV4EditorState.prototype.beginConnect = function (id, x, y) {
