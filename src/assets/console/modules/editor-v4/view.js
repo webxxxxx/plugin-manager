@@ -267,8 +267,8 @@
     );
   }
 
-  /// 卡片上的类型图标：路径画在 24×24 网格里，整组缩到 16px 显示。stroke 用
-  /// `currentColor`，颜色由 `.fv4-icon-<kind>` 给，形状只表达类型不表达状态。
+  /// 卡片上的类型图标：路径画在 24×24 网格里，整组缩到 16px 显示。图标只用一种
+  /// 墨色，形状只表达类型不表达状态。
   var NODE_ICONS = {
     task: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',
     value: 'M4 6h16v12H4zM8 12h8',
@@ -280,6 +280,10 @@
     opaque: 'M12 3 20 8l-8 5-8-5 8-5M4 12l8 5 8-5M4 16l8 5 8-5'
   };
 
+  function iconPath(kind) {
+    return NODE_ICONS[kind] || NODE_ICONS.task;
+  }
+
   /// SVG 文本没有省略号：超字数直接截断并补一个 …（宽度按等宽字体估）。
   function truncate(text, limit) {
     var value = String(text === undefined || text === null ? '' : text);
@@ -287,18 +291,61 @@
   }
 
   function nodeIcon(node) {
-    var path = NODE_ICONS[node.kind] || NODE_ICONS.task;
     return (
       '<g class="fv4-node-icon fv4-icon-' +
       attr(node.kind) +
       '" transform="translate(12,12) scale(0.6667)" aria-hidden="true"><path d="' +
-      path +
+      iconPath(node.kind) +
       '"></path></g>'
     );
   }
 
-  /// 卡片第二行：优先列输出字段（`out` 的对象键），没有就退到最能说明这条
-  /// 节点的那个字段，别留一行空白。
+  /// 同一份图标路径的另一种画法：左侧目录不在画布那个大 SVG 里，要独立小 svg。
+  /// 图标只用一种墨色（见 editor.css 的 `.fv4-node-icon` / `.fv4-cat-icon`），
+  /// 形状只表达类型。
+  function iconSvg(kind, size) {
+    var px = Number(size) > 0 ? Number(size) : 18;
+    return (
+      '<svg class="fv4-cat-icon" viewBox="0 0 24 24" width="' +
+      px +
+      '" height="' +
+      px +
+      '" aria-hidden="true"><path d="' +
+      iconPath(kind) +
+      '"></path></svg>'
+    );
+  }
+
+  /// 单个算子的紧凑写法：`$from /nodes/a/out`、`$join [$from /a, x]`。
+  /// 只认一个 `$` 键的对象（多键或没有算子的对象交给调用方兜底）。
+  function expressionText(value, depth) {
+    if (!isObject(value)) return '';
+    var ops = Object.keys(value).filter(function (key) {
+      return key.charAt(0) === '$';
+    });
+    if (ops.length !== 1) return '';
+    return ops[0] + ' ' + operandText(value[ops[0]], depth === undefined ? 1 : depth);
+  }
+
+  /// 操作数写法：字符串不套引号（卡片窄），数组展开成 `[…]`，嵌套算子递归，
+  /// 深度到 3 就把对象折叠成 `{…}`，免得一行里塞下整棵表达式。
+  function operandText(value, depth) {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (Array.isArray(value)) {
+      return '[' + value.map(function (item) { return operandText(item, depth + 1); }).join(', ') + ']';
+    }
+    if (isObject(value)) {
+      if (depth >= 3) return '{…}';
+      var nested = expressionText(value, depth + 1);
+      if (nested) return nested;
+      return '{…}';
+    }
+    return String(value);
+  }
+
+  /// 卡片第二行：优先列输出字段（`out` 的对象键）；`out` 只有一个表达式时直接
+  /// 显示这个表达式；都没有就退到最能说明这条节点的那个字段，别留一行空白。
   function outputFieldLine(node) {
     var out = node.out;
     if (isObject(out)) {
@@ -310,6 +357,8 @@
         var shown = keys.slice(0, 3).join(', ');
         return 'out: ' + shown + (keys.length > 3 ? ' +' + (keys.length - 3) : '');
       }
+      var expression = expressionText(out);
+      if (expression) return 'out: ' + expression;
     }
     if (node.kind === 'task') return node.uses ? 'uses: ' + node.uses : '(未选能力)';
     if (node.kind === 'subflow') return node.flow ? 'flow: ' + node.flow : '(未选子流)';
@@ -483,6 +532,7 @@
             '" draggable="true" data-row="node" data-kind="' +
             attr(kind) +
             '" role="button" tabindex="0">' +
+            iconSvg(kind, 18) +
             '<span class="fv4-cat-main"><span class="fv4-cat-name">' +
             esc(kindLabel(kind)) +
             '</span><span class="fv4-cat-desc">' +

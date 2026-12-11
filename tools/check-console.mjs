@@ -5220,6 +5220,40 @@ const CHECKS = [
     },
   },
   {
+    id: "editor-icons-stay-monochrome",
+    run(page) {
+      const cardIcon = cssRule(page, ".fv4-node-icon");
+      if (!cardIcon || !/color:var\(--text\)/.test(cardIcon)) {
+        throw new Error("the canvas icon is tinted; icons must stay one ink colour");
+      }
+      const catalogIcon = cssRule(page, ".fv4-cat-icon");
+      if (!catalogIcon || !/color:var\(--text\)/.test(catalogIcon)) {
+        throw new Error("the left catalog icon is tinted; icons must stay one ink colour");
+      }
+      for (const kind of [
+        "task",
+        "value",
+        "region",
+        "subflow",
+        "recursion",
+        "human",
+        "wait",
+        "opaque",
+      ]) {
+        if (page.includes(".fv4-icon-" + kind + " {")) {
+          throw new Error("the " + kind + " icon still carries a per-kind colour");
+        }
+      }
+      return "the canvas card and the left catalog draw the same icon path in one ink colour, with no per-kind tint";
+    },
+    mutate(page) {
+      return page.replace(
+        ".fv4-node-icon { color:var(--text); }",
+        ".fv4-node-icon { color:#2f6fed; }",
+      );
+    },
+  },
+  {
     id: "flow-page-matches-the-v4-shell",
     run(page) {
       if (!/<section class="card list-card hidden" id="flowPage">/.test(page)) {
