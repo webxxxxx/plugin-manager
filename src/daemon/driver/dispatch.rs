@@ -76,7 +76,20 @@ impl Daemon {
                         if probe {
                             self.host.probe_status(&service, &mut status);
                         }
-                        rpc::ok(id, status_json(status))
+                        let mut value = status_json(status);
+                        if self
+                            .host
+                            .registry
+                            .get(&service)
+                            .is_some_and(|service| service.is_tool_only())
+                        {
+                            if let Some(summary) =
+                                value.get_mut("summary").and_then(Value::as_object_mut)
+                            {
+                                summary.insert("toolOnly".to_string(), Value::Bool(true));
+                            }
+                        }
+                        rpc::ok(id, value)
                     }
                     None => rpc::err_data(
                         id,

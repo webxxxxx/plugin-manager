@@ -132,6 +132,14 @@ fn the_list_reply_carries_tool_only_cores_in_their_own_key() {
         .find(|row| row["summary"]["id"] == "coretool")
         .unwrap_or_else(|| panic!("tool-only core is missing from cores: {listed}"));
     assert_eq!(core["summary"]["toolOnly"], true, "{core}");
+
+    let status = send_on(
+        &mut daemon,
+        channel::Endpoint::User,
+        "svc.status",
+        json!({"id": "coretool"}),
+    );
+    assert_eq!(status["result"]["summary"]["toolOnly"], true, "{status}");
 }
 
 /// A tool-only package is not a service, so the service lifecycle verbs
