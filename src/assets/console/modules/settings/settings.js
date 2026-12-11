@@ -315,8 +315,8 @@ function systemComponentsPage() {
         version: service.version,
         meta: metaParts.join(' · '),
         metaLabel: sizeText ? '包大小 ' + sizeText : '',
-        stateText: settingsSystemStateText(service.state),
-        tone: settingsSystemStateTone(service.state),
+        stateText: service.toolOnly === true ? '已安装' : settingsSystemStateText(service.state),
+        tone: service.toolOnly === true ? 'on' : settingsSystemStateTone(service.state),
         actions: actions,
       }));
     });
@@ -358,9 +358,13 @@ function systemComponentsPage() {
           return service.id === 'store' && service.hostManaged === true;
         }) || null;
       }
-      const cores = services.filter(function (service) {
-        return service.hostManaged === true;
-      });
+      const cores = Array.isArray(body.cores)
+        ? body.cores.filter(function (service) {
+            return service.hostManaged === true;
+          })
+        : services.filter(function (service) {
+            return service.hostManaged === true;
+          });
       render(cores, null);
       return systemCoreCatalog().then(function (latest) {
         if (latest) render(cores, latest);

@@ -314,20 +314,31 @@ impl ApiFace {
     }
 
     /// Project `svc.list` into the summaries the console consumes.
+    ///
+    /// `services` is the live-service list (tool-only packages are absent by
+    /// design). `cores` carries every host-managed core package, including
+    /// those tool-only ones, so the settings page can show them as installed
+    /// without pretending they are services.
     fn list_services_rpc(&self, budget: &CallBudget) -> Response {
         match self.rpc(budget, "svc.list", json!({})) {
             Ok(value) => {
-                let services: Vec<Value> = value
-                    .get("services")
-                    .and_then(Value::as_array)
-                    .map(|services| {
-                        services
-                            .iter()
-                            .filter_map(|service| project_service(service, &self.config.paths))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Response::json(200, &json!({ "services": services }))
+                let projected = |items: Option<&Value>| -> Vec<Value> {
+                    items
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| project_service(item, &self.config.paths))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let services = projected(value.get("services"));
+                let cores = projected(value.get("cores"))
+                    .into_iter()
+                    .filter(|core| core.get("hostManaged") == Some(&Value::Bool(true)))
+                    .collect::<Vec<_>>();
+                Response::json(200, &json!({ "services": services, "cores": cores }))
             }
             Err(response) => response,
         }
