@@ -526,45 +526,37 @@ fn install_archive(
     let unpacked_dir = work.join("unpacked");
     fs::create_dir_all(&unpacked_dir)
         .map_err(|error| format!("create {}: {}", unpacked_dir.display(), error))?;
-    let binary = executable_names()[0].clone();
-    // Do not stage the archive and the whole release tree on a device whose
-    // /data has a few megabytes free: stream tar.gz from stdin and extract
-    // only the executable the swap needs. Core packages travel beside the
-    // binary in a full release; a host upgrade must not fail on them (#923).
+    // A device with 6.4 MB free cannot hold the compressed archive plus the
+    // whole unpacked release plus a staged binary (>11 MB): stream tar.gz
+    // from stdin, unpack the tree once, and let `swap` rename the main binary
+    // into place instead of copying it. Peak use is the unpacked tree (~5.9 MB
+    // for aarch64 musl). Core packages travel beside the binary; if installing
+    // them runs out of space, that is reported as skipped, not a failed
+    // host upgrade (#923).
     let stream = streams_from_stdin(bytes);
     let archive = work.join(asset);
     if !stream {
         fs::write(&archive, bytes)
             .map_err(|error| format!("write {}: {}", archive.display(), error))?;
     }
-    if let Err(error) = run_tar(bytes, &archive, &unpacked_dir, &binary) {
+    if let Err(error) = run_tar(bytes, &archive, &unpacked_dir) {
         let _ = fs::remove_dir_all(&work);
         return Err(error);
     }
     fs::create_dir_all(dir).map_err(|error| format!("create {}: {}", dir.display(), error))?;
     let root = unpack_root(&unpacked_dir)?;
     let outcome = swap::install_files(dir, &root);
-    // The release tree carries the core packages next to the binary. Try to
-    // install them after the swap; on a tight /data the extraction can fail
-    // with ENOSPC, and that must not turn a successful host upgrade into a
-    // failed one. A failed swap installs nothing.
-    let mut unpacked = crate::manage::ops::core_release::Unpacked::default();
-    if outcome.is_ok() {
-        let core_dir = work.join("core-packages");
-        if let Err(error) = fs::create_dir_all(&core_dir) {
-            unpacked
-                .skipped
-                .push(format!("core packages skipped: {error}"));
-        } else if let Err(error) = run_tar(bytes, &archive, &core_dir, "core") {
-            let _ = fs::remove_dir_all(&core_dir);
-            unpacked
-                .skipped
-                .push(format!("core packages skipped: {error}"));
-        } else {
-            unpacked =
-                crate::manage::ops::core_release::unpack_from(&core_dir.join("core"), config);
-        }
-    }
+    // The release tree carries the core packages next to the binary; the
+    // daemon never touches them at boot, so the upgrade is the one place that
+    // installs them (same transaction as `plugin install --core`; ADR-0050).
+    // A failed swap installs nothing.
+    let unpacked = match &outcome {
+        Ok(()) => crate::manage::ops::core_release::unpack_from(
+            &root.join(crate::manage::ops::core_release::SHIPPED_DIR),
+            config,
+        ),
+        Err(_) => crate::manage::ops::core_release::Unpacked::default(),
+    };
     let _ = fs::remove_dir_all(&work);
     outcome?;
     Ok(unpacked)
@@ -592,12 +584,14 @@ fn streams_from_stdin(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x1f, 0x8b]) || bytes.get(257..262).is_some_and(|magic| magic == b"ustar")
 }
 
-/// Run the platform `tar` for one member into `dir`.
+/// Run the platform `tar` into `dir`.
 ///
-/// gzip/tar input is streamed through stdin; a Windows zip needs the archive
-/// file written by the caller. Only the requested member is extracted, so the
-/// temp tree never holds the whole release.
-fn run_tar(bytes: &[u8], archive: &Path, dir: &Path, member: &str) -> Result<(), String> {
+/// gzip/tar input is streamed through stdin, so the archive itself never lands
+/// in the temp tree; a Windows zip needs the archive file written by the
+/// caller. The caller may still extract the whole release: on a 6.4 MB /data
+/// the compressed archive plus its unpacked tree is smaller than the old
+/// archive-copy plus full-tree plus staged-binary sequence (#923).
+fn run_tar(bytes: &[u8], archive: &Path, dir: &Path) -> Result<(), String> {
     let stream = streams_from_stdin(bytes);
     let mut command = Command::new("tar");
     command.arg(tar_mode(bytes));
@@ -609,7 +603,6 @@ fn run_tar(bytes: &[u8], archive: &Path, dir: &Path, member: &str) -> Result<(),
     command
         .arg("-C")
         .arg(dir)
-        .arg(member)
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     if stream {
