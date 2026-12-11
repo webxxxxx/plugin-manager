@@ -16,6 +16,7 @@ const STOP_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 两次探测之间的间隔。
+#[cfg(windows)]
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// 把 `temporary` 放到 `target` 的位置。
@@ -35,7 +36,7 @@ pub(super) fn replace_executable(temporary: &Path, target: &Path) -> io::Result<
 
 #[cfg(not(windows))]
 pub(super) fn replace_executable(temporary: &Path, target: &Path) -> io::Result<()> {
-    replace_file(temporary, target).map_err(io::Error::other)
+    super::replace_file(temporary, target).map_err(io::Error::other)
 }
 
 /// 等到 `ready` 返回 `true`，最多等 `budget`。
@@ -145,8 +146,11 @@ pub(super) fn refuse_running_daemon(control_dir: &Path, target: &Path) -> Option
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::*;
+    #[cfg(windows)]
     use crate::platform::test_support::TempDir;
+    #[cfg(windows)]
     use std::fs;
 
     /// #899：换映像的等待有界，等到就立刻返回，等不到就报超时而不是挂住。
