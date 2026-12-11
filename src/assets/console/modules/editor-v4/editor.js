@@ -876,14 +876,22 @@
       }
     });
 
+    // 双击节点：分组/递归展开 body，子流打开它引用的那份定义（没有可展开的
+    // 东西时保持双击前的作用，不报错）。只认画布里节点本体上的双击：节点操作条
+    // （复制/展开/删除）和检查器里的「选中 X」按钮也带 data-action，点它们不该
+    // 把画布导航走。
     root.addEventListener('dblclick', function (event) {
-      var node = event.target.closest('[data-action="node"]');
+      var node = event.target.closest('.fv4-canvas [data-action="node"]');
       if (!node) return;
+      if (event.target.closest('[data-action]') !== node) return;
       var id = node.getAttribute('data-node');
-      var value = state().node(id);
-      if (value && (value.kind === 'region' || value.kind === 'recursion') && state().enterGraph(id)) {
-        render();
+      var target = state().doubleClickTarget(id);
+      if (!target) return;
+      if (target.kind === 'graph') {
+        if (state().enterGraph(id)) render();
+        return;
       }
+      enterSubflow(target.flow);
     });
 
     root.addEventListener('change', function (event) {
