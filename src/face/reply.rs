@@ -199,6 +199,28 @@ mod tests {
         assert_eq!(row["category"], "storage");
     }
 
+    /// A tool-only core is absent from the service list but still appears in
+    /// the `cores` inventory; the row keeps the marker the settings page uses
+    /// to say 已安装 instead of a service state it does not have.
+    #[test]
+    fn a_tool_only_core_row_keeps_the_marker() {
+        let paths = Paths::under(std::path::Path::new("core-row"));
+        let version_dir = paths.cores_dir.join("openai").join("0.1.0");
+        let status = json!({
+            "summary": {
+                "id": "openai",
+                "kind": "core",
+                "version": "0.1.0",
+                "toolOnly": true,
+                "installDir": version_dir.to_string_lossy(),
+            },
+            "details": {"config": null},
+        });
+        let row = project_service(&status, &paths).expect("row");
+        assert_eq!(row["hostManaged"], true);
+        assert_eq!(row["toolOnly"], true);
+    }
+
     fn named(call: Option<CallId>) -> Response {
         rpc_error(support::RpcFailure {
             status: 500,

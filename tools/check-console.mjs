@@ -1441,21 +1441,25 @@ const CHECKS = [
     id: "system-core-list-is-host-managed",
     run(page) {
       const body = functionBody(page, "systemComponentsPage");
-      const cores = body.indexOf("const cores = services.filter");
-      if (cores < 0 || !body.slice(cores, cores + 200).includes("service.hostManaged === true")) {
-        throw new Error("the system components page must list only host-managed services");
+      const cores = body.indexOf("const cores = Array.isArray(body.cores)");
+      if (
+        cores < 0 ||
+        !body.slice(cores, cores + 260).includes("body.cores.filter") ||
+        !body.slice(cores, cores + 260).includes("service.hostManaged === true")
+      ) {
+        throw new Error("the system components page must prefer the core inventory and keep only host-managed entries");
       }
       for (const banned of ["/stop", "/start", "/uninstall", "卸载"]) {
         if (body.includes(banned)) {
           throw new Error("a system component may be upgraded, never stopped or uninstalled: " + banned);
         }
       }
-      return "the system components page lists host-managed services only, with no stop/uninstall";
+      return "the system components page lists host-managed cores from the API inventory, with no stop/uninstall";
     },
     mutate(page) {
       return page.replace(
-        "      const cores = services.filter(function (service) {\n        return service.hostManaged === true;\n      });",
-        "      const cores = services.filter(function (service) {\n        return service.hostManaged === false;\n      });",
+        "const cores = Array.isArray(body.cores)",
+        "const cores = Array.isArray(body.services)",
       );
     },
   },

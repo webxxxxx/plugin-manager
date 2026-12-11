@@ -106,6 +106,34 @@ fn a_tool_only_package_is_absent_from_every_service_list() {
     assert!(status.get("error").is_none(), "{status}");
 }
 
+/// `svc.list` keeps the tool-only package out of `services` but carries it in
+/// the separate `cores` inventory the settings page reads. Without that second
+/// key an installed tool-only core (for example `openai`) renders as 未安装.
+#[test]
+fn the_list_reply_carries_tool_only_cores_in_their_own_key() {
+    let mut core = tool_service("coretool", Kind::Core, &["echo"], Path::new("."));
+    core.exec.as_mut().expect("core exec").modes = Modes {
+        service: false,
+        tool: true,
+    };
+    let mut daemon = daemon_with(vec![core, plugin("demo", &["echo"])]);
+
+    let listed = send_on(&mut daemon, channel::Endpoint::User, "svc.list", json!({}));
+    assert!(listed.get("error").is_none(), "{listed}");
+    assert!(
+        !listed_ids(&listed).contains(&"coretool".to_string()),
+        "a tool-only package must stay out of the service list: {listed}"
+    );
+    let cores = listed["result"]["cores"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no cores array: {listed}"));
+    let core = cores
+        .iter()
+        .find(|row| row["summary"]["id"] == "coretool")
+        .unwrap_or_else(|| panic!("tool-only core is missing from cores: {listed}"));
+    assert_eq!(core["summary"]["toolOnly"], true, "{core}");
+}
+
 /// A tool-only package is not a service, so the service lifecycle verbs
 /// (`start`, `stop`, and `restart` — which stops first) answer the new typed
 /// `NotAService` — not `NotAPlugin` (it is a plugin) and not `UnknownService`

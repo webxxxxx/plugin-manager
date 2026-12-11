@@ -43,7 +43,32 @@ impl Daemon {
             control::Command::Version => rpc::ok(id, json!({ "version": self.catalog.version() })),
             control::Command::List => {
                 let statuses = self.host.statuses(now);
-                rpc::ok(id, json!({"services": statuses}))
+                // `statuses` deliberately hides tool-only packages (ADR-0053):
+                // they have no service state. The settings page still has to
+                // show them as installed, so the same reply carries the core
+                // packages separately. `svc list` renders only `services`; the
+                // API projects `cores` into its own key.
+                let cores: Vec<Value> = self
+                    .host
+                    .registry
+                    .values()
+                    .filter(|service| {
+                        service.kind == crate::kernel::registry::Kind::Core
+                            && !crate::kernel::registry::is_reserved_id(&service.id)
+                    })
+                    .map(|service| {
+                        let mut status = status_json(self.host.status_for(service, now));
+                        if service.is_tool_only() {
+                            if let Some(summary) =
+                                status.get_mut("summary").and_then(Value::as_object_mut)
+                            {
+                                summary.insert("toolOnly".to_string(), Value::Bool(true));
+                            }
+                        }
+                        status
+                    })
+                    .collect();
+                rpc::ok(id, json!({"services": statuses, "cores": cores}))
             }
             control::Command::Status { service, probe } => {
                 match self.host.status_for_id(&service, now) {
