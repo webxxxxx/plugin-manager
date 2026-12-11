@@ -814,21 +814,25 @@
     var header = 42;
 
     /// 排一张图（以 0,0 起算）；容器先排内部，再按框尺寸参与父图布局。
+    /// 折叠的容器在画布上就是一张卡片，按展开后的框尺寸占位会白空一大片。
+    var self = this;
     var arrange = function (target) {
       var nodes = target.nodes || [];
       var sizes = {};
       var bodies = {};
       nodes.forEach(function (node) {
-        if (isObject(node.body) && Array.isArray(node.body.nodes) && node.body.nodes.length) {
-          var inner = arrange(node.body);
-          bodies[node.id] = inner;
-          sizes[node.id] = {
-            w: Math.max(190, inner.size.w + pad * 2),
-            h: inner.size.h + pad * 2 + header
-          };
-        } else {
+        if (!isObject(node.body) || !Array.isArray(node.body.nodes) || !node.body.nodes.length) {
           sizes[node.id] = { w: 190, h: 64 };
+          return;
         }
+        var inner = arrange(node.body);
+        bodies[node.id] = inner;
+        sizes[node.id] = self.doc.isFolded(node.id)
+          ? { w: 190, h: 64 }
+          : {
+              w: Math.max(190, inner.size.w + pad * 2),
+              h: inner.size.h + pad * 2 + header
+            };
       });
       var layout = layerPositions(layerOrder(target), sizes, gap);
       nodes.forEach(function (node) {
@@ -861,12 +865,27 @@
     return this;
   };
 
-  /// 把当前 graph 的节点包围盒装进画布：只缩小不放大，并居中。
+  /// 当前视图里看得见的节点（折叠的容器不算它的 body：展开才画得出子节点）。
+  FlowV4EditorState.prototype.visibleNodeIds = function () {
+    var ids = [];
+    var self = this;
+    (function walk(graph) {
+      (graph.nodes || []).forEach(function (node) {
+        ids.push(node.id);
+        var nested = isObject(node.body) && Array.isArray(node.body.nodes) && node.body.nodes.length;
+        if (nested && !self.doc.isFolded(node.id)) walk(node.body);
+      });
+    })(this.graph());
+    return ids;
+  };
+
+  /// 把看得见的节点（含展开容器的子节点）的包围盒装进画布：只缩小不放大，并居中。
+  /// 只算当前图会漏掉容器框：框比卡片大，子节点全在屏外还照样「定位」成功。
   FlowV4EditorState.prototype.fitViewport = function (width, height) {
     var w = Number(width) > 0 ? Number(width) : 900;
     var h = Number(height) > 0 ? Number(height) : 600;
-    var nodes = this.graph().nodes || [];
-    if (!nodes.length) {
+    var ids = this.visibleNodeIds();
+    if (!ids.length) {
       this.viewport = { x: 40, y: 40, zoom: 1 };
       return this;
     }
@@ -874,14 +893,15 @@
     var minY = Infinity;
     var maxX = -Infinity;
     var maxY = -Infinity;
-    nodes.forEach(function (node) {
-      var position = this.nodePosition(node.id);
+    ids.forEach(function (id) {
+      var position = this.nodePosition(id);
       minX = Math.min(minX, position.x);
       minY = Math.min(minY, position.y);
       maxX = Math.max(maxX, position.x + 190);
       maxY = Math.max(maxY, position.y + 64);
     }, this);
-    var pad = 40;
+    // 展开容器的框比子节点包围盒宽 16、标题条高 42：留够 pad 才不让框边出界。
+    var pad = 48;
     var boxWidth = Math.max(1, maxX - minX);
     var boxHeight = Math.max(1, maxY - minY);
     var zoom = Math.min(

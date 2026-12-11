@@ -56,6 +56,12 @@ function countOf(text, needle) {
   return String(text === undefined || text === null ? "" : text).split(needle).length - 1;
 }
 
+// 读源码：Windows 检出是 CRLF，注入测试的片段是按 \n 拼的，对不上就会误报
+// 「mutation did not apply」。统一成 LF 再匹配。
+function readSource(path) {
+  return readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+}
+
 function newState() {
   const doc = new Model.FlowV4Doc();
   doc.setDocPath(["id"], "demo");
@@ -535,6 +541,10 @@ function run() {
       canvasHtml.includes("fv4-frame-head"),
       "the frame carries its own header"
     );
+    assert.ok(
+      canvasHtml.includes('data-port="out" data-node="' + region.id + '"'),
+      "an expanded container keeps its out port so an edge can start from the frame"
+    );
 
     state.toggleFold(region.id);
     canvasHtml = state.render().canvas;
@@ -570,7 +580,8 @@ function run() {
     );
 
     state.toggleFold(region.id);
-    assert.ok(state.render().canvas.includes("fv4-frame-box"), "unfolding brings the frame back");    const beforeInner = plain(state.nodePosition("inner-a"));
+    assert.ok(state.render().canvas.includes("fv4-frame-box"), "unfolding brings the frame back");
+    const beforeInner = plain(state.nodePosition("inner-a"));
     state.moveNode(region.id, 640, 420);
     assert.ok(
       state.nodePosition("inner-a").x > beforeInner.x,
@@ -611,10 +622,171 @@ function run() {
     const outside = plain(state.nodePosition(sibling.id));
     assert.ok(n2.x > n1.x, "the container body is laid out left to right");
     assert.equal(n2.y, n1.y, "a two-step body stays on one row");
+    assert.equal(
+      n2.x - n1.x,
+      300,
+      "body columns keep the same 190 + 110 rhythm as the top level"
+    );
     assert.ok(
       outside.x > n2.x + 190,
       "a sibling clears the whole container frame, not just its card"
     );
+    // 折叠的容器在画布上就是一张卡片：整理按展开后的框尺寸给它留位会白空一大片。
+    const foldedState = newState();
+    const folded = foldedState.addNode("region");
+    foldedState.doc.node(folded.id).body.nodes.push(
+      { id: "f1", kind: "value" },
+      { id: "f2", kind: "value" },
+      { id: "f3", kind: "value" }
+    );
+    foldedState.doc.node(folded.id).body.edges.push(
+      { from: "f1", to: "f2" },
+      { from: "f2", to: "f3" }
+    );
+    const afterFolded = foldedState.addNode("value");
+    connect(foldedState, folded.id, afterFolded.id);
+    foldedState.toggleFold(folded.id);
+    foldedState.arrangeGraph();
+    assert.equal(
+      plain(foldedState.nodePosition(afterFolded.id)).x - plain(foldedState.nodePosition(folded.id)).x,
+      300,
+      "a folded container takes one card in the layout"
+    );
+    // 「定位」要装的是看得见的全部：只算当前图，容器框里的子节点全在屏外。
+    const wide = newState();
+    const wideRegion = wide.addNode("region");
+    const fanout = ["w1", "w2", "w3", "w4", "w5", "w6"];
+    wide.doc.node(wideRegion.id).body.nodes.push.apply(
+      wide.doc.node(wideRegion.id).body.nodes,
+      fanout.map(function (id) {
+        return { id: id, kind: "value" };
+      })
+    );
+    fanout.slice(1).forEach(function (id) {
+      wide.doc.node(wideRegion.id).body.edges.push({ from: "w1", to: id });
+    });
+    wide.arrangeGraph();
+    wide.fitViewport(900, 600);
+    const viewport = wide.viewport;
+    wide.visibleNodeIds().forEach(function (id) {
+      const position = wide.nodePosition(id);
+      const screenX = position.x * viewport.zoom + viewport.x;
+      const screenY = position.y * viewport.zoom + viewport.y;
+      assert.ok(
+        screenX >= 0 &&
+          screenX + 190 * viewport.zoom <= 900 &&
+          screenY >= 0 &&
+          screenY + 64 * viewport.zoom <= 600,
+        "the fitted viewport keeps every visible node on screen"
+      );
+    });
+  }
+
+  // ---- 长边绕行：直连被中间节点挡住时，找一条空的走廊横穿 ------------------
+  {
+    const route = context.FlowV4View.edgeRoute;
+    const board = function (items) {
+      const boxes = {};
+      items.forEach(function (item) {
+        boxes[item[0]] = { x: item[1], y: item[2], w: item[3], h: item[4] };
+      });
+      return boxes;
+    };
+    const hits = function (points, box) {
+      return context.FlowV4View.blockedSegmentCount(points, [box]) > 0;
+    };
+    const card = function (id, x, y) {
+      return [id, x, y, 190, 64];
+    };
+    // a → b 跨两列，中间那列有个节点正好挡在 a、b 连线的水平高度上。
+    const blocking = board([card("a", 0, 0), card("m", 400, 200), card("b", 800, 200)]);
+    const naive = route(blocking.a, blocking.b);
+    assert.equal(naive.points.length, 5, "without boxes a long edge keeps the plain two-bend route");
+    assert.ok(hits(naive.points, blocking.m), "the plain route slices through the node in between");
+    const threaded = route(blocking.a, blocking.b, 0, blocking);
+    assert.ok(
+      !hits(threaded.points, blocking.m),
+      "it threads the gap instead of slicing the middle node"
+    );
+    assert.ok(threaded.points.length > 5, "a blocked long edge takes extra bends");
+    assert.ok(
+      threaded.points.every(function (point, index, list) {
+        return (
+          index === 0 ||
+          (point.x >= list[index - 1].x - 0.001 && point.x >= 190 && point.x <= 800)
+        );
+      }),
+      "the detour stays between the two ports and always moves forward"
+    );
+    // 中间那列的空档本来就挡不住：保持原来的两折，不要无故多拐。
+    const clear = board([card("a", 0, 0), card("m", 400, 400), card("b", 800, 200)]);
+    assert.equal(route(clear.a, clear.b, 0, clear).points.length, 5, "an unblocked long edge keeps the plain two-bend route");
+    // body 边所在的容器框不算障碍：否则容器里的边会绕着自己的框走一圈。
+    const nested = board([card("a", 40, 60), card("b", 440, 60)]);
+    nested.frame = { x: 0, y: 0, w: 700, h: 200 };
+    assert.equal(
+      route(nested.a, nested.b, -1, nested).points.length,
+      2,
+      "a body edge does not route around its own frame"
+    );
+    // 源列里有比起点卡片更宽、又挡在出端口上的盒子：换高度的那一竖也得绕开它。
+    const narrow = board([card("a", 0, 0), card("wide", 100, 150, 300), card("b", 800, 300)]);
+    const vertical = route(narrow.a, narrow.b, 0, narrow);
+    assert.ok(
+      !hits(vertical.points, narrow.wide),
+      "the vertical run clears the box sitting in the source column"
+    );
+    // 画布真的把盒子交给了路由：被挡住的长边在 DOM 里就是四拐（直连是三拐）。
+    const rendered = newState();
+    const head = rendered.addNode("value", 0, 0);
+    rendered.addNode("value", 400, 200);
+    const last = rendered.addNode("value", 800, 200);
+    connect(rendered, head.id, last.id);
+    const line = String(rendered.render().canvas).match(/<path class="fv4-edge-line" d="[^"]*"/);
+    assert.ok(line, "the canvas draws its edge");
+    assert.equal(countOf(line[0], "Q"), 4, "the canvas hands the boxes to the router");
+    // 整理之后，前向边不该再从无关节点（含展开容器的框）中间穿过去。
+    const nestedState = newState();
+    const region = nestedState.addNode("region");
+    nestedState.doc.node(region.id).body.nodes.push(
+      { id: "in-a", kind: "value" },
+      { id: "in-b", kind: "value" },
+      { id: "in-c", kind: "value" },
+      { id: "in-d", kind: "value" }
+    );
+    nestedState.doc.node(region.id).body.edges.push(
+      { from: "in-a", to: "in-b" },
+      { from: "in-c", to: "in-d" },
+      { from: "in-a", to: "in-d" }
+    );
+    const middleCard = nestedState.addNode("value");
+    const tailCard = nestedState.addNode("value");
+    connect(nestedState, middleCard.id, tailCard.id);
+    connect(nestedState, region.id, tailCard.id);
+    connect(nestedState, middleCard.id, region.id);
+    nestedState.arrangeGraph();
+    const nestedBoxes = context.FlowV4View.canvasBoxes(nestedState).boxes;
+    let crossings = 0;
+    nestedState.edges().forEach(function (edge, index) {
+      const from = nestedBoxes[edge.from];
+      const to = nestedBoxes[edge.to];
+      if (!from || !to || from === to || to.x < from.x + from.w) return;
+      const routed = route(from, to, index, nestedBoxes);
+      Object.keys(nestedBoxes).forEach(function (id) {
+        const box = nestedBoxes[id];
+        if (box === from || box === to) return;
+        if (
+          box.x <= from.x &&
+          box.y <= from.y &&
+          box.x + box.w >= from.x + from.w &&
+          box.y + box.h >= from.y + from.h
+        ) {
+          return;
+        }
+        if (hits(routed.points, box)) crossings += 1;
+      });
+    });
+    assert.equal(crossings, 0, "after arranging no forward edge slices through an unrelated node");
   }
 
   // ---- 8 种节点表单 / wait / 表达式模式 / 输出字段选择 --------------------
@@ -1981,8 +2153,8 @@ console.log("flow-v4-editor: ok");
 
 if (process.argv.includes("--self-test")) {
   // 注入测试 1：把 HTML 转义里的 `<` 换回原字符，子进程必须在转义断言上红。
-  const source = readFileSync(FILES.view, "utf8");
-  const modelSource = readFileSync(FILES.model, "utf8");
+  const source = readSource(FILES.view);
+  const modelSource = readSource(FILES.model);
   const broken = source.replace(".replace(/</g, '&lt;')", ".replace(/</g, '<')");
   if (broken === source) throw new Error("self-test mutation did not apply");
   const dir = mkdtempSync(join(tmpdir(), "flow-v4-editor-"));
@@ -1999,7 +2171,7 @@ if (process.argv.includes("--self-test")) {
     throw new Error("self-test: a broken escaper still passed");
   }
   // 注入测试 2：子流返回不恢复父文档，子进程必须在「parent doc restored」红。
-  const interactionSource = readFileSync(FILES.interaction, "utf8");
+  const interactionSource = readSource(FILES.interaction);
   const noRestore = interactionSource.replace("    this.doc = frame.doc;", "    this.doc = this.doc;");
   if (noRestore === interactionSource) throw new Error("subflow-restore mutation did not apply");
   // 注入测试 3：MCP 工具固定用 @1，子进程必须在 mcp.call@2 断言上红。
@@ -2021,7 +2193,7 @@ if (process.argv.includes("--self-test")) {
     "var expanded = open[name] !== false;"
   );
   if (expandedDefault === source) throw new Error("collapsed-default mutation did not apply");
-  const schemaSource = readFileSync(FILES.schema, "utf8");
+  const schemaSource = readSource(FILES.schema);
   const noRegionNext = schemaSource.replace(
     "      { key: 'next', label: '下一轮输入', type: 'mapping' },",
     ""
@@ -2036,7 +2208,7 @@ if (process.argv.includes("--self-test")) {
   if (noMapEntry === source) throw new Error("map-entry mutation did not apply");
   const noExprButton = source.replace('data-action="open-expr-dialog"', 'data-action="none"');
   if (noExprButton === source) throw new Error("expr-view mutation did not apply");
-  const editorSource = readFileSync(join(DIR, "editor.js"), "utf8");
+  const editorSource = readSource(join(DIR, "editor.js"));
   // 注入用例：每项只改一处源码（editor.js 或 interaction.js），子进程必须在
   // 对应断言上红。
   const mutationCases = [
@@ -2119,6 +2291,88 @@ if (process.argv.includes("--self-test")) {
       }
     },
     {
+      file: "view-no-corridor.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "corridor mutation did not apply",
+      assertion: "it threads the gap instead of slicing the middle node",
+      mutate: function (text) {
+        return text.replace("var lane = candidates[index];", "var lane = ty;");
+      }
+    },
+    {
+      file: "view-no-vertical-clearance.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "vertical-clearance mutation did not apply",
+      assertion: "the vertical run clears the box sitting in the source column",
+      mutate: function (text) {
+        return text.replace(
+          "if (verticalBlocked(outX, sy, lane, obstacles)) continue;",
+          "if (false) continue;"
+        );
+      }
+    },
+    {
+      file: "view-no-frame-ports.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "frame-port mutation did not apply",
+      assertion: "an expanded container keeps its out port so an edge can start from the frame",
+      mutate: function (text) {
+        return text.replace("framePorts(node, frame) +", "'' +");
+      }
+    },
+    {
+      file: "view-no-boxes-wiring.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "boxes-wiring mutation did not apply",
+      assertion: "the canvas hands the boxes to the router",
+      mutate: function (text) {
+        return text.replace(
+          "var route = edgeRoute(from, to, index, boxes);",
+          "var route = edgeRoute(from, to, index, {});"
+        );
+      }
+    },
+    {
+      file: "interaction-body-gap.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "body-gap mutation did not apply",
+      assertion: "body columns keep the same 190 + 110 rhythm as the top level",
+      mutate: function (text) {
+        return text.replace("var gap = { x: 110, y: 64 };", "var gap = { x: 40, y: 64 };");
+      }
+    },
+    {
+      file: "interaction-folded-frame-size.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "folded-size mutation did not apply",
+      assertion: "a folded container takes one card in the layout",
+      mutate: function (text) {
+        return text.replace(
+          "sizes[node.id] = self.doc.isFolded(node.id)",
+          "sizes[node.id] = false"
+        );
+      }
+    },
+    {
+      file: "interaction-fit-current-graph.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "fit-visible mutation did not apply",
+      assertion: "the fitted viewport keeps every visible node on screen",
+      mutate: function (text) {
+        return text.replace(
+          "var ids = this.visibleNodeIds();",
+          "var ids = (this.graph().nodes || []).map(function (node) { return node.id; });"
+        );
+      }
+    },
+    {
       file: "interaction-no-barycenter.js",
       env: "FLOW_V4_INTERACTION_PATH",
       source: interactionSource,
@@ -2149,8 +2403,8 @@ if (process.argv.includes("--self-test")) {
       assertion: "a sibling clears the whole container frame",
       mutate: function (text) {
         return text.replace(
-          "            w: Math.max(190, inner.size.w + pad * 2),\n            h: inner.size.h + pad * 2 + header\n",
-          "            w: 190,\n            h: 64\n"
+          "              w: Math.max(190, inner.size.w + pad * 2),\n              h: inner.size.h + pad * 2 + header\n",
+          "              w: 190,\n              h: 64\n"
         );
       }
     },

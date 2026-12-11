@@ -120,7 +120,8 @@
     (function walk(graph, topLevel) {
       if (!isObject(graph) || !Array.isArray(graph.nodes)) return;
       (graph.edges || []).forEach(function (edge, index) {
-        edges.push({ edge: edge, index: topLevel ? index : -1 });
+        // 嵌套边只读：负数就不会被当成当前图的边序；-1 起还能让回边按序错开。
+        edges.push({ edge: edge, index: topLevel ? index : -1 - index });
       });
       graph.nodes.forEach(function (node) {
         if (isFoldable(node) && !isFolded(state, node.id)) walk(node.body, false);
@@ -166,6 +167,22 @@
       });
     })(graphOf(state));
     return frames;
+  }
+
+  /// 画布用的盒子表：展开的容器在画布上是「框」而不是卡片，盒子得换成框的矩形，
+  /// 否则连线会接到隐藏卡片的边上（看着像线飞了），路由也会绕错东西。
+  function canvasBoxes(state) {
+    var boxes = nodeBoxes(state);
+    var frames = containerFrames(state, boxes);
+    frames.forEach(function (frame) {
+      var box = boxes[frame.node.id];
+      if (!box) return;
+      box.x = frame.x;
+      box.y = frame.y;
+      box.w = frame.w;
+      box.h = frame.h;
+    });
+    return { boxes: boxes, frames: frames };
   }
 
   /// 折叠/展开的小方块：展开的容器标题条上用 ▾，折叠的卡片上用 ▸ + 隐藏数量。
@@ -246,7 +263,47 @@
       (frame.y + 21) +
       '">' +
       esc((node.mode || (node.kind === 'recursion' ? 'iterate' : 'sequence')) + ' · ' + frame.count) +
-      '</text></g>'
+      '</text>' +
+      framePorts(node, frame) +
+      '</g>'
+    );
+  }
+
+  /// 展开的容器画成框，卡片那对端口得照搬一份：不然展开以后连不出线去（只能连入）。
+  /// 端口贴在框的竖直中点上，比子节点包围盒宽 16px，不会压到卡片上。
+  function framePorts(node, frame) {
+    var middle = Math.round(frame.y + frame.h / 2);
+    var out = frame.x + frame.w;
+    var data = ' data-node="' + attr(node.id) + '"';
+    return (
+      '<circle class="fv4-port-hit" cx="' +
+      frame.x +
+      '" cy="' +
+      middle +
+      '" r="14" data-port="in"' +
+      data +
+      '></circle>' +
+      '<circle class="fv4-port-hit" cx="' +
+      out +
+      '" cy="' +
+      middle +
+      '" r="14" data-port="out"' +
+      data +
+      '></circle>' +
+      '<circle class="fv4-port fv4-port-in" cx="' +
+      frame.x +
+      '" cy="' +
+      middle +
+      '" r="6" data-port="in"' +
+      data +
+      '></circle>' +
+      '<circle class="fv4-port fv4-port-out" cx="' +
+      out +
+      '" cy="' +
+      middle +
+      '" r="6" data-port="out"' +
+      data +
+      '></circle>'
     );
   }
 
@@ -256,67 +313,223 @@
   var PORT_STUB = 26;
 
   /// 正交路由：算一条边的折线点与标签位置（标签落在最长的水平段上）。
-  /// 三种形态：目标在右（跨排折两次、同排就是直线）、目标是回边（绕到两者下方
-  /// 再折回来）、自环（recursion，走节点上方的方括号）。
-  /// `index` 只用来把并行回边错开：几条边都走「下方」时逐条加深，不然它们会
-  /// 叠成同一条线，看上去像一根。
-  function edgeRoute(from, to, index) {
-    var stagger = (Number(index) || 0) % 4;
-    var sx = from.x + from.w;
-    var sy = from.y + from.h / 2;
-    var tx = to.x;
-    var ty = to.y + to.h / 2;
+  /// 形态：同排直线、跨排折两次、回边绕下方、自环走方括号；前向边如果直连会切
+  /// 开中间的节点，换一条空的走廊横穿（见下面的 corridorRoute）。
+  /// `index` 只用来把并行回边错开：几条边都走「下方」时逐条加深，不然它们会叠成
+  /// 同一条线，看上去像一根。
+  /// `boxes` 是画布上所有可见盒子的表（含展开容器的框）；不给就只按起止两端算
+  /// （没有画布上下文的调用走这条）。
+  function edgeRoute(from, to, index, boxes) {
+    // body 边的 index 是负数（-1 起），取绝对值再错开，几条回边才不会叠成一根。
+    var stagger = Math.abs(Number(index) || 0) % 4;
+    var ports = edgePorts(from, to);
+    var sx = ports.sx;
+    var sy = ports.sy;
+    var tx = ports.tx;
+    var ty = ports.ty;
     if (from === to) {
       var top = from.y - 46;
       var right = sx + PORT_STUB;
       var left = from.x - PORT_STUB;
-      return {
-        points: [
-          { x: sx, y: sy },
-          { x: right, y: sy },
-          { x: right, y: top },
-          { x: left, y: top },
-          { x: left, y: sy },
-          { x: from.x, y: sy }
-        ],
-        label: { x: from.x + from.w / 2, y: top - 6 }
-      };
-    }
-    if (tx - sx >= PORT_STUB * 2) {
-      var outX = sx + PORT_STUB;
-      var inX = tx - PORT_STUB;
-      if (Math.abs(ty - sy) < 1) {
-        return {
-          points: [
-            { x: sx, y: sy },
-            { x: tx, y: ty }
-          ],
-          label: { x: Math.round((sx + tx) / 2), y: sy - 7 }
-        };
-      }
-      return {
-        points: [
-          { x: sx, y: sy },
-          { x: outX, y: sy },
-          { x: outX, y: ty },
-          { x: inX, y: ty },
-          { x: tx, y: ty }
-        ],
-        label: { x: Math.round((outX + inX) / 2), y: ty - 7 }
-      };
-    }
-    var bottom = Math.max(from.y + from.h, to.y + to.h) + 46 + stagger * 24;
-    return {
-      points: [
+      var loop = [
         { x: sx, y: sy },
-        { x: sx + PORT_STUB, y: sy },
-        { x: sx + PORT_STUB, y: bottom },
-        { x: tx - PORT_STUB, y: bottom },
-        { x: tx - PORT_STUB, y: ty },
-        { x: tx, y: ty }
-      ],
-      label: { x: Math.round((sx + tx) / 2), y: bottom - 7 }
+        { x: right, y: sy },
+        { x: right, y: top },
+        { x: left, y: top },
+        { x: left, y: sy },
+        { x: from.x, y: sy }
+      ];
+      return { points: loop, label: labelOf(loop) };
+    }
+    if (tx - sx >= PORT_STUB * 2) return forwardRoute(from, to, boxes);
+    var bottom = Math.max(from.y + from.h, to.y + to.h) + 46 + stagger * 24;
+    var detour = [
+      { x: sx, y: sy },
+      { x: sx + PORT_STUB, y: sy },
+      { x: sx + PORT_STUB, y: bottom },
+      { x: tx - PORT_STUB, y: bottom },
+      { x: tx - PORT_STUB, y: ty },
+      { x: tx, y: ty }
+    ];
+    return { points: detour, label: labelOf(detour) };
+  }
+
+  // ---- 长边绕行：直连被中间节点挡住时，找一条空的走廊横穿过去 ----------------
+  // dagre 给跨层长边插 dummy 节点，让它在中间每一列都占一条空行。我们不往
+  // layout 里塞虚拟节点，改成路由时按盒子找走廊：拖动过以后照样成立，也不用把
+  // 虚拟点的坐标写进 `layout`。
+  var CORRIDOR_MARGIN = 12;
+
+  /// 正交点对点的线段与盒子是否相交：横平竖直，AABB 判定就是精确的。
+  function segmentHitsBox(box, start, end) {
+    var left = Math.min(start.x, end.x);
+    var right = Math.max(start.x, end.x);
+    var top = Math.min(start.y, end.y);
+    var bottom = Math.max(start.y, end.y);
+    return left < box.x + box.w && right > box.x && top < box.y + box.h && bottom > box.y;
+  }
+
+  /// 折线里有几段撞上了障碍：候选路径之间靠它比大小。
+  function blockedSegmentCount(points, obstacles) {
+    var hits = 0;
+    for (var index = 1; index < points.length; index += 1) {
+      for (var other = 0; other < obstacles.length; other += 1) {
+        if (segmentHitsBox(obstacles[other], points[index - 1], points[index])) {
+          hits += 1;
+          break;
+        }
+      }
+    }
+    return hits;
+  }
+
+  function encloses(outer, inner) {
+    return (
+      outer.x <= inner.x &&
+      outer.y <= inner.y &&
+      outer.x + outer.w >= inner.x + inner.w &&
+      outer.y + outer.h >= inner.y + inner.h
+    );
+  }
+
+  /// 绕开时认的障碍：除起止两端外的所有可见盒子。把起点或终点整个包住的框跳过
+  /// —— 那是 body 边自己所在的容器框，绕它等于绕自己。
+  function edgeObstacles(from, to, boxes) {
+    var list = [];
+    Object.keys(boxes || {}).forEach(function (id) {
+      var box = boxes[id];
+      if (!box || box === from || box === to) return;
+      if (encloses(box, from) || encloses(box, to)) return;
+      list.push(box);
+    });
+    return list;
+  }
+
+  /// 去掉重合的相邻点：正交路径里的 0 长段只会多出没必要的拐角。
+  function dedupe(points) {
+    var list = [];
+    points.forEach(function (point) {
+      var last = list[list.length - 1];
+      if (last && Math.abs(last.x - point.x) < 0.5 && Math.abs(last.y - point.y) < 0.5) return;
+      list.push(point);
+    });
+    return list;
+  }
+
+  /// 标签压在最长的一段水平线上（正中间）：走向变了也不会压到别的线。
+  function labelOf(points) {
+    var best = null;
+    for (var index = 1; index < points.length; index += 1) {
+      var start = points[index - 1];
+      var end = points[index];
+      if (Math.abs(start.y - end.y) > 0.5) continue;
+      var length = Math.abs(end.x - start.x);
+      if (!best || length > best.length) {
+        best = { length: length, x: (start.x + end.x) / 2, y: start.y };
+      }
+    }
+    return { x: Math.round(best.x), y: Math.round(best.y) - 7 };
+  }
+
+  /// 一条边的两端与出/入端口：五种走向都从这几个数起算，别各算一遍。
+  function edgePorts(from, to) {
+    var sx = from.x + from.w;
+    return {
+      sx: sx,
+      sy: from.y + from.h / 2,
+      tx: to.x,
+      ty: to.y + to.h / 2,
+      outX: sx + PORT_STUB,
+      inX: to.x - PORT_STUB
     };
+  }
+
+  /// 前向边的两种候选：直连（出端口折两次）与走廊（横穿那一段换个高度）。
+  /// 直连没被挡就用它；被挡就找走廊，走廊比直连撞得少才换。
+  function forwardRoute(from, to, boxes) {
+    var direct = directForward(from, to);
+    var obstacles = edgeObstacles(from, to, boxes);
+    if (!obstacles.length) return { points: direct, label: labelOf(direct) };
+    var directHits = blockedSegmentCount(direct, obstacles);
+    if (!directHits) return { points: direct, label: labelOf(direct) };
+    var corridor = corridorRoute(from, to, obstacles);
+    if (!corridor) return { points: direct, label: labelOf(direct) };
+    if (blockedSegmentCount(corridor, obstacles) < directHits) {
+      return { points: corridor, label: labelOf(corridor) };
+    }
+    return { points: direct, label: labelOf(direct) };
+  }
+
+  function directForward(from, to) {
+    var ports = edgePorts(from, to);
+    var sx = ports.sx;
+    var sy = ports.sy;
+    var tx = ports.tx;
+    var ty = ports.ty;
+    var outX = ports.outX;
+    var inX = ports.inX;
+    if (Math.abs(ty - sy) < 1) {
+      return [
+        { x: sx, y: sy },
+        { x: tx, y: ty }
+      ];
+    }
+    return [
+      { x: sx, y: sy },
+      { x: outX, y: sy },
+      { x: outX, y: ty },
+      { x: inX, y: ty },
+      { x: tx, y: ty }
+    ];
+  }
+
+  /// 走廊：找一条离目标中线最近的 y，让「出端口 → 横穿 → 入端口」整条线都不撞
+  /// 盒子。候选只有各障碍的上下沿（各留 CORRIDOR_MARGIN）与目标中线 —— 能用的
+  /// 走廊一定贴着某个盒子的边，不会落在空地正中间。竖着的那两段也要空着：源列
+  /// 里可能有比起点卡片更宽的容器框。
+  function corridorRoute(from, to, obstacles) {
+    var ports = edgePorts(from, to);
+    var sx = ports.sx;
+    var sy = ports.sy;
+    var tx = ports.tx;
+    var ty = ports.ty;
+    var outX = ports.outX;
+    var inX = ports.inX;
+    var candidates = [ty];
+    obstacles.forEach(function (box) {
+      candidates.push(box.y - CORRIDOR_MARGIN, box.y + box.h + CORRIDOR_MARGIN);
+    });
+    candidates.sort(function (left, right) {
+      return Math.abs(left - ty) - Math.abs(right - ty) || left - right;
+    });
+    for (var index = 0; index < candidates.length; index += 1) {
+      var lane = candidates[index];
+      if (Math.abs(lane - ty) < 1) continue;
+      if (verticalBlocked(outX, sy, lane, obstacles)) continue;
+      if (verticalBlocked(inX, lane, ty, obstacles)) continue;
+      var run = [
+        { x: outX, y: lane },
+        { x: inX, y: lane }
+      ];
+      if (blockedSegmentCount(run, obstacles)) continue;
+      return dedupe([
+        { x: sx, y: sy },
+        { x: outX, y: sy },
+        { x: outX, y: lane },
+        { x: inX, y: lane },
+        { x: inX, y: ty },
+        { x: tx, y: ty }
+      ]);
+    }
+    return null;
+  }
+
+  function verticalBlocked(x, fromY, toY, obstacles) {
+    var run = [
+      { x: x, y: fromY },
+      { x: x, y: toY }
+    ];
+    return blockedSegmentCount(run, obstacles) > 0;
   }
 
   /// 折线 → path：直角处按半径倒圆角，段太短就缩半径（不足 1px 直接走直线）。
@@ -628,7 +841,7 @@
     var label = edge.on && edge.on !== 'success' ? edge.on : '';
     // `when: null` 等于未设置（#876），别在画布上标一个空的 when。
     if (edge.when !== undefined && edge.when !== null) label = (label ? label + ' · ' : '') + 'when';
-    var route = edgeRoute(from, to, index);
+    var route = edgeRoute(from, to, index, boxes);
     var path = orthogonalPath(route.points);
     var mid = route.label;
     var selected =
@@ -1071,19 +1284,12 @@
 
   function canvas(state) {
     var graph = graphOf(state);
-    var boxes = nodeBoxes(state);
-    var frames = containerFrames(state, boxes);
+    var layout = canvasBoxes(state);
+    var boxes = layout.boxes;
+    var frames = layout.frames;
     var framed = {};
-    // 展开的容器在画布上是「框」而不是卡片：连线要接到框边上，仍拿卡片那 190×64
-    // 的盒子算就会挂到框外面去（看着像线飞了）。
     frames.forEach(function (frame) {
       framed[frame.node.id] = true;
-      var box = boxes[frame.node.id];
-      if (!box) return;
-      box.x = frame.x;
-      box.y = frame.y;
-      box.w = frame.w;
-      box.h = frame.h;
     });
     // 连线预览始终留在 DOM 里：拖线时只改 x1/y1/x2/y2 与 on 类，
     // 不重绘整块 SVG（重绘会把指针下面的元素换掉）。
@@ -1107,7 +1313,7 @@
         : '') +
       breadcrumb(state) +
       '<span class="fv4-canvas-actions">' +
-      '<button type="button" class="ghost fv4-mini" data-action="arrange-graph" title="按依赖分层整理节点，长链自动换行并适配视口">整理</button>' +
+      '<button type="button" class="ghost fv4-mini" data-action="arrange-graph" title="按依赖分层整理节点（容器内部一起排），再装进视口">整理</button>' +
       '<button type="button" class="ghost fv4-mini" data-action="center-graph" title="把视口拉回节点包围盒中心">定位</button>' +
       '<button type="button" class="ghost fv4-mini" data-action="reload-flow" title="从控制面重新载入当前定义，丢弃本地改动">刷新</button>' +
       '</span>' +
@@ -2479,10 +2685,12 @@
     viewportTransform: viewportTransform,
     connectAttrs: connectAttrs,
     nodeSelected: nodeSelected,
-    // 正交路由：guardrail 直接断言折线形状，不用去解析整页 HTML。
+    // 正交路由：guardrail 直接断言折线形状与避让结果，不用去解析整页 HTML。
     edgeRoute: edgeRoute,
     orthogonalPath: orthogonalPath,
+    blockedSegmentCount: blockedSegmentCount,
     // 容器几何：guardrail 要断言「连线接在框边上」而不是隐藏的卡片上。
+    canvasBoxes: canvasBoxes,
     nodeBoxes: nodeBoxes,
     containerFrames: containerFrames
   };
