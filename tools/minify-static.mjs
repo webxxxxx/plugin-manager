@@ -3,6 +3,10 @@
 // `src/assets/console/` 下的模块树，运行本脚本，两边一起提交；`build.rs`
 // 嵌入生成的文件。
 //
+// 产出是 `legacy.html`，不是 `index.html`：`/` 现在由手写的跳转壳
+// `src/assets/static/index.html` 负责（它把人送到新版控制台），这份可读控制台
+// 留在 `/legacy`。跳转壳不参与拼装，改它就是改那一份文件。
+//
 //   node tools/minify-static.mjs           重写静态文件
 //   node tools/minify-static.mjs --check   过期就失败
 //   node tools/minify-static.mjs --self-test  证明过期/缺失判定会红、最新会绿
@@ -21,7 +25,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 
 const FILES = [
-  { kind: "console", input: "src/assets/console/index.html", output: "src/assets/static/index.html" },
+  { kind: "console", input: "src/assets/console/index.html", output: "src/assets/static/legacy.html" },
   { kind: "svg", input: "src/assets/console/favicon.svg", output: "src/assets/static/favicon.svg" },
   { kind: "svg", input: "src/assets/console/default.svg", output: "src/assets/static/default.svg" },
   { kind: "svg", input: "src/assets/console/default-headless.svg", output: "src/assets/static/default-headless.svg" },

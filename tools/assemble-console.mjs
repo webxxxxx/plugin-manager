@@ -2,7 +2,7 @@
 // 把可读控制台页面从薄壳和按模块拆分的源码拼起来。
 //
 // 运行时仍然是单页（`build.rs` 只嵌入压缩后的
-// `src/assets/static/index.html`），但源码按功能拆开：
+// `src/assets/static/legacy.html`，`/legacy` 就是它），但源码按功能拆开：
 //
 //   src/assets/console/index.html             薄壳：head、构建标记
 //   src/assets/console/console.manifest.json  显式拼装顺序
