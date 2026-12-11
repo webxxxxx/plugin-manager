@@ -541,6 +541,10 @@ function run() {
       canvasHtml.includes("fv4-frame-head"),
       "the frame carries its own header"
     );
+    assert.ok(
+      canvasHtml.includes('data-port="out" data-node="' + region.id + '"'),
+      "an expanded container keeps its out port so an edge can start from the frame"
+    );
 
     state.toggleFold(region.id);
     canvasHtml = state.render().canvas;
@@ -576,7 +580,8 @@ function run() {
     );
 
     state.toggleFold(region.id);
-    assert.ok(state.render().canvas.includes("fv4-frame-box"), "unfolding brings the frame back");    const beforeInner = plain(state.nodePosition("inner-a"));
+    assert.ok(state.render().canvas.includes("fv4-frame-box"), "unfolding brings the frame back");
+    const beforeInner = plain(state.nodePosition("inner-a"));
     state.moveNode(region.id, 640, 420);
     assert.ok(
       state.nodePosition("inner-a").x > beforeInner.x,
@@ -617,10 +622,64 @@ function run() {
     const outside = plain(state.nodePosition(sibling.id));
     assert.ok(n2.x > n1.x, "the container body is laid out left to right");
     assert.equal(n2.y, n1.y, "a two-step body stays on one row");
+    assert.equal(
+      n2.x - n1.x,
+      300,
+      "body columns keep the same 190 + 110 rhythm as the top level"
+    );
     assert.ok(
       outside.x > n2.x + 190,
       "a sibling clears the whole container frame, not just its card"
     );
+    // 折叠的容器在画布上就是一张卡片：整理按展开后的框尺寸给它留位会白空一大片。
+    const foldedState = newState();
+    const folded = foldedState.addNode("region");
+    foldedState.doc.node(folded.id).body.nodes.push(
+      { id: "f1", kind: "value" },
+      { id: "f2", kind: "value" },
+      { id: "f3", kind: "value" }
+    );
+    foldedState.doc.node(folded.id).body.edges.push(
+      { from: "f1", to: "f2" },
+      { from: "f2", to: "f3" }
+    );
+    const afterFolded = foldedState.addNode("value");
+    connect(foldedState, folded.id, afterFolded.id);
+    foldedState.toggleFold(folded.id);
+    foldedState.arrangeGraph();
+    assert.equal(
+      plain(foldedState.nodePosition(afterFolded.id)).x - plain(foldedState.nodePosition(folded.id)).x,
+      300,
+      "a folded container takes one card in the layout"
+    );
+    // 「定位」要装的是看得见的全部：只算当前图，容器框里的子节点全在屏外。
+    const wide = newState();
+    const wideRegion = wide.addNode("region");
+    const fanout = ["w1", "w2", "w3", "w4", "w5", "w6"];
+    wide.doc.node(wideRegion.id).body.nodes.push.apply(
+      wide.doc.node(wideRegion.id).body.nodes,
+      fanout.map(function (id) {
+        return { id: id, kind: "value" };
+      })
+    );
+    fanout.slice(1).forEach(function (id) {
+      wide.doc.node(wideRegion.id).body.edges.push({ from: "w1", to: id });
+    });
+    wide.arrangeGraph();
+    wide.fitViewport(900, 600);
+    const viewport = wide.viewport;
+    wide.visibleNodeIds().forEach(function (id) {
+      const position = wide.nodePosition(id);
+      const screenX = position.x * viewport.zoom + viewport.x;
+      const screenY = position.y * viewport.zoom + viewport.y;
+      assert.ok(
+        screenX >= 0 &&
+          screenX + 190 * viewport.zoom <= 900 &&
+          screenY >= 0 &&
+          screenY + 64 * viewport.zoom <= 600,
+        "the fitted viewport keeps every visible node on screen"
+      );
+    });
   }
 
   // ---- 长边绕行：直连被中间节点挡住时，找一条空的走廊横穿 ------------------
@@ -633,20 +692,8 @@ function run() {
       });
       return boxes;
     };
-    // 正交点对点的线段与盒子相交：横平竖直，AABB 判定就够。
     const hits = function (points, box) {
-      for (let index = 1; index < points.length; index += 1) {
-        const a = points[index - 1];
-        const b = points[index];
-        const left = Math.min(a.x, b.x);
-        const right = Math.max(a.x, b.x);
-        const top = Math.min(a.y, b.y);
-        const bottom = Math.max(a.y, b.y);
-        if (left < box.x + box.w && right > box.x && top < box.y + box.h && bottom > box.y) {
-          return true;
-        }
-      }
-      return false;
+      return context.FlowV4View.blockedSegmentCount(points, [box]) > 0;
     };
     const card = function (id, x, y) {
       return [id, x, y, 190, 64];
@@ -718,14 +765,7 @@ function run() {
     connect(nestedState, region.id, tailCard.id);
     connect(nestedState, middleCard.id, region.id);
     nestedState.arrangeGraph();
-    const nestedBoxes = context.FlowV4View.nodeBoxes(nestedState);
-    context.FlowV4View.containerFrames(nestedState, nestedBoxes).forEach(function (frame) {
-      const box = nestedBoxes[frame.node.id];
-      box.x = frame.x;
-      box.y = frame.y;
-      box.w = frame.w;
-      box.h = frame.h;
-    });
+    const nestedBoxes = context.FlowV4View.canvasBoxes(nestedState).boxes;
     let crossings = 0;
     nestedState.edges().forEach(function (edge, index) {
       const from = nestedBoxes[edge.from];
@@ -2274,6 +2314,65 @@ if (process.argv.includes("--self-test")) {
       }
     },
     {
+      file: "view-no-frame-ports.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "frame-port mutation did not apply",
+      assertion: "an expanded container keeps its out port so an edge can start from the frame",
+      mutate: function (text) {
+        return text.replace("framePorts(node, frame) +", "'' +");
+      }
+    },
+    {
+      file: "view-no-boxes-wiring.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "boxes-wiring mutation did not apply",
+      assertion: "the canvas hands the boxes to the router",
+      mutate: function (text) {
+        return text.replace(
+          "var route = edgeRoute(from, to, index, boxes);",
+          "var route = edgeRoute(from, to, index, {});"
+        );
+      }
+    },
+    {
+      file: "interaction-body-gap.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "body-gap mutation did not apply",
+      assertion: "body columns keep the same 190 + 110 rhythm as the top level",
+      mutate: function (text) {
+        return text.replace("var gap = { x: 110, y: 64 };", "var gap = { x: 40, y: 64 };");
+      }
+    },
+    {
+      file: "interaction-folded-frame-size.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "folded-size mutation did not apply",
+      assertion: "a folded container takes one card in the layout",
+      mutate: function (text) {
+        return text.replace(
+          "sizes[node.id] = self.doc.isFolded(node.id)",
+          "sizes[node.id] = false"
+        );
+      }
+    },
+    {
+      file: "interaction-fit-current-graph.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "fit-visible mutation did not apply",
+      assertion: "the fitted viewport keeps every visible node on screen",
+      mutate: function (text) {
+        return text.replace(
+          "var ids = this.visibleNodeIds();",
+          "var ids = (this.graph().nodes || []).map(function (node) { return node.id; });"
+        );
+      }
+    },
+    {
       file: "interaction-no-barycenter.js",
       env: "FLOW_V4_INTERACTION_PATH",
       source: interactionSource,
@@ -2304,8 +2403,8 @@ if (process.argv.includes("--self-test")) {
       assertion: "a sibling clears the whole container frame",
       mutate: function (text) {
         return text.replace(
-          "            w: Math.max(190, inner.size.w + pad * 2),\n            h: inner.size.h + pad * 2 + header\n",
-          "            w: 190,\n            h: 64\n"
+          "              w: Math.max(190, inner.size.w + pad * 2),\n              h: inner.size.h + pad * 2 + header\n",
+          "              w: 190,\n              h: 64\n"
         );
       }
     },
