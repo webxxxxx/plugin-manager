@@ -84,42 +84,114 @@
     return boxes;
   }
 
-  function edgePath(from, to) {
+  // 折线拐角半径：正交路由都是直角，收一点圆角看起来不扎眼。
+  var CORNER_RADIUS = 8;
+  // 出/入端口的水平引线：线先横着离开卡片再拐弯，别贴着边框垂直走。
+  var PORT_STUB = 26;
+
+  /// 正交路由：算一条边的折线点与标签位置（标签落在最长的水平段上）。
+  /// 三种形态：目标在右（跨排折两次、同排就是直线）、目标是回边（绕到两者下方
+  /// 再折回来）、自环（recursion，走节点上方的方括号）。
+  function edgeRoute(from, to) {
+    var sx = from.x + from.w;
+    var sy = from.y + from.h / 2;
+    var tx = to.x;
+    var ty = to.y + to.h / 2;
     if (from === to) {
-      // 自环（recursion）：从右端口出、从左端口回，绕到节点上方。
-      var loopY = from.y - 70;
-      return (
-        'M' +
-        (from.x + from.w - 10) +
-        ',' +
-        (from.y + from.h / 2) +
-        ' C' +
-        (from.x + from.w + 80) +
-        ',' +
-        loopY +
-        ' ' +
-        (from.x - 80) +
-        ',' +
-        loopY +
-        ' ' +
-        (from.x + 10) +
-        ',' +
-        (from.y + from.h / 2)
-      );
+      var top = from.y - 46;
+      var right = sx + PORT_STUB;
+      var left = from.x - PORT_STUB;
+      return {
+        points: [
+          { x: sx, y: sy },
+          { x: right, y: sy },
+          { x: right, y: top },
+          { x: left, y: top },
+          { x: left, y: sy },
+          { x: from.x, y: sy }
+        ],
+        label: { x: from.x + from.w / 2, y: top - 6 }
+      };
     }
-    var x1 = from.x + from.w;
-    var y1 = from.y + from.h / 2;
-    var x2 = to.x;
-    var y2 = to.y + to.h / 2;
-    var control = Math.max(40, Math.abs(x2 - x1) / 2);
-    return 'M' + x1 + ',' + y1 + ' C' + (x1 + control) + ',' + y1 + ' ' + (x2 - control) + ',' + y2 + ' ' + x2 + ',' + y2;
+    if (tx - sx >= PORT_STUB * 2) {
+      var outX = sx + PORT_STUB;
+      var inX = tx - PORT_STUB;
+      if (Math.abs(ty - sy) < 1) {
+        return {
+          points: [
+            { x: sx, y: sy },
+            { x: tx, y: ty }
+          ],
+          label: { x: Math.round((sx + tx) / 2), y: sy - 7 }
+        };
+      }
+      return {
+        points: [
+          { x: sx, y: sy },
+          { x: outX, y: sy },
+          { x: outX, y: ty },
+          { x: inX, y: ty },
+          { x: tx, y: ty }
+        ],
+        label: { x: Math.round((outX + inX) / 2), y: ty - 7 }
+      };
+    }
+    var bottom = Math.max(from.y + from.h, to.y + to.h) + 46;
+    return {
+      points: [
+        { x: sx, y: sy },
+        { x: sx + PORT_STUB, y: sy },
+        { x: sx + PORT_STUB, y: bottom },
+        { x: tx - PORT_STUB, y: bottom },
+        { x: tx - PORT_STUB, y: ty },
+        { x: tx, y: ty }
+      ],
+      label: { x: Math.round((sx + tx) / 2), y: bottom - 7 }
+    };
   }
 
-  function edgeMidpoint(from, to) {
-    if (from === to) return { x: from.x + from.w / 2, y: from.y - 44 };
+  /// 折线 → path：直角处按半径倒圆角，段太短就缩半径（不足 1px 直接走直线）。
+  function orthogonalPath(points) {
+    if (points.length < 2) return '';
+    var d = 'M' + points[0].x + ',' + points[0].y;
+    for (var index = 1; index < points.length - 1; index += 1) {
+      var previous = points[index - 1];
+      var current = points[index];
+      var next = points[index + 1];
+      var inLength = Math.abs(current.x - previous.x) + Math.abs(current.y - previous.y);
+      var outLength = Math.abs(next.x - current.x) + Math.abs(next.y - current.y);
+      var radius = Math.min(CORNER_RADIUS, inLength / 2, outLength / 2);
+      if (radius < 1) {
+        d += 'L' + current.x + ',' + current.y;
+        continue;
+      }
+      var entering = pointTowards(current, previous, radius);
+      var leaving = pointTowards(current, next, radius);
+      d +=
+        'L' +
+        entering.x +
+        ',' +
+        entering.y +
+        'Q' +
+        current.x +
+        ',' +
+        current.y +
+        ' ' +
+        leaving.x +
+        ',' +
+        leaving.y;
+    }
+    var last = points[points.length - 1];
+    return d + 'L' + last.x + ',' + last.y;
+  }
+
+  /// 正交段只有一边非零，按符号从 `from` 往 `to` 退 `distance`。
+  function pointTowards(from, to, distance) {
+    var dx = to.x - from.x;
+    var dy = to.y - from.y;
     return {
-      x: (from.x + from.w + to.x) / 2,
-      y: (from.y + from.h / 2 + to.y + to.h / 2) / 2
+      x: from.x + (dx === 0 ? 0 : dx > 0 ? distance : -distance),
+      y: from.y + (dy === 0 ? 0 : dy > 0 ? distance : -distance)
     };
   }
 
@@ -328,7 +400,9 @@
     var label = edge.on && edge.on !== 'success' ? edge.on : '';
     // `when: null` 等于未设置（#876），别在画布上标一个空的 when。
     if (edge.when !== undefined && edge.when !== null) label = (label ? label + ' · ' : '') + 'when';
-    var mid = edgeMidpoint(from, to);
+    var route = edgeRoute(from, to);
+    var path = orthogonalPath(route.points);
+    var mid = route.label;
     var selected =
       state.selection && state.selection.kind === 'edge' && state.selection.index === index;
     return (
@@ -341,10 +415,10 @@
       '>' +
       // 加宽的透明命中区：细线本身不好点（旧版整条边可点）。
       '<path class="fv4-edge-hit" d="' +
-      edgePath(from, to) +
+      path +
       '"></path>' +
       '<path class="fv4-edge-line" d="' +
-      edgePath(from, to) +
+      path +
       '"></path>' +
       (label
         ? '<text class="fv4-edge-label" x="' +
@@ -2152,6 +2226,9 @@
     // 就地更新用的同一份标记语义，避免 editor.js 重写一遍坐标/选中判断。
     viewportTransform: viewportTransform,
     connectAttrs: connectAttrs,
-    nodeSelected: nodeSelected
+    nodeSelected: nodeSelected,
+    // 正交路由：guardrail 直接断言折线形状，不用去解析整页 HTML。
+    edgeRoute: edgeRoute,
+    orthogonalPath: orthogonalPath
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
