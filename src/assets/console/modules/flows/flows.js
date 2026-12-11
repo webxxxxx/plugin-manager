@@ -880,7 +880,14 @@ function emptyFlowDoc(id, version) {
     version: version,
     contract: {},
     interface: {},
-    graph: { nodes: [], edges: [] }
+    // A brand-new flow opens with one value node: an empty graph is rejected by
+    // both the local and the daemon validator, and a blank canvas would greet
+    // the operator with a red issue before they typed anything.
+    graph: {
+      nodes: [{ id: 'start', kind: 'value', out: {} }],
+      edges: []
+    },
+    layout: { schema: 1, positions: { start: { x: 160, y: 160 } } }
   };
 }
 

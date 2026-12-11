@@ -3568,6 +3568,13 @@ const CHECKS = [
       if (create.includes("openDialog(")) {
         throw new Error("新建 flow still asks for id/version before opening the editor");
       }
+      const empty = functionBody(page, "emptyFlowDoc");
+      if (!empty.includes("nodes: [{ id: 'start', kind: 'value', out: {} }]")) {
+        throw new Error("a brand-new flow opens on an empty graph, which is an immediate validation error");
+      }
+      if (!empty.includes("positions: { start: { x: 160, y: 160 } }")) {
+        throw new Error("the new flow's starter node has no canvas position");
+      }
       const entry = functionBody(page, "openV4Editor");
       // 编辑器全局入口必须带参数转交；页面只走这一个入口，不再有
       // `FlowV4Editor.open` 的兜底分支。
@@ -3607,7 +3614,10 @@ const CHECKS = [
       return "new/open go through the v4 editor; a valid JSON import validates and saves directly";
     },
     mutate(page) {
-      return page.replace("importFlowDefinition(definition);", "openV4Editor(definition, {});");
+      return page.replace(
+        "nodes: [{ id: 'start', kind: 'value', out: {} }]",
+        "nodes: []",
+      );
     },
   },
   {
