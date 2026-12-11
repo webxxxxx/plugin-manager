@@ -5676,8 +5676,8 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        ".frg-node.is-failed .frg-box { fill:var(--danger-soft); stroke:var(--danger); }",
-        ".frg-node.is-failed .frg-box { fill:var(--danger-soft); stroke:#999; }",
+        ".frg-node.is-failed .frg-box { fill:#fff; stroke:var(--danger); }",
+        ".frg-node.is-failed .frg-box { fill:#fff; stroke:#999; }",
       );
     },
   },
@@ -5744,6 +5744,49 @@ const CHECKS = [
         "var classes = ['frg-node', 'is-' + state];",
         "var classes = ['frg-node', 'is-idle'];",
       );
+    },
+  },
+  {
+    id: "run-graph-nodes-show-duration",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const definition = {
+        graph: {
+          nodes: [{ id: "a", kind: "task", uses: "http.get@1" }],
+          edges: [],
+        },
+        layout: { positions: { a: { x: 0, y: 0 } } },
+      };
+      const run = {
+        nodes: {
+          a: {
+            state: "succeeded",
+            started_at: "2026-12-08T00:00:00Z",
+            finished_at: "2026-12-08T00:00:01.500Z",
+          },
+        },
+      };
+      const rendered = canvas.render(definition, run, null, { path: [], iteration: {} });
+      if (!rendered.html.includes("frg-duration")) {
+        throw new Error("the run graph card does not show a duration");
+      }
+      if (!rendered.html.includes("1.5s")) {
+        throw new Error("the run graph duration is not the started/finished delta");
+      }
+      if (!cssRule(page, ".frg-duration")) {
+        throw new Error("the duration text has no style");
+      }
+      return "a run graph card shows the node's started/finished duration";
+    },
+    mutate(page) {
+      return page.replace("frg-duration", "frg-duration-off");
     },
   },
   {
@@ -5965,6 +6008,33 @@ const CHECKS = [
         "Math.min(RUN_GRAPH_ZOOM_MAX, viewport.zoom * factor)",
         "viewport.zoom * factor",
       );
+    },
+  },
+  {
+    id: "run-graph-scrolls-with-keys-and-wheel",
+    run(page) {
+      const bind = functionBody(page, "bindRunGraphCanvas");
+      for (const needle of [
+        "event.key === 'ArrowLeft'",
+        "event.key === 'ArrowRight'",
+        "event.key === 'ArrowUp'",
+        "event.key === 'ArrowDown'",
+        "event.shiftKey",
+        "event.ctrlKey || event.metaKey",
+        ".viewport.x -= event.deltaX",
+        ".viewport.y -= event.deltaY",
+      ]) {
+        if (!bind.includes(needle)) {
+          throw new Error("the run graph is missing scroll handling: " + needle);
+        }
+      }
+      if (!bind.includes("applyRunGraphViewport()")) {
+        throw new Error("wheel/arrow scrolling does not move the viewport");
+      }
+      return "the graph pans with wheel, Shift/Ctrl and arrow keys";
+    },
+    mutate(page) {
+      return page.replaceAll("event.key === 'ArrowLeft'", "event.key === 'Left'");
     },
   },
   {
@@ -6235,8 +6305,11 @@ const CHECKS = [
       if (!refresh.includes("projectionUnchanged(")) {
         throw new Error("the poll redraws an unchanged projection");
       }
-      if (!refresh.includes("if (unchanged) return;")) {
+      if (!refresh.includes("if (unchanged) {")) {
         throw new Error("the unchanged projection is not skipped");
+      }
+      if (!refresh.includes("tickDurations()")) {
+        throw new Error("an unchanged projection does not refresh running durations");
       }
       // 动作成功要收掉继续弹框；失败保持打开。
       const done = functionBody(page, "controlDone");
@@ -6599,17 +6672,19 @@ const CHECKS = [
       if (!crumbs.includes("frg-crumb")) {
         throw new Error("the breadcrumb does not render crumbs");
       }
-      // 内联展开的递归也在画布上：选择器要覆盖「看得见的」产帧容器，不只是
-      // 下钻路径上的那些。
-      if (!crumbs.includes("FlowRunCanvas.visibleFrameOwners")) {
-        throw new Error("the iteration selectors do not follow the frame-producing ancestors");
+      // #918：运行图的节点表/图要干净，迭代选择器从顶栏移走；只在有下钻路径
+      // 或父 run 时显示面包屑。
+      if (crumbs.includes("frg-iter")) {
+        throw new Error("the graph still renders iteration selectors");
       }
-      if (!functionBody(page, "runGraphCrumbsSignature").includes("visibleFrameOwners")) {
-        throw new Error("the breadcrumb signature ignores the expanded loops");
+      if (!crumbs.includes("box.hidden = true")) {
+        throw new Error("the root graph does not collapse the empty breadcrumb");
       }
-      const iter = cssRule(page, ".frg-iter");
-      if (!iter) throw new Error("the iteration selector has no style");
-      return "the page carries a breadcrumb and one iteration selector per loop";
+      const signature = functionBody(page, "runGraphCrumbsSignature");
+      if (signature.includes("visibleFrameOwners")) {
+        throw new Error("the breadcrumb signature still tracks iteration frames");
+      }
+      return "the page carries a path-only breadcrumb and no iteration selectors";
     },
     mutate(page) {
       return page.replace(

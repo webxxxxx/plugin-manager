@@ -96,13 +96,86 @@ function isTerminalStatus(status) {
 
 // 运行耗时：finished - started；还没开始的用 queued_at 顶，还没结束的算到此刻。
 // 时间戳都是 ISO-8601 字符串（RunView.queued_at/started_at/finished_at）。
+function durationText(ms) {
+  if (ms === null || ms === undefined || isNaN(ms) || ms < 0) return '--';
+  return ms < 1000 ? ms + 'ms' : (ms / 1000).toFixed(1) + 's';
+}
+
+function durationBetween(startAt, endAt) {
+  if (!startAt) return null;
+  const start = new Date(startAt).getTime();
+  const end = endAt ? new Date(endAt).getTime() : Date.now();
+  if (isNaN(start) || isNaN(end) || end < start) return null;
+  return end - start;
+}
+
 function flowDuration(run) {
   if (!run || !run.queued_at) return '--';
-  const start = new Date(run.started_at || run.queued_at).getTime();
-  const end = run.finished_at ? new Date(run.finished_at).getTime() : Date.now();
-  if (isNaN(start) || isNaN(end) || end < start) return '--';
-  const ms = end - start;
-  return ms < 1000 ? ms + 'ms' : (ms / 1000).toFixed(1) + 's';
+  const ms = durationBetween(run.started_at || run.queued_at, run.finished_at);
+  return ms === null ? '--' : durationText(ms);
+}
+
+// 单个节点某一次执行的耗时；running 节点算到此刻，没开始过返回 null。
+function nodeDurationMs(node, now) {
+  if (!node || !node.started_at) return null;
+  const start = new Date(node.started_at).getTime();
+  const end = node.finished_at ? new Date(node.finished_at).getTime() : now;
+  if (isNaN(start) || isNaN(end) || end < start) return null;
+  return end - start;
+}
+
+function nodeDurationText(node) {
+  return durationText(nodeDurationMs(node, Date.now()));
+}
+
+function timingOf(node) {
+  return {
+    started_at: node && node.started_at ? node.started_at : null,
+    finished_at: node && node.finished_at ? node.finished_at : null
+  };
+}
+
+// 同一行里的多次执行合计耗时；时间戳只留起止，避免把整份 NodeView 写进 DOM。
+function entriesDurationText(entries, now) {
+  const at = now || Date.now();
+  let total = 0;
+  let seen = false;
+  entries.forEach(function (entry) {
+    const ms = nodeDurationMs(entry, at);
+    if (ms !== null) {
+      total += ms;
+      seen = true;
+    }
+  });
+  return seen ? durationText(total) : '--';
+}
+
+// 循环/区域一行聚合多次执行：耗时取各次之和。
+function groupDurationText(entries) {
+  return entriesDurationText(entries.map(function (entry) { return timingOf(entry.node); }));
+}
+
+function groupDurationTitle(entries) {
+  const now = Date.now();
+  return entries.map(function (entry, index) {
+    const ms = nodeDurationMs(entry.node, now);
+    return '第 ' + (index + 1) + ' 次：' + (ms === null ? '--' : durationText(ms));
+  }).join('\n');
+}
+
+// 运行中的节点耗时每秒刷新一次文字，不重建整个弹框/画布（表单和滚动位置要保住）。
+function tickDurations() {
+  const now = Date.now();
+  document.querySelectorAll('[data-duration]').forEach(function (element) {
+    let entries;
+    try {
+      entries = JSON.parse(element.getAttribute('data-duration'));
+    } catch (_) {
+      return;
+    }
+    if (!Array.isArray(entries)) return;
+    element.textContent = entriesDurationText(entries, now);
+  });
 }
 
 // run 的触发来源：手动起 run 没有 trigger；定时/周期触发是 {id, kind}。
@@ -1393,7 +1466,10 @@ function refreshRunGraph() {
     // 不能拿它跟完整投影比较，否则打开图的第一帧会停在全灰的列表视图上（#912）。
     const unchanged = projectionUnchanged(state.run, run);
     state.run = run;
-    if (unchanged) return;
+    if (unchanged) {
+      tickDurations();
+      return;
+    }
     mergeRunIntoList(run);
     renderRunGraph();
     if (isTerminalStatus(run.status)) {
@@ -1718,20 +1794,13 @@ function runGraphDelete() {
 
 let RUN_CONTINUE = null;
 
-/// 面包屑的内容签名：路径、帧号、每层帧数、父 run。
+/// 面包屑的内容签名：路径与父 run。迭代选择器已从运行图移走，签名不再追帧号。
 function runGraphCrumbsSignature(state) {
   const path = state.path || [];
-  const parts = [state.id, path.join('/'), state.parent ? state.parent.id : ''];
-  window.FlowRunCanvas.visibleFrameOwners(state.definition, path).forEach(function (entry) {
-    const frames = window.FlowRunCanvas.iterations(
-      state.run, state.definition, entry.path, state.iteration, entry.node.id);
-    const chosen = state.iteration && state.iteration[entry.node.id];
-    parts.push(entry.node.id + '#' + (chosen === undefined || chosen === null ? 'all' : chosen) + ':' + frames.join(','));
-  });
-  return parts.join('|');
+  return [state.id, path.join('/'), state.parent ? state.parent.id : ''].join('|');
 }
 
-/// 面包屑：`流 › io › numbers` + 最深一层的迭代选择器（#902）。
+/// 面包屑：`流 › io › numbers`；根层没有可回路径时整条收起。
 function renderRunGraphCrumbs(state) {
   const box = document.getElementById('frgCrumbs');
   if (!box) return;
@@ -1748,8 +1817,13 @@ function renderRunGraphCrumbs(state) {
   if (state.crumbsSignature === signature) return;
   state.crumbsSignature = signature;
   box.textContent = '';
-  box.hidden = false;
   const path = state.path || [];
+  // 根层没有路径可回，也没有迭代选择器了：整条面包屑收起来，把画布让出来。
+  if (!path.length && !state.parent) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
   const crumb = function (label, depth) {
     const isLast = depth === path.length;
     const element = document.createElement(isLast ? 'span' : 'button');
@@ -1775,30 +1849,6 @@ function renderRunGraphCrumbs(state) {
     back.onclick = function () { returnToParentRun(); };
     tail.appendChild(back);
   }
-
-  // 路径上每一层递归各给一个迭代选择器：嵌套循环要能分别选帧。
-  // 内联展开的递归也在画布上：不给它一个帧选择器，展开的体只能看「全部帧」
-  // 合并出来的状态，想看清某一次还得先下钻。
-  window.FlowRunCanvas.visibleFrameOwners(state.definition, path).forEach(function (entry) {
-    const frames = window.FlowRunCanvas.iterations(
-      state.run, state.definition, entry.path, state.iteration, entry.node.id);
-    if (!frames.length) return;
-    const select = document.createElement('select');
-    select.className = 'frg-iter';
-    select.title = '选择 ' + entry.node.id + ' 的第几次迭代';
-    const chosen = state.iteration && state.iteration[entry.node.id];
-    const add = function (value, label) {
-      const option = document.createElement('option');
-      option.value = String(value);
-      option.textContent = label;
-      select.appendChild(option);
-    };
-    add('all', entry.node.id + '：全部');
-    frames.forEach(function (frame) { add(frame, entry.node.id + '：第 ' + frame + ' 次'); });
-    select.value = chosen === undefined || chosen === 'all' ? 'all' : String(chosen);
-    select.onchange = function () { setRunGraphIteration(entry.node.id, select.value); };
-    tail.appendChild(select);
-  });
   if (tail.childNodes.length) box.appendChild(tail);
 }
 
@@ -1850,19 +1900,6 @@ function leaveRunGraphTo(depth) {
   const state = RUN_GRAPH;
   if (!state) return;
   state.path = (state.path || []).slice(0, Math.max(0, depth));
-  state.selection = null;
-  state.tab = null;
-  renderRunGraph();
-  requestAnimationFrameSafe(fitRunGraph);
-}
-
-/// 切换某层递归的迭代：`'all'` 表示合并所有帧。
-function setRunGraphIteration(recId, value) {
-  const state = RUN_GRAPH;
-  if (!state || !recId) return;
-  const iteration = Object.assign({}, state.iteration);
-  iteration[recId] = value === 'all' ? 'all' : Number(value);
-  state.iteration = iteration;
   state.selection = null;
   state.tab = null;
   renderRunGraph();
@@ -2142,6 +2179,11 @@ function renderRunGraphPanel() {
   const meta = flowEl('div', 'frg-side-meta');
   meta.appendChild(nodeStateTag({ state: nodeState }));
   if (node && node.attempts !== undefined) meta.appendChild(flowEl('span', null, '尝试 ' + node.attempts + ' 次'));
+  if (node) {
+    const duration = window.FlowRunCanvas.durationAt(
+      state.run, state.definition, view.path, (state.iteration || {}), nodeId, Date.now());
+    if (duration) meta.appendChild(flowEl('span', null, '耗时 ' + duration));
+  }
   // 递归 / 循环的完整次数：徽标只写次数，上限与结束条件在这里交代（#904）。
   if (definitionNode) {
     const summary = window.FlowRunCanvas.iterationSummary(
@@ -2206,8 +2248,19 @@ function bindRunGraphCanvas() {
     const rect = canvas.getBoundingClientRect();
     // deltaMode 1 是「行」、2 是「页」：不归一的话触控板与部分鼠标缩不动。
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
-    const factor = Math.exp(-event.deltaY * unit * 0.002);
-    zoomRunGraph(factor, event.clientX - rect.left, event.clientY - rect.top);
+    if (event.ctrlKey || event.metaKey) {
+      const factor = Math.exp(-event.deltaY * unit * 0.002);
+      zoomRunGraph(factor, event.clientX - rect.left, event.clientY - rect.top);
+      return;
+    }
+    // 默认滚轮平移；Shift 固定横向，触控板的 deltaX 也照常。
+    if (event.shiftKey) {
+      RUN_GRAPH.viewport.x -= event.deltaY * unit;
+    } else {
+      RUN_GRAPH.viewport.x -= event.deltaX * unit;
+      RUN_GRAPH.viewport.y -= event.deltaY * unit;
+    }
+    applyRunGraphViewport();
   }, { passive: false });
 
   // 小地图：点一下把视口挪到那里。
@@ -2276,6 +2329,18 @@ function bindRunGraphCanvas() {
     if (!typing && event.key === '0') {
       event.preventDefault();
       fitRunGraph();
+      return;
+    }
+    if (!typing && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+      || event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      const step = event.shiftKey ? 240 : 80;
+      const viewport = RUN_GRAPH.viewport;
+      if (event.key === 'ArrowLeft') viewport.x += step;
+      if (event.key === 'ArrowRight') viewport.x -= step;
+      if (event.key === 'ArrowUp') viewport.y += step;
+      if (event.key === 'ArrowDown') viewport.y -= step;
+      applyRunGraphViewport();
       return;
     }
     if (event.key !== 'Escape') return;
@@ -2825,6 +2890,9 @@ function refreshRunDialog() {
       mergeRunIntoList(run);
       loadRunOrder(state, run.flow);
       renderRunDetail(run);
+    } else {
+      // 没有新事件时只刷新运行中节点的耗时文字，不能重建表单（#910）。
+      tickDurations();
     }
     if (isTerminalStatus(run.status)) {
       stopRunStream();
@@ -3734,7 +3802,7 @@ function runNodes(run, nodeOrder, orderError) {
   const table = flowEl('table', 'run-nodes');
   const head = flowEl('thead');
   const headRow = flowEl('tr');
-  ['节点', '状态', '尝试', '输出 / 执行次数'].forEach(function (label) {
+  ['节点', '状态', '尝试', '耗时', '输出 / 执行次数'].forEach(function (label) {
     headRow.appendChild(flowEl('th', null, label));
   });
   head.appendChild(headRow);
@@ -3747,9 +3815,20 @@ function runNodes(run, nodeOrder, orderError) {
     const stateCell = flowEl('td');
     if (isLoopGroup(entries, logical)) {
       // 循环/区域：一行聚合，执行次数按钮点开看单次输出。
+      const groupState = nodeGroupState(entries);
       stateCell.appendChild(nodeStateTag({ state: nodeGroupState(entries) }));
       row.appendChild(stateCell);
       row.appendChild(flowEl('td', 'run-node-attempts', '--'));
+      const groupDuration = flowEl(
+        'td',
+        'run-node-duration' + (groupState === 'started' ? ' run' : ''),
+        groupDurationText(entries)
+      );
+      groupDuration.title = groupDurationTitle(entries);
+      groupDuration.dataset.duration = JSON.stringify(
+        entries.map(function (entry) { return timingOf(entry.node); })
+      );
+      row.appendChild(groupDuration);
       const runsCell = flowEl('td', 'run-node-runs');
       entries.forEach(function (entry, index) {
         runsCell.appendChild(nodeRunButton(run, entry, index + 1));
@@ -3764,6 +3843,18 @@ function runNodes(run, nodeOrder, orderError) {
       }
       row.appendChild(stateCell);
       row.appendChild(flowEl('td', 'run-node-attempts', String(node.attempts || 0)));
+      const duration = flowEl(
+        'td',
+        'run-node-duration' + (node.state === 'started' ? ' run' : ''),
+        nodeDurationText(node)
+      );
+      if (node.started_at) {
+        duration.title = node.finished_at
+          ? node.started_at + ' → ' + node.finished_at
+          : '开始于 ' + node.started_at;
+      }
+      duration.dataset.duration = JSON.stringify([timingOf(node)]);
+      row.appendChild(duration);
       row.appendChild(nodeOutputCell(run, entries[0].id, node));
     }
     body.appendChild(row);
@@ -3798,6 +3889,7 @@ function openNodeRunDialog(run, entry, ordinal) {
   const meta = flowEl('dl', 'run-meta');
   metaField(meta, '状态', NODE_STATE_TEXT[node.state] || node.state);
   metaField(meta, '尝试', String(node.attempts || 0));
+  metaField(meta, '耗时', nodeDurationText(node));
   dialog.body.appendChild(meta);
   appendOutputBlocks(dialog.body, run, node, { nodeId: entry.id });
   if (!node.error && !node.pruned && !node.blob && !node.preview) {

@@ -96,6 +96,12 @@ pub struct NodeView {
     pub state: NodeState,
     /// 已经开始的尝试次数。
     pub attempts: u32,
+    /// 本次尝试开始时间（`node.started` 的事件时间，ISO-8601）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// 本次尝试结束时间（节点终态或 run 取消的事件时间）；还在跑时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
     /// 这一轮派发实际收到的输入；blob 投影时是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,

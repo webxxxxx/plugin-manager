@@ -27,6 +27,33 @@
     opaque: '不透明'
   };
 
+  // 与编辑器同一套类型图标（editor-v4/view.js 的 NODE_ICONS）：形状表达类型，
+  // 颜色只由状态决定。运行图不共享编辑器状态，所以路径抄一份。
+  var NODE_ICONS = {
+    task: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',
+    value: 'M4 6h16v12H4zM8 12h8',
+    region: 'M3 5h18v14H3zM8 9h8v6H8z',
+    subflow: 'M4 4h9v16H4zM14 12h6M17 9l3 3-3 3',
+    recursion: 'M18 12a6 6 0 1 1-2-4.5M18 6v5h-5',
+    human: 'M12 4a3.2 3.2 0 1 1 0 6.4A3.2 3.2 0 0 1 12 4M5 20c0-3.5 3.1-6.4 7-6.4s7 2.9 7 6.4',
+    wait: 'M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16M12 8v4.5l3 1.8',
+    opaque: 'M12 3 20 8l-8 5-8-5 8-5M4 12l8 5 8-5M4 16l8 5 8-5'
+  };
+
+  function iconPath(kind) {
+    return NODE_ICONS[kind] || NODE_ICONS.task;
+  }
+
+  function truncate(text, limit) {
+    var value = String(text === undefined || text === null ? '' : text);
+    return value.length > limit ? value.slice(0, limit - 1) + '…' : value;
+  }
+
+  function formatDuration(ms) {
+    if (ms === null || ms === undefined || isNaN(ms) || ms < 0) return '';
+    return ms < 1000 ? Math.round(ms) + 'ms' : (ms / 1000).toFixed(1) + 's';
+  }
+
   // 与 flows.js 的 NODE_STATE_TEXT 同口径；运行图只用到节点状态。
   var STATE_TEXT = {
     succeeded: '成功',
@@ -348,6 +375,44 @@
     return best;
   }
 
+  /// 单个 NodeView 的耗时；还没结束的算到 `now`。
+  function nodeDurationMs(node, now) {
+    if (!node || !node.started_at) return null;
+    var start = new Date(node.started_at).getTime();
+    var end = node.finished_at ? new Date(node.finished_at).getTime() : now;
+    if (isNaN(start) || isNaN(end) || end < start) return null;
+    return end - start;
+  }
+
+  /// 当前路径 / 帧选择下这个逻辑节点的各次执行起止；只留时间戳，供 DOM 上的
+  /// 每秒耗时刷新复用，不把整份 NodeView 写进属性。
+  function durationEntriesAt(run, definition, path, iteration, id) {
+    return instances(run, definition, path, iteration, id).map(function (item) {
+      return {
+        started_at: item.node.started_at || null,
+        finished_at: item.node.finished_at || null
+      };
+    });
+  }
+
+  function entriesDurationText(entries, now) {
+    var total = 0;
+    var seen = false;
+    (entries || []).forEach(function (entry) {
+      var ms = nodeDurationMs(entry, now);
+      if (ms !== null) {
+        total += ms;
+        seen = true;
+      }
+    });
+    return seen ? formatDuration(total) : '';
+  }
+
+  /// 当前路径 / 帧选择下这个逻辑节点的总耗时：循环/区域展开时把各次相加。
+  function durationAt(run, definition, path, iteration, id, now) {
+    return entriesDurationText(durationEntriesAt(run, definition, path, iteration, id), now);
+  }
+
   /// 连线状态按**源节点**推导（#898）：源失败→红、源运行中→蓝虚线、源
   /// 成功→绿；只有下游没走进（未执行/跳过/取消）时把这条线画灰，表示
   /// 数据没有再往下走。下游自己失败不算这条线的错。
@@ -438,34 +503,94 @@
     return boxes;
   }
 
-  function edgePath(from, to) {
-    if (from === to) {
-      var loopY = from.y - 70;
-      return (
-        'M' + (from.x + from.w - 10) + ',' + (from.y + from.h / 2) +
-        ' C' + (from.x + from.w + 80) + ',' + loopY +
-        ' ' + (from.x - 80) + ',' + loopY +
-        ' ' + (from.x + 10) + ',' + (from.y + from.h / 2)
-      );
+  var CORNER_RADIUS = 8;
+  var PORT_STUB = 26;
+
+  /// 正交折线：与编辑器同一套画法（圆角 8，出/入端口先横着引出 26）。
+  function orthogonalPath(points) {
+    if (points.length < 2) return '';
+    var d = 'M' + points[0].x + ',' + points[0].y;
+    for (var index = 1; index < points.length - 1; index += 1) {
+      var previous = points[index - 1];
+      var current = points[index];
+      var next = points[index + 1];
+      var inLength = Math.abs(current.x - previous.x) + Math.abs(current.y - previous.y);
+      var outLength = Math.abs(next.x - current.x) + Math.abs(next.y - current.y);
+      var radius = Math.min(CORNER_RADIUS, inLength / 2, outLength / 2);
+      if (radius < 1) {
+        d += 'L' + current.x + ',' + current.y;
+        continue;
+      }
+      var entering = pointTowards(current, previous, radius);
+      var leaving = pointTowards(current, next, radius);
+      d +=
+        'L' + entering.x + ',' + entering.y +
+        'Q' + current.x + ',' + current.y + ' ' + leaving.x + ',' + leaving.y;
     }
-    var x1 = from.x + from.w;
-    var y1 = from.y + from.h / 2;
-    var x2 = to.x;
-    var y2 = to.y + to.h / 2;
-    var control = Math.max(40, Math.abs(x2 - x1) / 2);
-    return (
-      'M' + x1 + ',' + y1 +
-      ' C' + (x1 + control) + ',' + y1 +
-      ' ' + (x2 - control) + ',' + y2 +
-      ' ' + x2 + ',' + y2
-    );
+    var last = points[points.length - 1];
+    return d + 'L' + last.x + ',' + last.y;
+  }
+
+  function pointTowards(from, to, distance) {
+    var dx = to.x - from.x;
+    var dy = to.y - from.y;
+    return {
+      x: from.x + (dx === 0 ? 0 : dx > 0 ? distance : -distance),
+      y: from.y + (dy === 0 ? 0 : dy > 0 ? distance : -distance)
+    };
+  }
+
+  /// 与编辑器一致的走线：前向边横-竖-横，回边绕到两框下方，自环走方括号。
+  function edgePath(from, to) {
+    var sx = from.x + from.w;
+    var sy = from.y + from.h / 2;
+    if (from === to) {
+      var top = from.y - 46;
+      return orthogonalPath([
+        { x: sx, y: sy },
+        { x: sx + PORT_STUB, y: sy },
+        { x: sx + PORT_STUB, y: top },
+        { x: from.x - PORT_STUB, y: top },
+        { x: from.x - PORT_STUB, y: sy },
+        { x: from.x, y: sy }
+      ]);
+    }
+    var tx = to.x;
+    var ty = to.y + to.h / 2;
+    if (tx > sx) {
+      if (ty === sy) return 'M' + sx + ',' + sy + 'L' + tx + ',' + ty;
+      var midX = (sx + tx) / 2;
+      return orthogonalPath([
+        { x: sx, y: sy },
+        { x: midX, y: sy },
+        { x: midX, y: ty },
+        { x: tx, y: ty }
+      ]);
+    }
+    var bottom = Math.max(from.y + from.h, to.y + to.h) + 46;
+    return orthogonalPath([
+      { x: sx, y: sy },
+      { x: sx + PORT_STUB, y: sy },
+      { x: sx + PORT_STUB, y: bottom },
+      { x: tx - PORT_STUB, y: bottom },
+      { x: tx - PORT_STUB, y: ty },
+      { x: tx, y: ty }
+    ]);
   }
 
   function edgeMidpoint(from, to) {
     if (from === to) return { x: from.x + from.w / 2, y: from.y - 44 };
+    var sx = from.x + from.w;
+    var tx = to.x;
+    if (tx > sx) {
+      return {
+        x: (sx + tx) / 2,
+        y: (from.y + from.h / 2 + to.y + to.h / 2) / 2
+      };
+    }
     return {
-      x: (from.x + from.w + to.x) / 2,
-      y: (from.y + from.h / 2 + to.y + to.h / 2) / 2
+      x: (sx + tx) / 2,
+      y: Math.max(from.y + from.h, to.y + to.h) + 46
     };
   }
 
@@ -681,7 +806,7 @@
     return !!(node.body && Array.isArray(node.body.nodes) && node.body.nodes.length);
   }
 
-  function nodeSvg(box, state, selected, badge) {
+  function nodeSvg(box, state, selected, badge, duration, durationEntries) {
     var node = box.node;
     var classes = ['frg-node', 'is-' + state];
     if (selected) classes.push('is-selected');
@@ -689,6 +814,7 @@
     var badgeX = NODE_W - 12;
     var badgeY = -8;
     var mark = drillable(node) ? ' ›' : '';
+    var subtitle = truncate(subtitleOf(node), 24) + mark;
     var hint = drillable(node)
       ? (node.kind === 'subflow' ? ' · 双击打开子 run' : ' · 双击进入内部')
       : '';
@@ -696,18 +822,26 @@
       '<g class="' + classes.join(' ') + '" data-frg-node="' + attr(node.id) + '"' +
       (drillable(node) ? ' data-frg-drill="' + (node.kind === 'subflow' ? 'child' : 'body') + '"' : '') +
       ' role="button" tabindex="0" aria-label="' +
-      attr(node.id + ' · ' + (STATE_TEXT[state] || state)) +
+      attr(node.id + ' · ' + kindLabel(node.kind) + ' · ' + (STATE_TEXT[state] || state)) +
       '" transform="translate(' + box.x + ',' + box.y + ')">' +
-      '<title>' + esc(node.id + ' · ' + (STATE_TEXT[state] || state) + hint) + '</title>' +
+      '<title>' + esc(node.id + ' · ' + kindLabel(node.kind) + ' · ' + (STATE_TEXT[state] || state) + hint) + '</title>' +
       '<rect class="frg-box" width="' + NODE_W + '" height="' + NODE_H + '" rx="12"></rect>' +
       // 选中/聚焦用一圈细浅蓝（#906）：不再依赖浏览器默认的黑色 focus 框。
       (selected
         ? '<rect class="frg-select-ring" x="-4" y="-4" width="' + (NODE_W + 8) + '" height="' + (NODE_H + 8) + '" rx="16"></rect>'
         : '') +
-      '<text class="frg-kind" x="12" y="20">' + esc(kindLabel(node.kind) + ' · ' + node.kind) + '</text>' +
-      (badge ? '<text class="frg-count" x="' + (NODE_W - 12) + '" y="20" text-anchor="end">' + esc(badge) + '</text>' : '') +
-      '<text class="frg-id" x="12" y="39">' + esc(node.id) + '</text>' +
-      '<text class="frg-sub" x="12" y="55">' + esc(subtitleOf(node) + mark) + '</text>' +
+      // 与编辑器同一张卡片：左上类型图标、id 在图标右侧、第二行是副标题。
+      '<g class="frg-node-icon" transform="translate(12,12) scale(0.6667)" aria-hidden="true">' +
+      '<path d="' + iconPath(node.kind) + '"></path></g>' +
+      (badge
+        ? '<text class="frg-count" x="' + (NODE_W - 26) + '" y="-3" text-anchor="end">' + esc(badge) + '</text>'
+        : '') +
+      '<text class="frg-id" x="36" y="23">' + esc(truncate(node.id, 20)) + '</text>' +
+      '<text class="frg-sub" x="12" y="47">' + esc(subtitle) + '</text>' +
+      (duration
+        ? '<text class="frg-duration" data-duration="' + attr(JSON.stringify(durationEntries || [])) +
+          '" x="' + (NODE_W - 12) + '" y="60" text-anchor="end">' + esc(duration) + '</text>'
+        : '') +
       '<g class="frg-badge" transform="translate(' + badgeX + ',' + badgeY + ')">' +
       '<circle r="8"></circle>' +
       '<text y="3.4">' + esc(STATE_ICON[state] || '') + '</text>' +
@@ -793,7 +927,7 @@
     return parts.join(' · ');
   }
 
-  function frameSvg(frame, state, selected, badge) {
+  function frameSvg(frame, state, selected, badge, duration) {
     var node = frame.node;
     var classes = ['frg-frame', 'is-' + state];
     if (selected) classes.push('is-selected');
@@ -818,6 +952,10 @@
       esc(node.id) + '</text>' +
       '<text class="frg-frame-meta" x="' + (frame.x + frame.w - 14) + '" y="' + (frame.y + 20) +
       '" text-anchor="end">' + esc(frameMeta(node, frame, badge)) + '</text>' +
+      (duration
+        ? '<text class="frg-frame-duration" x="' + (frame.x + frame.w - 14) +
+          '" y="' + (frame.y + frame.h - 10) + '" text-anchor="end">' + esc(duration) + '</text>'
+        : '') +
       '</g>'
     );
   }
@@ -885,6 +1023,7 @@
       });
     });
     var frames = containerFrames(definition, path, folded, boxes);
+    var now = Date.now();
     var framed = {};
     frames.forEach(function (frame) {
       framed[frame.node.id] = true;
@@ -893,7 +1032,8 @@
       .map(function (frame) {
         var state = stateAt(run, definition, frame.path, iteration, frame.node.id);
         var badge = iterationText(run, definition, frame.path, iteration, frame.node);
-        return frameSvg(frame, state, selection === frame.node.id, badge);
+        var duration = durationAt(run, definition, frame.path, iteration, frame.node.id, now);
+        return frameSvg(frame, state, selection === frame.node.id, badge, duration);
       })
       .join('');
     var edges = layers
@@ -914,7 +1054,9 @@
             if (!box || framed[node.id]) return '';
             var state = stateAt(run, definition, layer.path, iteration, node.id);
             var badge = iterationText(run, definition, layer.path, iteration, node);
-            return nodeSvg(box, state, selection === node.id, badge);
+            var durationEntries = durationEntriesAt(run, definition, layer.path, iteration, node.id);
+            var duration = entriesDurationText(durationEntries, now);
+            return nodeSvg(box, state, selection === node.id, badge, duration, durationEntries);
           })
           .join('');
       })
@@ -970,6 +1112,7 @@
     viewportRect: viewportRect,
     stateAt: stateAt,
     nodeAt: nodeAt,
+    durationAt: durationAt,
     iterations: iterations,
     iterationText: iterationText,
     iterationSummary: iterationSummary,
