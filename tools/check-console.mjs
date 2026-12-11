@@ -3357,6 +3357,19 @@ const CHECKS = [
         throw new Error("运行 is a top-level page tab instead of a 编排 sub-tab");
       }
       const probe = functionBody(page, "probeOrchestration");
+      const features = functionBody(page, "loadHostFeatures");
+      if (!features.includes("'/api/v1/version'")) {
+        throw new Error("the console never asks the daemon which build features it has");
+      }
+      if (/\/api\/v1\/flows/.test(features)) {
+        throw new Error("the feature probe itself calls the flow API it is meant to gate");
+      }
+      if (!probe.includes("loadHostFeatures()")) {
+        throw new Error("the orchestration tab probes /api/v1/flows without checking the flow feature first");
+      }
+      if (!/features\.indexOf\('flow'\)\s*===\s*-1/.test(probe)) {
+        throw new Error("a build without the flow feature still probes orchestration");
+      }
       if (!probe.includes("'/api/v1/flows'")) {
         throw new Error("the tab is shown without asking the daemon whether it has orchestration");
       }
@@ -3366,12 +3379,43 @@ const CHECKS = [
       if (!functionBody(page, "setPage").includes("FLOW_AVAILABLE !== true")) {
         throw new Error("the flows page opens even when the daemon has no orchestration");
       }
-      return "the 编排 tab appears only after /api/v1/flows answers; a 404 keeps it hidden and 运行 stays a sub-tab";
+      // Actually run the two functions against a no-flow daemon: the static
+      // checks above would still pass if the feature branch were inverted.
+      const world = new Function(
+        "let FLOW_AVAILABLE = null;\n" +
+          "let HOST_FEATURES;\n" +
+          "let FLOW_ROSTER = [];\n" +
+          "const calls = [];\n" +
+          "function authHeaders() { return {}; }\n" +
+          "function renderTopbar() {}\n" +
+          "function flowRosterOf() { return []; }\n" +
+          "function boundedFetch(url) {\n" +
+          "  calls.push(url);\n" +
+          "  if (url === '/api/v1/version') {\n" +
+          "    return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ features: ['http', 'gui'] }); } });\n" +
+          "  }\n" +
+          "  return Promise.resolve({ status: 404, ok: false, json: function () { return Promise.resolve([]); } });\n" +
+          "}\n" +
+          "function probeOrchestration() {" + functionBody(page, "probeOrchestration") + "}\n" +
+          "function loadHostFeatures() {" + features + "}\n" +
+          "return probeOrchestration().then(function (first) {\n" +
+          "  return probeOrchestration().then(function (again) { return { first: first, again: again, calls: calls }; });\n" +
+          "});",
+      )();
+      return world.then(function (result) {
+        if (result.calls.join(",") !== "/api/v1/version") {
+          throw new Error("a no-flow build requested " + JSON.stringify(result.calls));
+        }
+        if (result.first !== false || result.again !== false) {
+          throw new Error("a no-flow build did not hide orchestration");
+        }
+        return "a build without the flow feature never requests /api/v1/flows; feature builds fall back to the 404 probe and the tab stays hidden until it answers";
+      });
     },
     mutate(page) {
       return page.replace(
-        "  return boundedFetch('/api/v1/flows', { credentials: 'same-origin'",
-        "  return boundedFetch('/api/v1/services', { credentials: 'same-origin'",
+        "return boundedFetch('/api/v1/version', { credentials: 'same-origin'",
+        "return boundedFetch('/api/v1/flows', { credentials: 'same-origin'",
       );
     },
   },
