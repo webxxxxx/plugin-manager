@@ -56,11 +56,18 @@
     }
   }
 
+  // 能进 body 的节点种类（region / recursion）：画布操作条、属性面板的「展开」
+  // 与双击下钻共用这一份判断，别在三个地方各写一遍 `kind === 'x' || …`。
+  function isNestedKind(kind) {
+    return kind === 'region' || kind === 'recursion';
+  }
+
   global.FlowV4Util = {
     isObject: isObject,
     clone: clone,
     issue: issue,
     eachNode: eachNode,
-    eachString: eachString
+    eachString: eachString,
+    isNestedKind: isNestedKind
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

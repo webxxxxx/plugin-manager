@@ -777,7 +777,9 @@
   FlowV4EditorState.prototype.doubleClickTarget = function (id) {
     var node = this.doc.node(id);
     if (!node) return null;
-    if (isObject(node.body)) return { kind: 'graph' };
+    if (util().isNestedKind(node.kind)) {
+      return isObject(node.body) ? { kind: 'graph' } : null;
+    }
     if (node.kind === 'subflow') {
       return { kind: 'subflow', flow: typeof node.flow === 'string' ? node.flow : '' };
     }

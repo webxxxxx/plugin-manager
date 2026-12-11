@@ -804,7 +804,18 @@ function run() {
     );
     const task = state.addNode("task");
     assert.equal(state.doubleClickTarget(task.id), null, "a plain task has nothing to open");
+    const smuggled = state.addNode("task");
+    state.doc.setNodeField(smuggled.id, "body", { nodes: [], edges: [] });
+    assert.equal(
+      state.doubleClickTarget(smuggled.id),
+      null,
+      "only region/recursion bodies are graph targets"
+    );
     assert.equal(state.doubleClickTarget("missing"), null, "an unknown node has nothing to open");
+    assert.ok(
+      state.render().canvas.includes("双击 subflow 进入子流定义"),
+      "the canvas hint mentions the subflow double-click"
+    );
   }
 
   // ---- 映射只列已连上游；单行映射 + 图标 --------------------------------
@@ -1590,29 +1601,73 @@ await (async () => {
   );
 
   // ---- 双击：分组节点下钻 body，子流节点打开它引用的那份定义 --------------
-  const dblclickNode = function (id) {
-    elements.fv4Editor.listeners.dblclick({
-      target: {
-        getAttribute: function (name) {
-          if (name === "data-action") return "node";
-          if (name === "data-node") return id;
-          return null;
-        },
-        closest: function (selector) {
-          return selector === '[data-action="node"]' ? this : null;
-        }
+  // hit: { node } 双击节点本体；再加 control 表示打在节点操作条上；inspector
+  // 表示打在检查器的「选中 X」按钮上（两者都不该导航）。
+  const dblclickOn = function (hit) {
+    const node = {
+      getAttribute: function (name) {
+        if (name === "data-action") return "node";
+        if (name === "data-node") return hit.node;
+        return null;
+      },
+      closest: function (selector) {
+        return selector === '[data-action]' || selector === '.fv4-canvas [data-action="node"]'
+          ? this
+          : null;
       }
+    };
+    const control = {
+      getAttribute: function (name) {
+        return name === "data-action" ? "enter-subflow" : null;
+      },
+      closest: function (selector) {
+        if (selector === '[data-action]') return this;
+        if (selector === '.fv4-canvas [data-action="node"]') return node;
+        return null;
+      }
+    };
+    const inspector = {
+      getAttribute: function (name) {
+        return name === "data-action" ? "node" : null;
+      },
+      closest: function () {
+        return null;
+      }
+    };
+    elements.fv4Editor.listeners.dblclick({
+      target: hit.control ? control : hit.inspector ? inspector : node
     });
   };
   const drilled = reopened.addNode("region");
-  dblclickNode(drilled.id);
+  dblclickOn({ node: drilled.id });
   assert.equal(reopened.graphPath.length, 1, "double-click on a region drills into its body");
   assert.ok(elements.fv4Canvas.innerHTML.includes("fv4-breadcrumb"), "the head shows the drill-down path");
   reopened.leaveGraph(0);
   const childNode = reopened.addNode("subflow");
   reopened.doc.setNodeField(childNode.id, "flow", "child");
   reopened.render();
-  dblclickNode(childNode.id);
+  dblclickOn({ node: childNode.id, control: true });
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
+  assert.equal(
+    reopened.subflowStack.length,
+    0,
+    "a tool-strip double-click does not navigate"
+  );
+  dblclickOn({ node: childNode.id, inspector: true });
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
+  assert.equal(
+    reopened.subflowStack.length,
+    0,
+    "an inspector double-click does not navigate"
+  );
+  const bareSubflow = reopened.addNode("subflow");
+  dblclickOn({ node: bareSubflow.id });
+  assert.ok(
+    reopened.message.includes("请先在属性面板选择子流"),
+    "a blank subflow explains what to pick instead of doing nothing"
+  );
+  assert.equal(reopened.subflowStack.length, 0, "a blank subflow pushes no frame");
+  dblclickOn({ node: childNode.id });
   await new Promise(function (resolve) { setTimeout(resolve, 0); });
   assert.equal(reopened.subflowStack.length, 1, "subflow double-click opens the child flow");
   assert.equal(reopened.doc.doc.id, "child", "the canvas switched to the child definition");
@@ -1621,7 +1676,7 @@ await (async () => {
     "the head shows the subflow breadcrumb"
   );
   const leaf = reopened.addNode("value");
-  dblclickNode(leaf.id);
+  dblclickOn({ node: leaf.id });
   assert.equal(reopened.subflowStack.length, 1, "double-click on a plain node opens nothing");
 
   domContext.FlowV4EditorClose();
@@ -1692,8 +1747,9 @@ if (process.argv.includes("--self-test")) {
   const noExprButton = source.replace('data-action="open-expr-dialog"', 'data-action="none"');
   if (noExprButton === source) throw new Error("expr-view mutation did not apply");
   const editorSource = readFileSync(join(DIR, "editor.js"), "utf8");
-  // 编辑器重绘路径的注入用例：每项只改 editor.js 的一处，子进程必须在对应断言上红。
-  const editorMutations = [
+  // 注入用例：每项只改一处源码（editor.js 或 interaction.js），子进程必须在
+  // 对应断言上红。
+  const mutationCases = [
     {
       file: "editor-no-array-flows.js",
       mutation: "flow-array mutation did not apply",
@@ -1764,7 +1820,23 @@ if (process.argv.includes("--self-test")) {
       mutation: "subflow-dblclick mutation did not apply",
       assertion: "subflow double-click opens the child flow",
       mutate: function (text) {
-        return text.replace("enterSubflow(target.flow);", "return;");
+        // 只掐掉「有 flow 时真的进去」，空子流的提示照旧走，好让红点落在
+        // 这条断言上而不是前一条。
+        return text.replace(
+          "      enterSubflow(target.flow);",
+          "      if (target.flow) return;\n      enterSubflow(target.flow);"
+        );
+      }
+    },
+    {
+      file: "editor-dblclick-anywhere.js",
+      mutation: "dblclick-guard mutation did not apply",
+      assertion: "a tool-strip double-click does not navigate",
+      mutate: function (text) {
+        return text.replace(
+          "if (event.target.closest('[data-action]') !== node) return;",
+          "if (false) return;"
+        );
       }
     },
     {
@@ -1778,7 +1850,7 @@ if (process.argv.includes("--self-test")) {
       }
     }
   ];
-  editorMutations.forEach(function (item) {
+  mutationCases.forEach(function (item) {
     const base = item.source || editorSource;
     const mutated = item.mutate(base);
     if (mutated === base) throw new Error(item.mutation);
