@@ -258,7 +258,10 @@
   /// 正交路由：算一条边的折线点与标签位置（标签落在最长的水平段上）。
   /// 三种形态：目标在右（跨排折两次、同排就是直线）、目标是回边（绕到两者下方
   /// 再折回来）、自环（recursion，走节点上方的方括号）。
-  function edgeRoute(from, to) {
+  /// `index` 只用来把并行回边错开：几条边都走「下方」时逐条加深，不然它们会
+  /// 叠成同一条线，看上去像一根。
+  function edgeRoute(from, to, index) {
+    var stagger = (Number(index) || 0) % 4;
     var sx = from.x + from.w;
     var sy = from.y + from.h / 2;
     var tx = to.x;
@@ -302,7 +305,7 @@
         label: { x: Math.round((outX + inX) / 2), y: ty - 7 }
       };
     }
-    var bottom = Math.max(from.y + from.h, to.y + to.h) + 46;
+    var bottom = Math.max(from.y + from.h, to.y + to.h) + 46 + stagger * 24;
     return {
       points: [
         { x: sx, y: sy },
@@ -625,7 +628,7 @@
     var label = edge.on && edge.on !== 'success' ? edge.on : '';
     // `when: null` 等于未设置（#876），别在画布上标一个空的 when。
     if (edge.when !== undefined && edge.when !== null) label = (label ? label + ' · ' : '') + 'when';
-    var route = edgeRoute(from, to);
+    var route = edgeRoute(from, to, index);
     var path = orthogonalPath(route.points);
     var mid = route.label;
     var selected =

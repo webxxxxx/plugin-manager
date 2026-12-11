@@ -376,7 +376,7 @@ function run() {
     assert.ok(state.render().canvas.includes('data-action="center-graph"'), "canvas has 定位");
     assert.ok(state.render().canvas.includes('data-action="reload-flow"'), "canvas has 刷新");
 
-    // 长链按视口宽度换行，不拉成一条屏幕外的直线。
+    // 长链不再按视口宽度换行：一层一列一路向右，视口交给「定位」。
     const chain = newState();
     let previous = null;
     for (let index = 0; index < 9; index += 1) {
@@ -387,18 +387,21 @@ function run() {
       }
       previous = node.id;
     }
-    chain.arrangeGraph({ width: 900, height: 600 });
+    chain.arrangeGraph();
     const chainPositions = chain.nodes().map(function (node) {
       return plain(chain.nodePosition(node.id));
     });
-    assert.ok(
-      new Set(chainPositions.map(function (position) { return position.y; })).size > 1,
-      "a long chain wraps to multiple rows"
+    assert.equal(
+      new Set(chainPositions.map(function (position) { return position.y; })).size,
+      1,
+      "a long chain stays on one row instead of wrapping to the viewport"
     );
-    assert.ok(
-      Math.max.apply(null, chainPositions.map(function (position) { return position.x; })) <= 40 + 2 * 260,
-      "arranged columns fit the viewport width"
-    );
+    for (let index = 1; index < chainPositions.length; index += 1) {
+      assert.ok(
+        chainPositions[index].x > chainPositions[index - 1].x,
+        "each dependency step moves one column to the right"
+      );
+    }
     chain.fitViewport(900, 600);
     const viewport = chain.viewport;
     chainPositions.forEach(function (position) {
@@ -483,6 +486,20 @@ function run() {
     assert.ok(
       countOf(pathOf(stepped.points), "L") >= 3,
       "the path is drawn as orthogonal segments"
+    );
+    const returnA = route(box(400, 0), box(0, 0), 0);
+    const returnB = route(box(400, 0), box(0, 0), 1);
+    const depth = function (routed) {
+      return Math.max.apply(
+        null,
+        routed.points.map(function (point) {
+          return point.y;
+        })
+      );
+    };
+    assert.ok(
+      depth(returnB) > depth(returnA),
+      "parallel return edges are staggered instead of stacking on one line"
     );
   }
 
@@ -2058,7 +2075,7 @@ if (process.argv.includes("--self-test")) {
       assertion: "the detour runs below both boxes",
       mutate: function (text) {
         return text.replace(
-          "var bottom = Math.max(from.y + from.h, to.y + to.h) + 46;",
+          "var bottom = Math.max(from.y + from.h, to.y + to.h) + 46 + stagger * 24;",
           "var bottom = from.y;"
         );
       }
