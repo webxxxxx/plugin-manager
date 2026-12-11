@@ -5,7 +5,8 @@
 //! they resolve to differs, and `manage::model::layout::package_dir` answers
 //! that. A saved system component is restarted by the host because a core
 //! package has no start/stop surface of its own: that restart is the only way
-//! the new config takes effect.
+//! the new config takes effect. A tool-only core is the exception: it has no
+//! process and re-reads its config on every call, so the write is complete.
 //!
 //! Two rules shape the write path:
 //!
@@ -192,6 +193,11 @@ impl ApiFace {
         if !host_managed {
             return Response::json(200, &saved_body(changed, false));
         }
+        // A tool-only core has no supervised process to restart; every call
+        // reads the config again, so a successful write is the whole save.
+        if self.package_tool_only(budget, id) {
+            return Response::json(200, &saved_body(changed, false));
+        }
         let restart = || {
             self.restart_package(budget, id)
                 .map_err(|failure| failure.message)
@@ -221,6 +227,21 @@ impl ApiFace {
                 ),
             ),
         }
+    }
+
+    /// Whether the package is answered by one short-lived process per call.
+    /// `svc.status` carries the marker because a tool-only package has no
+    /// service state; a failed lookup falls back to the normal restart path.
+    fn package_tool_only(&self, budget: &CallBudget, id: &str) -> bool {
+        crate::face::support::rpc_result(
+            self.config.paths.control_dir(),
+            "svc.status",
+            json!({ "id": id }),
+            budget,
+        )
+        .ok()
+        .and_then(|status| status.pointer("/summary/toolOnly").and_then(Value::as_bool))
+        .unwrap_or(false)
     }
 
     fn restart_package(
