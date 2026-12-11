@@ -534,12 +534,23 @@ function flowIssueList(flow) {
   return box;
 }
 
+// 流名称在列表里最多显示 30 个字符：超了折成 …，完整名字留给 title 与 aria-label。
+// 列表是固定布局、名称列吃剩余宽度，光靠 CSS 省略号会让同一个 id 在不同窗口宽度
+// 下有时截、有时不截；这里按字数定死，长 id 也不再决定表格最小宽度。
+const FLOW_NAME_LIMIT = 30;
+
+function flowNameText(id) {
+  const text = String(id === undefined || id === null ? '' : id);
+  return text.length > FLOW_NAME_LIMIT ? text.slice(0, FLOW_NAME_LIMIT) + '…' : text;
+}
+
 function flowRow(flow) {
   const row = flowEl('tr');
   const nameCell = flowEl('td', 'flow-cell');
-  const nameButton = flowEl('button', 'flow-name', flow.id);
+  const nameButton = flowEl('button', 'flow-name', flowNameText(flow.id));
   nameButton.type = 'button';
-  nameButton.title = '在 flow/2.0 编辑器里打开';
+  nameButton.title = String(flow.id);
+  nameButton.setAttribute('aria-label', '打开编排 ' + flow.id);
   nameButton.onclick = function () { openFlowDocument(flow.id); };
   nameCell.appendChild(nameButton);
   if (flow.valid === false) nameCell.appendChild(flowIssueList(flow));
