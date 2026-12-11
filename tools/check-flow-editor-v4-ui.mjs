@@ -21,7 +21,7 @@ const FILES = {
   util: join(DIR, "util.js"),
   schema: process.env.FLOW_V4_SCHEMA_PATH || join(DIR, "schema.js"),
   mapping: join(DIR, "mapping.js"),
-  model: join(DIR, "model.js"),
+  model: process.env.FLOW_V4_MODEL_PATH || join(DIR, "model.js"),
   validate: join(DIR, "validate.js"),
   view: process.env.FLOW_V4_VIEW_PATH || join(DIR, "view.js"),
   interaction: process.env.FLOW_V4_INTERACTION_PATH || join(DIR, "interaction.js")
@@ -483,6 +483,82 @@ function run() {
     assert.ok(
       countOf(pathOf(stepped.points), "L") >= 3,
       "the path is drawn as orthogonal segments"
+    );
+  }
+
+  // ---- 容器内联：展开画框与子节点，折叠收成卡片（layout.folded 持久化）----
+  {
+    const state = newState();
+    const region = state.addNode("region");
+    state.doc.node(region.id).body.nodes.push(
+      { id: "inner-a", kind: "value", out: { x: 1 } },
+      { id: "inner-b", kind: "value", out: { y: 2 } }
+    );
+    state.doc.node(region.id).body.edges.push({ from: "inner-a", to: "inner-b" });
+    state.doc.moveNode(region.id, 600, 400);
+    state.doc.moveNode("inner-a", 700, 500);
+    state.doc.moveNode("inner-b", 900, 500);
+    let canvasHtml = state.render().canvas;
+    assert.ok(canvasHtml.includes("fv4-frame-box"), "an expanded container draws its frame");
+    assert.ok(
+      canvasHtml.includes('data-node="inner-a"'),
+      "its children are drawn inside the frame, without drilling"
+    );
+    assert.equal(
+      countOf(canvasHtml, "fv4-edge-line"),
+      1,
+      "the body edge is drawn too"
+    );
+    assert.equal(
+      countOf(canvasHtml, 'data-action="edge"'),
+      0,
+      "a body edge is read-only: its index is not the current graph's"
+    );
+    assert.ok(
+      canvasHtml.includes("fv4-frame-head"),
+      "the frame carries its own header"
+    );
+
+    state.toggleFold(region.id);
+    canvasHtml = state.render().canvas;
+    assert.ok(!canvasHtml.includes("fv4-frame-box"), "a folded container drops its frame");
+    assert.ok(
+      !canvasHtml.includes('data-node="inner-a"'),
+      "a folded container hides its children"
+    );
+    assert.ok(
+      canvasHtml.includes('data-action="fold-node"'),
+      "the card offers the fold toggle"
+    );
+    assert.ok(canvasHtml.includes("fv4-fold-count"), "the chip counts the hidden nodes");
+    state.doc.normalizeLayout();
+    assert.deepEqual(
+      plain(state.doc.layout().folded || []),
+      [region.id],
+      "the folded id is kept in layout.folded"
+    );
+    assert.equal(
+      JSON.parse(state.doc.contentText()).layout,
+      undefined,
+      "layout stays out of the content hash"
+    );
+    const reopened = new Interaction.FlowV4EditorState(
+      new Model.FlowV4Doc(JSON.parse(state.doc.toText())),
+      {}
+    );
+    assert.equal(
+      reopened.doc.isFolded(region.id),
+      true,
+      "fold state survives a save/load round trip"
+    );
+
+    state.toggleFold(region.id);
+    assert.ok(state.render().canvas.includes("fv4-frame-box"), "unfolding brings the frame back");
+    const beforeInner = plain(state.nodePosition("inner-a"));
+    state.moveNode(region.id, 640, 420);
+    assert.ok(
+      state.nodePosition("inner-a").x > beforeInner.x,
+      "dragging an expanded container drags its children with it"
     );
   }
 
@@ -1851,6 +1927,7 @@ console.log("flow-v4-editor: ok");
 if (process.argv.includes("--self-test")) {
   // 注入测试 1：把 HTML 转义里的 `<` 换回原字符，子进程必须在转义断言上红。
   const source = readFileSync(FILES.view, "utf8");
+  const modelSource = readFileSync(FILES.model, "utf8");
   const broken = source.replace(".replace(/</g, '&lt;')", ".replace(/</g, '<')");
   if (broken === source) throw new Error("self-test mutation did not apply");
   const dir = mkdtempSync(join(tmpdir(), "flow-v4-editor-"));
@@ -1994,6 +2071,52 @@ if (process.argv.includes("--self-test")) {
       assertion: "barycenter ordering untangles the two crossing edges",
       mutate: function (text) {
         return text.replace("ordered[key] = sequence[position];", "ordered[key] = groups[key];");
+      }
+    },
+    {
+      file: "view-no-frame.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "frame mutation did not apply",
+      assertion: "an expanded container draws its frame",
+      mutate: function (text) {
+        return text.replace("return containerFrameSvg(state, frame);", "return '';");
+      }
+    },
+    {
+      file: "interaction-no-fold.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "fold mutation did not apply",
+      assertion: "a folded container drops its frame",
+      mutate: function (text) {
+        return text.replace(
+          "return this.doc.setFolded(id, !this.doc.isFolded(id));",
+          "return false;"
+        );
+      }
+    },
+    {
+      file: "model-drops-folded.js",
+      env: "FLOW_V4_MODEL_PATH",
+      source: modelSource,
+      mutation: "folded-layout mutation did not apply",
+      assertion: "the folded id is kept in layout.folded",
+      mutate: function (text) {
+        return text.replace("key !== 'folded'", "key !== 'folded-dropped'");
+      }
+    },
+    {
+      file: "interaction-no-frame-drag.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "frame-drag mutation did not apply",
+      assertion: "dragging an expanded container drags its children with it",
+      mutate: function (text) {
+        return text.replace(
+          "if (isObject(node.body) && !this.doc.isFolded(id)) {",
+          "if (false) {"
+        );
       }
     },
     {

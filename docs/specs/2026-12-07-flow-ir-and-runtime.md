@@ -103,7 +103,7 @@
 | `graph` | 是 | 节点与边（§4–§10） |
 | `extensions` | 否 | 注释型扩展；命名空间键；不执行 |
 | `requires` | 否 | 必选语义扩展；缺失即拒绝 |
-| `layout` | 否 | 编辑器坐标；不参与哈希 |
+| `layout` | 否 | 编辑器坐标与折叠态（`schema` / `positions` / `folded` / `end`）；不参与哈希 |
 
 **不在 IR 里**：具体 provider、文件路径、UI 布局/组件、价格、tenant、secret 值。
 

@@ -59,6 +59,11 @@ P2-B 不能等 P4，也不能用测试桩冒充真实后端。v1 编辑器在 P4
 - region / recursion 双击进入 body，面包屑回根图；subflow 双击走 `enterSubflow`
   打开它引用的那份定义（跨定义下钻），面包屑上多一层「子流 <id>」。嵌套 graph
   的编辑走 `graphAt` / `addNodeAt` / `removeEdgeAt`，id 仍全定义唯一。
+- 画布同时画「当前图 + 已展开容器的子图」：region/recursion 展开时画成虚线框
+  （标题条带图标、id、`mode · 子节点数` 与折叠按钮），框从子节点包围盒算出来，
+  拖框会带着子节点一起走；折叠后收回成一张卡片，右上角 `▸ N` 是隐藏的节点数。
+  折叠态存 `layout.folded`（数组，去重、不进内容哈希），随保存写回、刷新后还在。
+  容器 body 里的边只画不接选中/删除事件 —— `selection.index` 指当前图的边序。
 - Delete 删除选中（节点连边一起）；Escape 取消连线/关闭；文本输入里的
   Escape/Delete 不劫持。
 - 无 undo/redo：P2-B 不做历史栈，交互只保留当前文档；P4 若需要再补。

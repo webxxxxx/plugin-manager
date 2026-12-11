@@ -812,6 +812,9 @@
           state().centerOn(minimapPoint);
           render();
         }
+      } else if (action === 'fold-node') {
+        state().toggleFold(target.getAttribute('data-node'));
+        render();
       } else if (action === 'node') {
         var clickedNode = target.getAttribute('data-node');
         if (state().connect) {
