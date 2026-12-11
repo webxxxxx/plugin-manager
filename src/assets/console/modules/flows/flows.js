@@ -3506,14 +3506,11 @@ function openFullOutput(run, blob, label) {
       openContentValue(title, value);
       return;
     }
-    const dialog = openDialog({
-      title: title,
-      hint: (blob.bytes || 0) + ' 字节（完整值只按需读取，视图里只保留 preview）。',
-      className: 'run-dialog',
-      width: '900px'
-    });
-    dialog.body.appendChild(flowEl('pre', 'preview', JSON.stringify(value, null, 2)));
-    dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
+    openOutputDialog(
+      title,
+      JSON.stringify(value, null, 2),
+      (blob.bytes || 0) + ' 字节（完整值只按需读取，视图里只保留 preview）。'
+    );
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
     toast(title + '读取失败：' + error.message, 'err');
@@ -3615,14 +3612,22 @@ function openContentValue(title, value) {
   dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
 }
 
-function openOutputDialog(title, text) {
+function openOutputDialog(title, text, hint) {
   const dialog = openDialog({
     title: title,
-    hint: '按文本原样展示；关闭后回到运行详情。',
+    hint: hint || '按文本原样展示；关闭后回到运行详情。',
     className: 'run-dialog',
     width: '900px'
   });
-  dialog.body.appendChild(flowEl('pre', 'preview', text));
+  const area = flowEl('textarea', 'preview run-output-text');
+  area.readOnly = true;
+  area.spellcheck = false;
+  area.value = text;
+  dialog.body.appendChild(area);
+  // Opening the dialog is a copy operation most of the time: select the whole
+  // value so Ctrl+C works immediately, while Ctrl+A still re-selects it.
+  area.focus();
+  area.select();
   dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
 }
 
