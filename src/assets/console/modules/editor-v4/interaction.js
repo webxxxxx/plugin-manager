@@ -700,6 +700,67 @@
       .sort(function (left, right) {
         return left - right;
       });
+    // 层内顺序：按前驱/后继在当前层里的平均位置做 barycenter 排序，两轮向下两轮
+    // 向上（交叉最小化的常规做法）。同分保持原相对顺序，所以结果确定。
+    var preds = {};
+    var succs = {};
+    ids.forEach(function (id) {
+      preds[id] = [];
+      succs[id] = [];
+    });
+    (graph.edges || []).forEach(function (edge) {
+      if (!edge || edge.from === edge.to) return;
+      if (!known[edge.from] || !known[edge.to]) return;
+      preds[edge.to].push(edge.from);
+      succs[edge.from].push(edge.to);
+    });
+    var sequence = layers.map(function (key) {
+      return groups[key].slice();
+    });
+    var slot = {};
+    var syncSlot = function () {
+      sequence.forEach(function (row) {
+        row.forEach(function (id, position) {
+          slot[id] = position;
+        });
+      });
+    };
+    syncSlot();
+    var reorder = function (row, neighbours) {
+      var scored = row.map(function (id, position) {
+        var list = neighbours[id] || [];
+        if (!list.length) return { id: id, key: position, position: position };
+        var total = 0;
+        list.forEach(function (other) {
+          total += slot[other] === undefined ? position : slot[other];
+        });
+        return { id: id, key: total / list.length, position: position };
+      });
+      scored.sort(function (left, right) {
+        return left.key - right.key || left.position - right.position;
+      });
+      return scored.map(function (item) {
+        return item.id;
+      });
+    };
+    for (var sweep = 0; sweep < 4; sweep += 1) {
+      var downward = sweep % 2 === 0;
+      if (downward) {
+        for (var forwardIndex = 1; forwardIndex < sequence.length; forwardIndex += 1) {
+          sequence[forwardIndex] = reorder(sequence[forwardIndex], preds);
+          syncSlot();
+        }
+      } else {
+        for (var backIndex = sequence.length - 2; backIndex >= 0; backIndex -= 1) {
+          sequence[backIndex] = reorder(sequence[backIndex], succs);
+          syncSlot();
+        }
+      }
+    }
+    var ordered = {};
+    layers.forEach(function (key, position) {
+      ordered[key] = sequence[position];
+    });
     var self = this;
     var cursor = margin;
     for (var start = 0; start < layers.length; start += columns) {
@@ -708,7 +769,7 @@
         return Math.max(max, groups[key].length);
       }, 1);
       rowLayers.forEach(function (key, column) {
-        var group = groups[key];
+        var group = ordered[key] || groups[key];
         var top = cursor + (maxRows - group.length) * 52;
         group.forEach(function (id, index) {
           self.doc.moveNode(id, margin + column * layerGap, top + index * nodeGap);

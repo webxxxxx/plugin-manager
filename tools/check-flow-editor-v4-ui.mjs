@@ -385,6 +385,83 @@ function run() {
       assert.ok(screenX >= 0 && screenX <= 900, "fitted node x inside viewport");
       assert.ok(screenY >= 0 && screenY <= 600, "fitted node y inside viewport");
     });
+
+    // 层内顺序按 barycenter 排：两条边 a→y / b→x 本来交叉，整理后应错开。
+    const crossing = newState();
+    const top = crossing.addNode("value", 0, 0);
+    const bottom = crossing.addNode("value", 0, 200);
+    const first = crossing.addNode("value", 400, 0);
+    const second = crossing.addNode("value", 400, 200);
+    connect(crossing, top.id, second.id);
+    connect(crossing, bottom.id, first.id);
+    crossing.arrangeGraph({ width: 900, height: 600 });
+    assert.ok(
+      crossing.nodePosition(second.id).y < crossing.nodePosition(first.id).y,
+      "barycenter ordering untangles the two crossing edges"
+    );
+    assert.equal(
+      crossing.nodePosition(first.id).x,
+      crossing.nodePosition(second.id).x,
+      "reordered branches still share a column"
+    );
+    const before = plain(
+      crossing.nodes().map(function (node) {
+        return crossing.nodePosition(node.id);
+      })
+    );
+    crossing.arrangeGraph({ width: 900, height: 600 });
+    assert.deepEqual(
+      plain(
+        crossing.nodes().map(function (node) {
+          return crossing.nodePosition(node.id);
+        })
+      ),
+      before,
+      "arranging twice is a fixed point"
+    );
+  }
+
+  // ---- 直角路由：三种形态 + 标签位置 ------------------------------------
+  {
+    const box = function (x, y) {
+      return { x: x, y: y, w: 190, h: 64 };
+    };
+    const route = context.FlowV4View.edgeRoute;
+    const pathOf = context.FlowV4View.orthogonalPath;
+    const straight = route(box(0, 0), box(400, 0));
+    assert.equal(straight.points.length, 2, "same-row edges are one straight segment");
+    assert.equal(countOf(pathOf(straight.points), "Q"), 0, "a straight edge has no corner");
+    const stepped = route(box(0, 0), box(400, 200));
+    assert.equal(stepped.points.length, 5, "a cross-row edge bends twice");
+    assert.equal(countOf(pathOf(stepped.points), "Q"), 3, "each bend gets one rounded corner");
+    const detour = route(box(400, 0), box(0, 0));
+    assert.equal(detour.points.length, 6, "a backward edge takes the detour");
+    assert.ok(
+      Math.max.apply(
+        null,
+        detour.points.map(function (point) {
+          return point.y;
+        })
+      ) > 64,
+      "the detour runs below both boxes"
+    );
+    const single = box(0, 0);
+    const selfLoop = route(single, single);
+    assert.equal(selfLoop.points.length, 6, "a self loop is a square bracket");
+    assert.ok(selfLoop.label.y < 0, "the self-loop label sits above the node");
+    assert.deepEqual(
+      plain(route(box(0, 0), box(400, 200))),
+      plain(stepped),
+      "routing is deterministic"
+    );
+    assert.ok(
+      stepped.label.y < 232 && stepped.label.x > 216,
+      "the label sits on the longest horizontal run"
+    );
+    assert.ok(
+      countOf(pathOf(stepped.points), "L") >= 3,
+      "the path is drawn as orthogonal segments"
+    );
   }
 
   // ---- 8 种节点表单 / wait / 表达式模式 / 输出字段选择 --------------------
@@ -1872,6 +1949,29 @@ if (process.argv.includes("--self-test")) {
           "revision: options && options.revision ? options.revision : null",
           "revision: activeOptions.revision || null"
         );
+      }
+    },
+    {
+      file: "view-no-backward-detour.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "backward-detour mutation did not apply",
+      assertion: "the detour runs below both boxes",
+      mutate: function (text) {
+        return text.replace(
+          "var bottom = Math.max(from.y + from.h, to.y + to.h) + 46;",
+          "var bottom = from.y;"
+        );
+      }
+    },
+    {
+      file: "interaction-no-barycenter.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "barycenter mutation did not apply",
+      assertion: "barycenter ordering untangles the two crossing edges",
+      mutate: function (text) {
+        return text.replace("ordered[key] = sequence[position];", "ordered[key] = groups[key];");
       }
     },
     {
