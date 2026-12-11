@@ -256,11 +256,13 @@
   var PORT_STUB = 26;
 
   /// 正交路由：算一条边的折线点与标签位置（标签落在最长的水平段上）。
-  /// 三种形态：目标在右（跨排折两次、同排就是直线）、目标是回边（绕到两者下方
-  /// 再折回来）、自环（recursion，走节点上方的方括号）。
-  /// `index` 只用来把并行回边错开：几条边都走「下方」时逐条加深，不然它们会
-  /// 叠成同一条线，看上去像一根。
-  function edgeRoute(from, to, index) {
+  /// 形态：同排直线、跨排折两次、回边绕下方、自环走方括号；前向边如果直连会切
+  /// 开中间的节点，换一条空的走廊横穿（见下面的 corridorRoute）。
+  /// `index` 只用来把并行回边错开：几条边都走「下方」时逐条加深，不然它们会叠成
+  /// 同一条线，看上去像一根。
+  /// `boxes` 是画布上所有可见盒子的表（含展开容器的框）；不给就只按起止两端算
+  /// （没有画布上下文的调用走这条）。
+  function edgeRoute(from, to, index, boxes) {
     var stagger = (Number(index) || 0) % 4;
     var sx = from.x + from.w;
     var sy = from.y + from.h / 2;
@@ -270,53 +272,191 @@
       var top = from.y - 46;
       var right = sx + PORT_STUB;
       var left = from.x - PORT_STUB;
-      return {
-        points: [
-          { x: sx, y: sy },
-          { x: right, y: sy },
-          { x: right, y: top },
-          { x: left, y: top },
-          { x: left, y: sy },
-          { x: from.x, y: sy }
-        ],
-        label: { x: from.x + from.w / 2, y: top - 6 }
-      };
-    }
-    if (tx - sx >= PORT_STUB * 2) {
-      var outX = sx + PORT_STUB;
-      var inX = tx - PORT_STUB;
-      if (Math.abs(ty - sy) < 1) {
-        return {
-          points: [
-            { x: sx, y: sy },
-            { x: tx, y: ty }
-          ],
-          label: { x: Math.round((sx + tx) / 2), y: sy - 7 }
-        };
-      }
-      return {
-        points: [
-          { x: sx, y: sy },
-          { x: outX, y: sy },
-          { x: outX, y: ty },
-          { x: inX, y: ty },
-          { x: tx, y: ty }
-        ],
-        label: { x: Math.round((outX + inX) / 2), y: ty - 7 }
-      };
-    }
-    var bottom = Math.max(from.y + from.h, to.y + to.h) + 46 + stagger * 24;
-    return {
-      points: [
+      var loop = [
         { x: sx, y: sy },
-        { x: sx + PORT_STUB, y: sy },
-        { x: sx + PORT_STUB, y: bottom },
-        { x: tx - PORT_STUB, y: bottom },
-        { x: tx - PORT_STUB, y: ty },
+        { x: right, y: sy },
+        { x: right, y: top },
+        { x: left, y: top },
+        { x: left, y: sy },
+        { x: from.x, y: sy }
+      ];
+      return { points: loop, label: labelOf(loop) };
+    }
+    if (tx - sx >= PORT_STUB * 2) return forwardRoute(from, to, boxes);
+    var bottom = Math.max(from.y + from.h, to.y + to.h) + 46 + stagger * 24;
+    var detour = [
+      { x: sx, y: sy },
+      { x: sx + PORT_STUB, y: sy },
+      { x: sx + PORT_STUB, y: bottom },
+      { x: tx - PORT_STUB, y: bottom },
+      { x: tx - PORT_STUB, y: ty },
+      { x: tx, y: ty }
+    ];
+    return { points: detour, label: labelOf(detour) };
+  }
+
+  // ---- 长边绕行：直连被中间节点挡住时，找一条空的走廊横穿过去 ----------------
+  // dagre 给跨层长边插 dummy 节点，让它在中间每一列都占一条空行。我们不往
+  // layout 里塞虚拟节点，改成路由时按盒子找走廊：拖动过以后照样成立，也不用把
+  // 虚拟点的坐标写进 `layout`。
+  var CORRIDOR_MARGIN = 12;
+
+  /// 正交点对点的线段与盒子是否相交：横平竖直，AABB 判定就是精确的。
+  function segmentHitsBox(box, start, end) {
+    var left = Math.min(start.x, end.x);
+    var right = Math.max(start.x, end.x);
+    var top = Math.min(start.y, end.y);
+    var bottom = Math.max(start.y, end.y);
+    return left < box.x + box.w && right > box.x && top < box.y + box.h && bottom > box.y;
+  }
+
+  /// 折线里有几段撞上了障碍：候选路径之间靠它比大小。
+  function blockedSegments(points, obstacles) {
+    var hits = 0;
+    for (var index = 1; index < points.length; index += 1) {
+      for (var other = 0; other < obstacles.length; other += 1) {
+        if (segmentHitsBox(obstacles[other], points[index - 1], points[index])) {
+          hits += 1;
+          break;
+        }
+      }
+    }
+    return hits;
+  }
+
+  function encloses(outer, inner) {
+    return (
+      outer.x <= inner.x &&
+      outer.y <= inner.y &&
+      outer.x + outer.w >= inner.x + inner.w &&
+      outer.y + outer.h >= inner.y + inner.h
+    );
+  }
+
+  /// 绕开时认的障碍：除起止两端外的所有可见盒子。把起点或终点整个包住的框跳过
+  /// —— 那是 body 边自己所在的容器框，绕它等于绕自己。
+  function edgeObstacles(from, to, boxes) {
+    var list = [];
+    Object.keys(boxes || {}).forEach(function (id) {
+      var box = boxes[id];
+      if (!box || box === from || box === to) return;
+      if (encloses(box, from) || encloses(box, to)) return;
+      list.push(box);
+    });
+    return list;
+  }
+
+  /// 去掉重合的相邻点：正交路径里的 0 长段只会多出没必要的拐角。
+  function dedupe(points) {
+    var list = [];
+    points.forEach(function (point) {
+      var last = list[list.length - 1];
+      if (last && Math.abs(last.x - point.x) < 0.5 && Math.abs(last.y - point.y) < 0.5) return;
+      list.push(point);
+    });
+    return list;
+  }
+
+  /// 标签压在最长的一段水平线上（正中间）：走向变了也不会压到别的线。
+  function labelOf(points) {
+    var best = null;
+    for (var index = 1; index < points.length; index += 1) {
+      var start = points[index - 1];
+      var end = points[index];
+      if (Math.abs(start.y - end.y) > 0.5) continue;
+      var length = Math.abs(end.x - start.x);
+      if (!best || length > best.length) {
+        best = { length: length, x: (start.x + end.x) / 2, y: start.y };
+      }
+    }
+    if (!best) return { x: points[0].x, y: points[0].y - 7 };
+    return { x: Math.round(best.x), y: Math.round(best.y) - 7 };
+  }
+
+  /// 前向边的两种候选：直连（出端口折两次）与走廊（横穿那一段换个高度）。
+  /// 直连没被挡就用它；被挡就找走廊，走廊比直连撞得少才换。
+  function forwardRoute(from, to, boxes) {
+    var direct = directForward(from, to);
+    var obstacles = edgeObstacles(from, to, boxes);
+    if (!obstacles.length) return { points: direct, label: labelOf(direct) };
+    var directHits = blockedSegments(direct, obstacles);
+    if (!directHits) return { points: direct, label: labelOf(direct) };
+    var corridor = corridorRoute(from, to, obstacles);
+    if (!corridor) return { points: direct, label: labelOf(direct) };
+    if (blockedSegments(corridor, obstacles) < directHits) {
+      return { points: corridor, label: labelOf(corridor) };
+    }
+    return { points: direct, label: labelOf(direct) };
+  }
+
+  function directForward(from, to) {
+    var sx = from.x + from.w;
+    var sy = from.y + from.h / 2;
+    var tx = to.x;
+    var ty = to.y + to.h / 2;
+    var outX = sx + PORT_STUB;
+    var inX = tx - PORT_STUB;
+    if (Math.abs(ty - sy) < 1) {
+      return [
+        { x: sx, y: sy },
         { x: tx, y: ty }
-      ],
-      label: { x: Math.round((sx + tx) / 2), y: bottom - 7 }
-    };
+      ];
+    }
+    return [
+      { x: sx, y: sy },
+      { x: outX, y: sy },
+      { x: outX, y: ty },
+      { x: inX, y: ty },
+      { x: tx, y: ty }
+    ];
+  }
+
+  /// 走廊：找一条离目标中线最近的 y，让「出端口 → 横穿 → 入端口」整条线都不撞
+  /// 盒子。候选只有各障碍的上下沿（各留 CORRIDOR_MARGIN）与目标中线 —— 能用的
+  /// 走廊一定贴着某个盒子的边，不会落在空地正中间。竖着的那两段也要空着：源列
+  /// 里可能有比起点卡片更宽的容器框。
+  function corridorRoute(from, to, obstacles) {
+    var sx = from.x + from.w;
+    var sy = from.y + from.h / 2;
+    var tx = to.x;
+    var ty = to.y + to.h / 2;
+    var outX = sx + PORT_STUB;
+    var inX = tx - PORT_STUB;
+    var candidates = [ty];
+    obstacles.forEach(function (box) {
+      candidates.push(box.y - CORRIDOR_MARGIN, box.y + box.h + CORRIDOR_MARGIN);
+    });
+    candidates.sort(function (left, right) {
+      return Math.abs(left - ty) - Math.abs(right - ty) || left - right;
+    });
+    for (var index = 0; index < candidates.length; index += 1) {
+      var lane = candidates[index];
+      if (Math.abs(lane - ty) < 1) continue;
+      if (verticalBlocked(outX, sy, lane, obstacles)) continue;
+      if (verticalBlocked(inX, lane, ty, obstacles)) continue;
+      var run = [
+        { x: outX, y: lane },
+        { x: inX, y: lane }
+      ];
+      if (blockedSegments(run, obstacles)) continue;
+      return dedupe([
+        { x: sx, y: sy },
+        { x: outX, y: sy },
+        { x: outX, y: lane },
+        { x: inX, y: lane },
+        { x: inX, y: ty },
+        { x: tx, y: ty }
+      ]);
+    }
+    return null;
+  }
+
+  function verticalBlocked(x, fromY, toY, obstacles) {
+    var run = [
+      { x: x, y: fromY },
+      { x: x, y: toY }
+    ];
+    return blockedSegments(run, obstacles) > 0;
   }
 
   /// 折线 → path：直角处按半径倒圆角，段太短就缩半径（不足 1px 直接走直线）。
@@ -628,7 +768,7 @@
     var label = edge.on && edge.on !== 'success' ? edge.on : '';
     // `when: null` 等于未设置（#876），别在画布上标一个空的 when。
     if (edge.when !== undefined && edge.when !== null) label = (label ? label + ' · ' : '') + 'when';
-    var route = edgeRoute(from, to, index);
+    var route = edgeRoute(from, to, index, boxes);
     var path = orthogonalPath(route.points);
     var mid = route.label;
     var selected =
