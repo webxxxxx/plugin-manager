@@ -649,10 +649,12 @@
     return this.doc.setFolded(id, !this.doc.isFolded(id));
   };
 
-  /// 画布「整理」：按 DAG 分层（Kahn）。并行的同层节点纵向居中，汇合节点
-  /// 排在所有依赖之后；自环忽略，异常环放到最后兜底，避免所有节点叠在 0,0。
-  FlowV4EditorState.prototype.arrangeGraph = function (options) {
-    options = options || {};
+  /// 画布「整理」：分层（dagre 那套的最小版）。
+  /// 1) rank：最长路径分层；2) order：层内 barycenter 四轮；3) 坐标：一层一列、
+  /// 列内按层序向下堆、整层在公共中线上居中。
+  /// 不按视口宽度换行 —— 换行会把本该往右走的边折回来贴着别的节点走，「定位」
+  /// 负责把整张图装进视口。自环忽略，非法环放到最后兜底，避免都叠在 0,0。
+  FlowV4EditorState.prototype.arrangeGraph = function () {
     var graph = this.graph();
     var nodes = graph.nodes || [];
     if (!nodes.length) {
@@ -660,13 +662,6 @@
       return this;
     }
     var margin = 40;
-    var layerGap = 260;
-    var nodeGap = 104;
-    var rowGap = 80;
-    var width = Number(options.width) > 0 ? Number(options.width) : 900;
-    // 按画布宽度决定一行放几层；长链换行，避免拉成一条屏幕外的直线。
-    var columns = Math.max(1, Math.floor((width - margin * 2) / layerGap));
-    columns = Math.min(columns, 6);
     var ids = nodes.map(function (node) {
       return node.id;
     });
@@ -781,21 +776,20 @@
       ordered[key] = sequence[position];
     });
     var self = this;
-    var cursor = margin;
-    for (var start = 0; start < layers.length; start += columns) {
-      var rowLayers = layers.slice(start, start + columns);
-      var maxRows = rowLayers.reduce(function (max, key) {
-        return Math.max(max, groups[key].length);
-      }, 1);
-      rowLayers.forEach(function (key, column) {
-        var group = ordered[key] || groups[key];
-        var top = cursor + (maxRows - group.length) * 52;
-        group.forEach(function (id, index) {
-          self.doc.moveNode(id, margin + column * layerGap, top + index * nodeGap);
-        });
+    // 一层一列：列距 300 = 卡宽 190 + 110 通道；行距 128 = 卡高 64 + 64 通道。
+    var columnGap = 300;
+    var rowGap = 128;
+    var maxRows = layers.reduce(function (max, key) {
+      return Math.max(max, ordered[key].length);
+    }, 1);
+    var center = margin + ((maxRows - 1) * rowGap) / 2;
+    layers.forEach(function (key, column) {
+      var group = ordered[key];
+      var top = center - ((group.length - 1) * rowGap) / 2;
+      group.forEach(function (id, row) {
+        self.doc.moveNode(id, margin + column * columnGap, Math.round(top + row * rowGap));
       });
-      cursor += maxRows * nodeGap + rowGap;
-    }
+    });
     this.setMessage('已整理 ' + ids.length + ' 个节点');
     return this;
   };
