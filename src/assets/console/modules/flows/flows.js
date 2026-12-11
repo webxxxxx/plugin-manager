@@ -363,26 +363,57 @@ function renderTopbar() {
 
 function probeOrchestration() {
   if (FLOW_AVAILABLE !== null) return Promise.resolve(FLOW_AVAILABLE);
-  return boundedFetch('/api/v1/flows', { credentials: 'same-origin', headers: authHeaders() }).then(function (response) {
-    if (response.status === 404) {
+  return loadHostFeatures().then(function (features) {
+    // A build without the flow feature has no orchestration endpoints at all.
+    // Asking /api/v1/flows first would put a 404 in every console session;
+    // the feature list from /api/v1/version is the daemon's own answer.
+    if (features && features.indexOf('flow') === -1) {
       FLOW_AVAILABLE = false;
       renderTopbar();
       return false;
     }
-    FLOW_AVAILABLE = true;
-    if (!response.ok) { renderTopbar(); return true; }
-    return response.json().then(function (data) {
-      // 探针只够让页签出现并显示计数；列表仍由页面自己的刷新加载。
-      FLOW_ROSTER = flowRosterOf(data);
+    return boundedFetch('/api/v1/flows', { credentials: 'same-origin', headers: authHeaders() }).then(function (response) {
+      if (response.status === 404) {
+        FLOW_AVAILABLE = false;
+        renderTopbar();
+        return false;
+      }
+      FLOW_AVAILABLE = true;
+      if (!response.ok) { renderTopbar(); return true; }
+      return response.json().then(function (data) {
+        // 探针只够让页签出现并显示计数；列表仍由页面自己的刷新加载。
+        FLOW_ROSTER = flowRosterOf(data);
+        renderTopbar();
+        return true;
+      });
+    }).catch(function () {
+      // daemon 不可达时保留页签：页面自己会显示加载失败，而不是一个空壳。
+      FLOW_AVAILABLE = true;
       renderTopbar();
       return true;
     });
-  }).catch(function () {
-    // daemon 不可达时保留页签：页面自己会显示加载失败，而不是一个空壳。
-    FLOW_AVAILABLE = true;
-    renderTopbar();
-    return true;
   });
+}
+
+// The daemon's optional build features, from the same `/api/v1/version` the
+// settings page reads. `undefined` means "not asked yet"; `null` means the
+// answer is unknown and the orchestration probe falls back to its 404 test.
+let HOST_FEATURES;
+
+function loadHostFeatures() {
+  if (HOST_FEATURES !== undefined) return Promise.resolve(HOST_FEATURES);
+  return boundedFetch('/api/v1/version', { credentials: 'same-origin', headers: authHeaders() })
+    .then(function (response) {
+      return response.ok ? response.json() : null;
+    })
+    .then(function (value) {
+      HOST_FEATURES = value && Array.isArray(value.features) ? value.features : null;
+      return HOST_FEATURES;
+    })
+    .catch(function () {
+      HOST_FEATURES = null;
+      return null;
+    });
 }
 
 // ---- 列表加载 --------------------------------------------------------------
