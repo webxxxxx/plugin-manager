@@ -38,6 +38,10 @@
     return global.FlowV4Util.isObject(value);
   }
 
+  function isNestedKind(kind) {
+    return global.FlowV4Util.isNestedKind(kind);
+  }
+
   function kindLabel(kind) {
     return schemaOf().KIND_LABELS[kind] || kind;
   }
@@ -160,7 +164,7 @@
     var buttons = [
       '<g class="fv4-tool" data-action="duplicate-node" role="button" tabindex="0" aria-label="复制节点"><title>复制节点</title><rect width="22" height="20" rx="6"></rect><text x="11" y="14">⧉</text></g>'
     ];
-    if (node.kind === 'region' || node.kind === 'recursion') {
+    if (isNestedKind(node.kind)) {
       buttons.push(
         '<g class="fv4-tool" data-action="enter-body" data-node="' +
           attr(node.id) +
@@ -671,7 +675,7 @@
       ((graph.nodes || []).length ? ' hidden' : '') +
       '><strong>还没有节点</strong><span>从节点列表添加节点，再从右侧端口拖线到目标节点</span><button type="button" class="ghost fv4-mini" data-action="show-catalog">去添加节点</button></div>' +
       '</div>' +
-      '<p class="fv4-hint">拖节点移动；从右侧端口拖到目标节点连线；滚轮缩放；Delete 删除选中；双击 region/recursion 进入 body。</p>'
+      '<p class="fv4-hint">拖节点移动；从右侧端口拖到目标节点连线；滚轮缩放；Delete 删除选中；双击 region/recursion 进入 body，双击 subflow 进入子流定义。</p>'
     );
   }
 
@@ -1644,7 +1648,7 @@
     var html =
       '<div class="fv4-tools"><button type="button" class="ghost fv4-mini" data-action="duplicate-node">复制节点</button>' +
       '<button type="button" class="ghost fv4-mini danger" data-action="delete-selection">删除节点</button>';
-    if (node.kind === 'region' || node.kind === 'recursion') {
+    if (isNestedKind(node.kind)) {
       html +=
         '<button type="button" class="ghost fv4-mini" data-action="enter-body" data-node="' +
         attr(node.id) +

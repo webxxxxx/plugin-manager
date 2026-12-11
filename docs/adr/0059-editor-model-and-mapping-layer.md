@@ -125,5 +125,5 @@ region/recursion mode、on_timeout）与数值范围也在这里，不在 UI 里
 - P4 把 `/api/v1/flows/validate` 接成 `remote()` 的 transport；在那之前编辑器
   的保存前校验只依赖本地规则。
 - 旧 v1 编辑器在 P4 前保持原样；两套模型并存是迁移期事实，P4 删除旧路径。
-- 控制台静态产物（`src/assets/static/index.html`）随 manifest 变化重新生成，
+- 控制台静态产物（`src/assets/static/legacy.html`）随 manifest 变化重新生成，
   guardrail 的 `minify-static --check` 守住源码与产物同步。

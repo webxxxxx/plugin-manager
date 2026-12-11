@@ -234,7 +234,7 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 细节见 [ADR-0060](../adr/0060-editor-canvas-and-interaction.md)。摘要：
 
 - 新增 `editor-v4/{view,interaction,editor}.js` 与 `editor.html`/`editor.css`：`view` 生成 HTML 字符串、`interaction` 是画布/选中/视口/映射/run 状态机、`editor` 只做 DOM 挂载与事件委托；复用 v1 `.fe-*` 外壳，不动 v1 编辑器。
-- 画布 SVG：8 种节点 palette、拖动写 layout、右侧端口连线、选中/删除、滚轮缩放与拖空白平移；region/recursion 双击进入 body，面包屑回根图。
+- 画布 SVG：8 种节点 palette、拖动写 layout、右侧端口连线、选中/删除、滚轮缩放与拖空白平移；region/recursion 双击进入 body、subflow 双击进入它引用的定义，面包屑回根图。
 - 边属性可编辑 `on`/`when`/`port`，`join` 属于目标节点；非法组合由本地校验即时提示。
 - 映射 UI：field/constant/expression/default 四模式，字段选择器来自 `/input`、`/params`、`/const`、`/nodes/<id>/out`（task out 含 `/reply`）；编辑后即时本地校验。
 - 问题面板点击 `locate()` 跳回节点并高亮字段；失败/在途节点在画布上标记。
