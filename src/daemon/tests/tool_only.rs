@@ -108,6 +108,43 @@ fn dual_mode(id: &str, caps: &[&str], root: &Path, hooks: &[(&str, Hook)]) -> Se
     with_hooks(service, hooks)
 }
 
+/// A tool-only **core** package takes the same path. Before #919 the call gate
+/// only accepted `Kind::Plugin` or a slot, so `tools/call` answered
+/// `unknown tool` even though `tools/list` advertised the capability.
+#[test]
+fn a_core_tool_only_package_answers_a_call_without_a_start() {
+    let root = temp_root("core-tool-only");
+    let hook = hook_script(&root, "core", "printf 'pong'", "echo pong");
+    let mut service = tool_service("coretool", Kind::Core, &["echo"], &root);
+    service.exec = Some(tool_exec());
+    service.install_dir = Some(root.to_string_lossy().to_string());
+    service.contract = crate::kernel::registry::contract_for(
+        "coretool",
+        "1.0.0",
+        vec![capability("echo")],
+        crate::kernel::registry::Carrier::Tool,
+        &crate::platform::limits::test_default(),
+    );
+    let service = with_hooks(service, &[("echo", hook)]);
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry(vec![service]), receiver, None);
+    assert!(
+        daemon.host.slots.is_empty(),
+        "a tool-only core package never gets a supervised slot"
+    );
+
+    let call = send(
+        &mut daemon,
+        "tools/call",
+        json!({"name": "coretool.echo", "arguments": {}}),
+    );
+    let result = wait(&mut daemon, &call).result.expect("the hook answers");
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["content"][0]["text"], "pong");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// (a) A tool-only package has no slot, so `invoke::call` must not answer
 /// `NoRuntime`: the capability's hook runs without any `start`.
 #[test]

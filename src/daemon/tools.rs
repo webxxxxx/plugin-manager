@@ -121,7 +121,9 @@ impl Daemon {
         };
         // A service is callable when its contract declares the capability and
         // the assembly point knows how to reach it. `svc` is builtin and has no
-        // supervised process; everything else keeps the SlotWire path.
+        // supervised process; a tool-only package (plugin or core) has no slot
+        // either and is answered by one short-lived hook per call (#624/#919).
+        // Everything else keeps the SlotWire path.
         let builtin = service.impl_ref.clone();
         let known = service
             .contract
@@ -129,6 +131,7 @@ impl Daemon {
             .is_some();
         let callable = builtin.is_some()
             || service.kind == Kind::Plugin
+            || service.is_tool_only()
             || self.host.slots.contains_key(service_id);
         if !known || !callable {
             send(&reply, unknown_tool(&id, &name, call));

@@ -97,13 +97,17 @@ impl Daemon {
     ) -> Result<(Status, Option<crate::supervise::ops::lifecycle::StartPlan>), ProblemError> {
         let enabled = service.enabled;
         let core = service.kind == crate::kernel::registry::Kind::Core;
+        // A tool-only package has no supervised slot, so there is nothing to
+        // start even when it lands as a core (#624/#919). Asking anyway turns
+        // every install into a "could not start it again" warning.
+        let tool_only = service.is_tool_only();
         self.host.install(service, still_running)?;
         // A system component has no start/stop surface: a fresh install must
         // start it or the settings row would show "stopped" and every
         // `mcp.*` call would fail. A plugin keeps the old rule — only a
         // service that was running before the upgrade is restarted, so an
         // operator-stopped plugin stays stopped.
-        let should_start = !still_running && (was_running || (core && enabled));
+        let should_start = !tool_only && !still_running && (was_running || (core && enabled));
         if !defer_start && should_start {
             self.restart_after_install(call, id, clock);
         }
