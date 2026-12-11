@@ -111,6 +111,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             for id in &retried.nodes {
                 if let Some(node) = view.nodes.get_mut(id) {
                     node.state = NodeState::Pending;
+                    node.started_at = None;
+                    node.finished_at = None;
                     node.output = None;
                     node.blob = None;
                     node.preview = None;
@@ -164,6 +166,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             for node in view.nodes.values_mut() {
                 if node.state == NodeState::Started {
                     node.state = NodeState::Cancelled;
+                    node.finished_at = Some(event.at.clone());
                 }
             }
             close_wait(view);
@@ -194,6 +197,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 NodeView {
                     state: NodeState::Started,
                     attempts: started.attempt,
+                    started_at: Some(event.at.clone()),
+                    finished_at: None,
                     input: started.input.clone(),
                     input_blob: started.input_blob.clone(),
                     input_preview: started.input_preview.clone(),
@@ -237,6 +242,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     });
                 }
                 node.state = NodeState::Succeeded;
+                node.finished_at = Some(event.at.clone());
                 node.output = succeeded.output.clone();
                 node.blob = succeeded.blob.clone();
                 node.preview = succeeded.preview.clone();
@@ -255,6 +261,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                     });
                 }
                 node.state = NodeState::Failed;
+                node.finished_at = Some(event.at.clone());
                 node.error = Some(failed.error.clone());
             }
             view.children.remove(&failed.node);
@@ -273,6 +280,8 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 NodeView {
                     state: NodeState::Skipped,
                     attempts: 0,
+                    started_at: None,
+                    finished_at: None,
                     input: None,
                     input_blob: None,
                     input_preview: None,
@@ -319,11 +328,14 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 RecoveryAction::Retry => {
                     // 保留 attempts：下一次派发接着递增，重试预算不重置。
                     node.state = NodeState::Pending;
+                    node.started_at = None;
+                    node.finished_at = None;
                     node.output = None;
                     node.error = None;
                 }
                 RecoveryAction::Fail => {
                     node.state = NodeState::Failed;
+                    node.finished_at = Some(event.at.clone());
                     node.error = Some(RunError {
                         class: "interrupted".into(),
                         detail: if note.is_empty() {
@@ -354,6 +366,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                         node.preview = None;
                         node.error = None;
                     }
+                    node.finished_at = Some(event.at.clone());
                 }
             }
         }

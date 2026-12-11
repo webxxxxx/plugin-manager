@@ -87,6 +87,14 @@ fn a_run_goes_queued_running_succeeded() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.output, Some(json!({"done": true})));
     assert_eq!(view.nodes["fetch"].state, NodeState::Succeeded);
+    assert_eq!(
+        view.nodes["fetch"].started_at.as_deref(),
+        Some("2026-12-08T00:00:03Z")
+    );
+    assert_eq!(
+        view.nodes["fetch"].finished_at.as_deref(),
+        Some("2026-12-08T00:00:04Z")
+    );
     assert_eq!(view.last_seq, 5);
 }
 
@@ -166,6 +174,12 @@ fn run_retried_reopens_a_failed_run_from_the_failed_node() {
     assert_eq!(view.nodes["b"].state, NodeState::Pending);
     assert_eq!(view.nodes["b"].attempts, 1);
     assert!(view.nodes["b"].error.is_none());
+    assert!(view.nodes["b"].started_at.is_none());
+    assert!(view.nodes["b"].finished_at.is_none());
+    assert_eq!(
+        view.nodes["a"].finished_at.as_deref(),
+        Some("2026-12-08T00:00:04Z")
+    );
 }
 
 #[test]
@@ -230,6 +244,10 @@ fn cancel_settles_started_nodes_and_closes_the_wait() {
     let view = project(&events).expect("view");
     assert_eq!(view.status, RunStatus::Cancelled);
     assert_eq!(view.nodes["approve"].state, NodeState::Cancelled);
+    assert_eq!(
+        view.nodes["approve"].finished_at.as_deref(),
+        Some("2026-12-08T00:00:05Z")
+    );
     assert!(view.closed_waits.contains("approve#1"));
     assert_eq!(view.pause_reason, None);
 }
@@ -275,6 +293,8 @@ fn recovery_decisions_settle_an_interrupted_node() {
     let view = project(&events).expect("retry");
     assert_eq!(view.nodes["send"].state, NodeState::Pending);
     assert_eq!(view.nodes["send"].attempts, 1);
+    assert!(view.nodes["send"].started_at.is_none());
+    assert!(view.nodes["send"].finished_at.is_none());
 
     let mut events = interrupted();
     events.push(event(
@@ -291,6 +311,10 @@ fn recovery_decisions_settle_an_interrupted_node() {
     ));
     let view = project(&events).expect("fail");
     assert_eq!(view.nodes["send"].state, NodeState::Failed);
+    assert_eq!(
+        view.nodes["send"].finished_at.as_deref(),
+        Some("2026-12-08T00:00:05Z")
+    );
     assert_eq!(
         view.nodes["send"].error,
         Some(RunError {
@@ -314,6 +338,10 @@ fn recovery_decisions_settle_an_interrupted_node() {
     ));
     let view = project(&events).expect("success");
     assert_eq!(view.nodes["send"].state, NodeState::Succeeded);
+    assert_eq!(
+        view.nodes["send"].finished_at.as_deref(),
+        Some("2026-12-08T00:00:05Z")
+    );
     assert_eq!(view.nodes["send"].output, Some(json!({"ok": true})));
 }
 
@@ -603,6 +631,14 @@ fn a_retry_keeps_the_node_started_until_the_final_attempt() {
     assert_eq!(view.status, RunStatus::Succeeded);
     assert_eq!(view.nodes["fetch"].state, NodeState::Succeeded);
     assert_eq!(view.nodes["fetch"].attempts, 2);
+    assert_eq!(
+        view.nodes["fetch"].started_at.as_deref(),
+        Some("2026-12-08T00:00:05Z")
+    );
+    assert_eq!(
+        view.nodes["fetch"].finished_at.as_deref(),
+        Some("2026-12-08T00:00:06Z")
+    );
 }
 
 #[test]
@@ -623,6 +659,10 @@ fn starting_a_skipped_node_is_the_next_region_iteration() {
     let view = project(&events).expect("region iteration");
     assert_eq!(view.nodes["fetch"].state, NodeState::Started);
     assert_eq!(view.nodes["fetch"].attempts, 1);
+    assert_eq!(
+        view.nodes["fetch"].started_at.as_deref(),
+        Some("2026-12-08T00:00:04Z")
+    );
 }
 
 #[test]

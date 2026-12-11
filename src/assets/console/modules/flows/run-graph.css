@@ -37,7 +37,6 @@ html.frg-open .modal { z-index: 1120; }
 .frg-crumb.is-current { color:var(--text); font-weight:650; cursor:default; }
 .frg-crumb-tail { display:inline-flex; align-items:center; gap:6px; margin-left:auto; }
 .frg-crumb.is-back { color:var(--muted); }
-.frg-iter { height:26px; padding:0 6px; border:1px solid var(--line); border-radius:8px; background:var(--surface); font:inherit; font-size:12px; color:var(--text); }
 .frg-canvas { display:block; flex:1 1 auto; min-height:0; width:100%; touch-action:none; cursor:grab; user-select:none; }
 .frg-canvas:active { cursor:grabbing; }
 .frg-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--faint); font-size:13px; pointer-events:none; }
@@ -63,31 +62,34 @@ html.frg-open .modal { z-index: 1120; }
 .frg-node:focus { outline:none; }
 .frg-node:focus-visible { outline:none; }
 .frg-node:focus-visible .frg-box { stroke:#8db6ff; stroke-width:1.8; }
-.frg-node.is-selected .frg-box { stroke-width:1.8; filter:drop-shadow(0 0 4px rgba(141,182,255,.45)); }
 .frg-select-ring { fill:none; stroke:#a8c7ff; stroke-width:1.6; pointer-events:none; }
-.frg-kind { fill:var(--muted); font-size:10.5px; font-weight:600; }
+.frg-node-icon { color:var(--text); }
+.frg-node-icon path { fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; }
 .frg-id { fill:var(--text); font-family:var(--mono); font-size:13px; font-weight:650; }
 .frg-sub { fill:var(--faint); font-family:var(--mono); font-size:10.5px; }
+.frg-duration { fill:var(--muted); font-family:var(--mono); font-size:10.5px; font-weight:600; }
 .frg-count { fill:var(--muted); font-family:var(--mono); font-size:10.5px; font-weight:650; }
 .frg-node.is-drillable .frg-sub { fill:var(--brand); }
 .frg-badge circle { stroke:#fff; stroke-width:1.5; }
 .frg-badge text { fill:#fff; font-size:10px; font-weight:700; text-anchor:middle; }
-.frg-node.is-succeeded .frg-box { fill:var(--ok-soft); stroke:var(--ok); }
+.frg-node.is-succeeded .frg-box { fill:#fff; stroke:var(--ok); }
 .frg-node.is-succeeded .frg-badge circle { fill:var(--ok); }
-.frg-node.is-failed .frg-box { fill:var(--danger-soft); stroke:var(--danger); }
+.frg-node.is-failed .frg-box { fill:#fff; stroke:var(--danger); }
 .frg-node.is-failed .frg-badge circle { fill:var(--danger); }
 .frg-node.is-started .frg-box { fill:var(--brand-soft); stroke:var(--brand); animation:frg-breathe 1.6s ease-in-out infinite; }
 .frg-node.is-started .frg-badge circle { fill:var(--brand); }
 .frg-node.is-pending .frg-box { fill:#fff8e6; stroke:#b45309; }
 .frg-node.is-pending .frg-badge circle { fill:#b45309; }
 .frg-node.is-skipped .frg-box { fill:#f8fafc; stroke:#c3ccda; stroke-dasharray:5 3; }
-.frg-node.is-skipped .frg-kind, .frg-node.is-skipped .frg-id, .frg-node.is-skipped .frg-sub { opacity:.72; }
+.frg-node.is-skipped .frg-id, .frg-node.is-skipped .frg-sub { opacity:.72; }
 .frg-node.is-skipped .frg-badge circle { fill:#94a3b8; }
 .frg-node.is-cancelled .frg-box { fill:#fff; stroke:#c3ccda; stroke-dasharray:5 3; }
 .frg-node.is-cancelled .frg-badge circle { fill:#94a3b8; }
 .frg-node.is-idle .frg-box { fill:#fff; stroke:#d9e1ee; stroke-dasharray:5 3; }
 .frg-node.is-idle .frg-id { fill:#9aa6b6; }
 .frg-node.is-idle .frg-badge circle { fill:#d9e1ee; }
+/* 选中圈放在状态色之后：选中时统一用主题蓝，和编辑器的选中态一致。 */
+.frg-node.is-selected .frg-box { stroke:var(--brand); stroke-width:1.8; filter:drop-shadow(0 0 4px rgba(141,182,255,.45)); }
 @keyframes frg-breathe { 0%,100% { opacity:1; } 50% { opacity:.72; } }
 
 .frg-edge-line { fill:none; stroke:#94a3b8; stroke-width:1.6; }
@@ -106,13 +108,14 @@ html.frg-open .modal { z-index: 1120; }
 /* ---- 画布：展开的容器框（与编辑器同一套观感） --------------------------- */
 .frg-frame { cursor:pointer; }
 .frg-frame:focus { outline:none; }
-.frg-frame .frg-frame-box { fill:rgba(255,255,255,.55); stroke:#c3ccda; stroke-width:1.4; stroke-dasharray:7 4; }
+.frg-frame .frg-frame-box { fill:rgba(148,163,184,.06); stroke:#c3ccda; stroke-width:1.4; stroke-dasharray:7 4; }
 .frg-frame:hover .frg-frame-box { stroke-width:1.8; }
-.frg-frame .frg-frame-head { fill:rgba(248,250,252,.95); stroke:#e3e9f2; stroke-width:1; }
+.frg-frame .frg-frame-head { fill:#f8fafc; stroke:#e3e9f2; stroke-width:1; }
 .frg-frame-state { font-size:11px; font-weight:700; fill:#94a3b8; }
 .frg-frame-kind { fill:var(--muted); font-size:10.5px; font-weight:600; }
 .frg-frame-id { fill:var(--text); font-family:var(--mono); font-size:12.5px; font-weight:650; }
 .frg-frame-meta { fill:var(--faint); font-family:var(--mono); font-size:10.5px; }
+.frg-frame-duration { fill:var(--muted); font-family:var(--mono); font-size:10.5px; font-weight:600; }
 .frg-frame.is-succeeded .frg-frame-box { stroke:var(--ok); }
 .frg-frame.is-succeeded .frg-frame-state { fill:var(--ok); }
 .frg-frame.is-failed .frg-frame-box { stroke:var(--danger); stroke-dasharray:none; }
