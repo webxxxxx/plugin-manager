@@ -76,6 +76,10 @@
 .fv4-canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab; user-select:none; }
 .fv4-canvas:active { cursor:grabbing; }
 .fv4-canvas-empty { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; text-align:center; color:var(--faint); font-size:12.5px; pointer-events:none; padding:24px; }
+.fv4-minimap { position:absolute; right:12px; bottom:12px; width:168px; height:112px; padding:4px; border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.86); box-shadow:0 6px 18px rgba(32,40,54,.08); cursor:pointer; backdrop-filter:blur(2px); }
+.fv4-minimap svg { display:block; width:100%; height:100%; }
+.fv4-mini-node { fill:#dfe6f2; }
+.fv4-mini-view { fill:rgba(47,111,237,.12); stroke:var(--brand); stroke-width:1.4; vector-effect:non-scaling-stroke; }
 .fv4-canvas-empty[hidden] { display:none; }
 .fv4-canvas-empty strong { color:var(--muted); font-size:14px; }
 .fv4-canvas-empty span { max-width:320px; line-height:1.6; }
@@ -85,9 +89,17 @@
 .fv4-node:hover .fv4-box { stroke:#b9caf3; }
 .fv4-node.fv4-selected .fv4-box { stroke:var(--brand); stroke-width:2.2; }
 .fv4-node.fv4-has-issue .fv4-box { stroke:#e3b4b4; }
-.fv4-node-kind { fill:var(--muted); font-size:10.5px; font-weight:600; }
+.fv4-node-icon { color:var(--brand); }
+.fv4-node-icon path { fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; }
+.fv4-icon-value { color:#5c6b82; }
+.fv4-icon-region { color:#7a5af8; }
+.fv4-icon-subflow { color:#0f9d8f; }
+.fv4-icon-recursion { color:#c47f0a; }
+.fv4-icon-human { color:#1f9d55; }
+.fv4-icon-wait { color:#6d7887; }
+.fv4-icon-opaque { color:#b0b8c6; }
 .fv4-node-id { fill:var(--text); font-family:var(--mono); font-size:13px; font-weight:650; }
-.fv4-node-sub { fill:var(--faint); font-family:var(--mono); font-size:10.5px; }
+.fv4-node-out { fill:var(--faint); font-family:var(--mono); font-size:10.5px; }
 .fv4-issue-dot { fill:var(--danger); }
 .fv4-port { fill:#fff; stroke:#b9caf3; stroke-width:1.6; cursor:crosshair; }
 .fv4-port:hover { stroke:var(--brand); fill:var(--brand-soft); }

@@ -133,6 +133,65 @@ function run() {
     );
   }
 
+  // ---- 节点卡片（类型图标 + id + 输出字段）与小地图 ----------------------
+  {
+    const empty = newState();
+    assert.ok(
+      !empty.render().canvas.includes("fv4-minimap"),
+      "an empty canvas has no minimap"
+    );
+    const state = newState();
+    const task = state.addNode("task");
+    state.doc.setNodeField(task.id, "uses", "http.get@1");
+    state.doc.setNodePath(task.id, ["out"], { reply: 1, status: 2, headers: 3, extra: 4 });
+    const region = state.addNode("region");
+    state.doc.setNodeField(region.id, "mode", "loop");
+    const html = state.render().canvas;
+    assert.ok(
+      html.includes('class="fv4-node-icon fv4-icon-task"'),
+      "the card leads with the kind icon"
+    );
+    assert.ok(html.includes("fv4-icon-region"), "every kind has its own icon class");
+    assert.ok(
+      html.includes("out: extra, headers, reply +1"),
+      "the second line lists output fields, capped at three"
+    );
+    assert.ok(html.includes("mode: loop"), "a region falls back to its mode");
+    assert.ok(html.includes("<title>"), "the card keeps the kind label as a tooltip");
+    const subflow = state.addNode("subflow");
+    assert.ok(
+      state.render().canvas.includes("(未选子流)"),
+      "a subflow without a target keeps the hint on the card"
+    );
+    state.doc.setNodeField(subflow.id, "flow", "child");
+    assert.ok(state.render().canvas.includes("flow: child"), "a picked subflow shows its target");
+
+    const late = state.render().canvas;
+    assert.equal(
+      countOf(late, 'class="fv4-mini-node"'),
+      state.nodes().length,
+      "the minimap draws one box per node"
+    );
+    assert.ok(late.includes("fv4-mini-view"), "the minimap shows the viewport rectangle");
+    state.setCanvasSize(1000, 500);
+    state.viewport = { x: 0, y: 0, zoom: 2 };
+    assert.ok(
+      /class="fv4-mini-view" x="0" y="0" width="500" height="250"/.test(
+        state.render().canvas
+      ),
+      "the minimap viewport follows zoom and canvas size"
+    );
+    state.centerOn({ x: 100, y: 50 });
+    assert.equal(state.viewport.x, 300, "clicking the minimap centers that point (x)");
+    assert.equal(state.viewport.y, 150, "clicking the minimap centers that point (y)");
+    state.setCanvasSize(0, 0);
+    assert.deepEqual(
+      plain(state.canvasSize),
+      { width: 1000, height: 500 },
+      "an unmeasurable canvas keeps the last size"
+    );
+  }
+
   // ---- 保存令牌：打开时的 revision 必须随文档进入编辑器 ------------------
   {
     const seeded = new Model.FlowV4Doc();
@@ -1813,6 +1872,26 @@ if (process.argv.includes("--self-test")) {
           "revision: options && options.revision ? options.revision : null",
           "revision: activeOptions.revision || null"
         );
+      }
+    },
+    {
+      file: "view-no-output-line.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "output-line mutation did not apply",
+      assertion: "the second line lists output fields",
+      mutate: function (text) {
+        return text.replace("truncate(outputFieldLine(node), 30)", "truncate('', 30)");
+      }
+    },
+    {
+      file: "view-no-minimap.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "minimap mutation did not apply",
+      assertion: "the minimap draws one box per node",
+      mutate: function (text) {
+        return text.replace("minimapSvg(state, boxes) +", "'' +");
       }
     },
     {
