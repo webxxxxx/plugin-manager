@@ -291,10 +291,13 @@ mod tests {
         }
     }
 
+    /// The README deliberately documents only the keys operators touch daily;
+    /// the complete list is generated into `svcd.conf.example`. This guards the
+    /// table it does show against typos and keys that no longer exist.
     #[test]
-    fn the_readme_table_lists_exactly_the_tabled_keys() {
+    fn the_readme_table_lists_only_tabled_keys() {
         let section = README
-            .split_once("### `svcd.conf` 配置项")
+            .split_once("## 配置项")
             .expect("README has a svcd.conf key table")
             .1;
         let section = section
@@ -310,9 +313,11 @@ mod tests {
             })
             .collect();
         let table = table_keys();
-        let missing: Vec<&&str> = table.difference(&rows).collect();
-        let extra: Vec<&&str> = rows.iter().filter(|key| !table.contains(**key)).collect();
-        assert!(missing.is_empty(), "README table is missing: {missing:?}");
+        // `flow_*` / `log_*` are grouped rows, not concrete keys.
+        let extra: Vec<&&str> = rows
+            .iter()
+            .filter(|key| !key.ends_with('*') && !table.contains(**key))
+            .collect();
         assert!(extra.is_empty(), "README table has unknown keys: {extra:?}");
     }
 
