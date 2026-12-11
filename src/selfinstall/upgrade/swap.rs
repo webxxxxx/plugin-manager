@@ -26,7 +26,7 @@ pub(super) fn install_files(dir: &Path, unpacked: &Path) -> Result<(), String> {
     // Stage the main binary once and let the aliases share it: staging all four
     // names cost four binaries — 5.7 MB of a 30 MB `/data` (#304).
     let staged = dir.join(format!("{}.new", binary));
-    stage_file(&source, &staged)?;
+    stage_main(&source, &staged)?;
     replace_file(&staged, &target, binary)?;
     if !target.is_file() {
         return Err(format!("{} did not land at {}", binary, target.display()));
@@ -63,6 +63,19 @@ fn install_one(dir: &Path, path: &Path, name: &str, source: &Path) -> Result<(),
     let staged = dir.join(format!("{}.new", name));
     stage_file(source, &staged)?;
     replace_file(&staged, path, name)
+}
+
+/// The main binary can move beside the target when both live on the data
+/// filesystem: a device with a few megabytes free cannot afford a second copy
+/// (#923). The aliases keep using [`stage_file`], because on Windows a rename
+/// would turn an alias into a hard link to the main binary; the installed
+/// aliases must stay independent copies there.
+fn stage_main(from: &Path, staged: &Path) -> Result<(), String> {
+    let _ = fs::remove_file(staged);
+    if fs::rename(from, staged).is_ok() {
+        return Ok(());
+    }
+    stage_file(from, staged)
 }
 
 /// Copy `from` to a sibling that [`replace_file`] can rename into place.
