@@ -10,8 +10,9 @@
 //! produced this archive", and the hash only proves it arrived intact.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -525,43 +526,45 @@ fn install_archive(
     let unpacked_dir = work.join("unpacked");
     fs::create_dir_all(&unpacked_dir)
         .map_err(|error| format!("create {}: {}", unpacked_dir.display(), error))?;
+    let binary = executable_names()[0].clone();
+    // Do not stage the archive and the whole release tree on a device whose
+    // /data has a few megabytes free: stream tar.gz from stdin and extract
+    // only the executable the swap needs. Core packages travel beside the
+    // binary in a full release; a host upgrade must not fail on them (#923).
+    let stream = streams_from_stdin(bytes);
     let archive = work.join(asset);
-    fs::write(&archive, bytes)
-        .map_err(|error| format!("write {}: {}", archive.display(), error))?;
-
-    let output = Command::new("tar")
-        .arg(tar_mode(bytes))
-        .arg(&archive)
-        .arg("-C")
-        .arg(&unpacked_dir)
-        .output()
-        .map_err(|error| format!("run tar: {}", error))?;
-    if !output.status.success() {
+    if !stream {
+        fs::write(&archive, bytes)
+            .map_err(|error| format!("write {}: {}", archive.display(), error))?;
+    }
+    if let Err(error) = run_tar(bytes, &archive, &unpacked_dir, &binary) {
         let _ = fs::remove_dir_all(&work);
-        // The console shows the reason inline: a device user has no shell to
-        // read `tar`'s stderr from, and "invalid tar magic" is not something
-        // they can act on without seeing it (#302).
-        let detail = String::from_utf8_lossy(&output.stderr);
-        let detail = detail.trim();
-        if detail.is_empty() {
-            return Err(format!("tar could not unpack {}", asset));
-        }
-        return Err(format!("tar could not unpack {}: {}", asset, detail));
+        return Err(error);
     }
     fs::create_dir_all(dir).map_err(|error| format!("create {}: {}", dir.display(), error))?;
     let root = unpack_root(&unpacked_dir)?;
     let outcome = swap::install_files(dir, &root);
-    // The release tree carries the core packages next to the binary; the
-    // daemon never touches them at boot, so the upgrade is the one place that
-    // installs them (same transaction as `plugin install --core`; ADR-0050).
-    // A failed swap installs nothing.
-    let unpacked = match &outcome {
-        Ok(()) => crate::manage::ops::core_release::unpack_from(
-            &root.join(crate::manage::ops::core_release::SHIPPED_DIR),
-            config,
-        ),
-        Err(_) => crate::manage::ops::core_release::Unpacked::default(),
-    };
+    // The release tree carries the core packages next to the binary. Try to
+    // install them after the swap; on a tight /data the extraction can fail
+    // with ENOSPC, and that must not turn a successful host upgrade into a
+    // failed one. A failed swap installs nothing.
+    let mut unpacked = crate::manage::ops::core_release::Unpacked::default();
+    if outcome.is_ok() {
+        let core_dir = work.join("core-packages");
+        if let Err(error) = fs::create_dir_all(&core_dir) {
+            unpacked
+                .skipped
+                .push(format!("core packages skipped: {error}"));
+        } else if let Err(error) = run_tar(bytes, &archive, &core_dir, "core") {
+            let _ = fs::remove_dir_all(&core_dir);
+            unpacked
+                .skipped
+                .push(format!("core packages skipped: {error}"));
+        } else {
+            unpacked =
+                crate::manage::ops::core_release::unpack_from(&core_dir.join("core"), config);
+        }
+    }
     let _ = fs::remove_dir_all(&work);
     outcome?;
     Ok(unpacked)
@@ -581,6 +584,61 @@ fn tar_mode(bytes: &[u8]) -> &'static str {
     } else {
         "-xf"
     }
+}
+
+/// gzip and plain tar can be read as a stream; a Windows zip needs a seekable
+/// file because its central directory sits at the end.
+fn streams_from_stdin(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1f, 0x8b]) || bytes.get(257..262).is_some_and(|magic| magic == b"ustar")
+}
+
+/// Run the platform `tar` for one member into `dir`.
+///
+/// gzip/tar input is streamed through stdin; a Windows zip needs the archive
+/// file written by the caller. Only the requested member is extracted, so the
+/// temp tree never holds the whole release.
+fn run_tar(bytes: &[u8], archive: &Path, dir: &Path, member: &str) -> Result<(), String> {
+    let stream = streams_from_stdin(bytes);
+    let mut command = Command::new("tar");
+    command.arg(tar_mode(bytes));
+    if stream {
+        command.arg("-");
+    } else {
+        command.arg(archive);
+    }
+    command
+        .arg("-C")
+        .arg(dir)
+        .arg(member)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    if stream {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("run tar: {}", error))?;
+    let write_error = if stream {
+        let mut stdin = child.stdin.take().expect("tar stdin was piped");
+        stdin.write_all(bytes).err()
+    } else {
+        None
+    };
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("run tar: {}", error))?;
+    if write_error.is_none() && !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        if detail.is_empty() {
+            return Err("tar could not unpack the archive".to_string());
+        }
+        return Err(format!("tar could not unpack the archive: {detail}"));
+    }
+    if let Some(error) = write_error {
+        return Err(format!("send the archive to tar: {error}"));
+    }
+    Ok(())
 }
 
 fn unpack_root(dir: &Path) -> Result<PathBuf, String> {
@@ -866,6 +924,11 @@ mod tests {
         assert_eq!(tar_mode(b"PK\x03\x04"), "-xf", "a Windows zip asset");
         assert_eq!(tar_mode(&[0u8; 512]), "-xf", "a plain tar");
         assert_eq!(tar_mode(b""), "-xf");
+        assert!(streams_from_stdin(&[0x1f, 0x8b, 0x08, 0x00]));
+        assert!(!streams_from_stdin(b"PK\x03\x04"));
+        let mut tar = [0u8; 512];
+        tar[257..262].copy_from_slice(b"ustar");
+        assert!(streams_from_stdin(&tar));
     }
 
     /// The unpack path end to end: a real gzip archive, the platform `tar`, and
