@@ -652,16 +652,10 @@
   /// 画布「整理」：分层（dagre 那套的最小版）。
   /// 1) rank：最长路径分层；2) order：层内 barycenter 四轮；3) 坐标：一层一列、
   /// 列内按层序向下堆、整层在公共中线上居中。
-  /// 不按视口宽度换行 —— 换行会把本该往右走的边折回来贴着别的节点走，「定位」
-  /// 负责把整张图装进视口。自环忽略，非法环放到最后兜底，避免都叠在 0,0。
-  FlowV4EditorState.prototype.arrangeGraph = function () {
-    var graph = this.graph();
+  /// 一张图的分层顺序：rank = 最长路径，order = 层内 barycenter 四轮。
+  /// 返回从左到右的层，每层是节点 id 数组；自环忽略，非法环兜底到最后几层。
+  function layerOrder(graph) {
     var nodes = graph.nodes || [];
-    if (!nodes.length) {
-      this.setMessage('没有节点可整理');
-      return this;
-    }
-    var margin = 40;
     var ids = nodes.map(function (node) {
       return node.id;
     });
@@ -709,13 +703,11 @@
     ids.forEach(function (id) {
       (groups[layer[id]] = groups[layer[id]] || []).push(id);
     });
-    var layers = Object.keys(groups)
+    var keys = Object.keys(groups)
       .map(Number)
       .sort(function (left, right) {
         return left - right;
       });
-    // 层内顺序：按前驱/后继在当前层里的平均位置做 barycenter 排序，两轮向下两轮
-    // 向上（交叉最小化的常规做法）。同分保持原相对顺序，所以结果确定。
     var preds = {};
     var succs = {};
     ids.forEach(function (id) {
@@ -728,7 +720,7 @@
       preds[edge.to].push(edge.from);
       succs[edge.from].push(edge.to);
     });
-    var sequence = layers.map(function (key) {
+    var sequence = keys.map(function (key) {
       return groups[key].slice();
     });
     var slot = {};
@@ -758,8 +750,7 @@
       });
     };
     for (var sweep = 0; sweep < 4; sweep += 1) {
-      var downward = sweep % 2 === 0;
-      if (downward) {
+      if (sweep % 2 === 0) {
         for (var forwardIndex = 1; forwardIndex < sequence.length; forwardIndex += 1) {
           sequence[forwardIndex] = reorder(sequence[forwardIndex], preds);
           syncSlot();
@@ -771,26 +762,102 @@
         }
       }
     }
-    var ordered = {};
-    layers.forEach(function (key, position) {
-      ordered[key] = sequence[position];
+    return sequence;
+  }
+
+  /// 分层坐标：一层一列，列宽/行高按节点实际尺寸算（容器比卡片大），每层在公共
+  /// 中线上垂直居中。返回以 (0,0) 起算的坐标与整体尺寸。
+  function layerPositions(layers, sizes, gap) {
+    var positions = {};
+    var columnWidths = layers.map(function (group) {
+      return group.reduce(function (max, id) {
+        return Math.max(max, sizes[id].w);
+      }, 0);
     });
-    var self = this;
-    // 一层一列：列距 300 = 卡宽 190 + 110 通道；行距 128 = 卡高 64 + 64 通道。
-    var columnGap = 300;
-    var rowGap = 128;
-    var maxRows = layers.reduce(function (max, key) {
-      return Math.max(max, ordered[key].length);
-    }, 1);
-    var center = margin + ((maxRows - 1) * rowGap) / 2;
-    layers.forEach(function (key, column) {
-      var group = ordered[key];
-      var top = center - ((group.length - 1) * rowGap) / 2;
-      group.forEach(function (id, row) {
-        self.doc.moveNode(id, margin + column * columnGap, Math.round(top + row * rowGap));
+    var layerHeights = layers.map(function (group) {
+      return group.reduce(function (total, id, index) {
+        return total + sizes[id].h + (index ? gap.y : 0);
+      }, 0);
+    });
+    var maxHeight = layerHeights.reduce(function (max, height) {
+      return Math.max(max, height);
+    }, 0);
+    var cursorX = 0;
+    layers.forEach(function (group, column) {
+      var y = (maxHeight - layerHeights[column]) / 2;
+      group.forEach(function (id) {
+        positions[id] = { x: cursorX, y: y };
+        y += sizes[id].h + gap.y;
       });
+      cursorX += columnWidths[column] + gap.x;
     });
-    this.setMessage('已整理 ' + ids.length + ' 个节点');
+    return {
+      positions: positions,
+      size: { w: Math.max(0, cursorX - gap.x), h: maxHeight }
+    };
+  }
+
+  /// 画布「整理」：dagre 那套的最小版，并且**递归**排容器内部的图。
+  /// 1) rank：最长路径分层；2) order：层内 barycenter 四轮；3) 坐标：一层一列、
+  /// 列内按层序向下堆、每层在公共中线上居中；4) 容器的 body 先排好，容器在父图里
+  /// 按「框尺寸」参与布局，body 的坐标整体搬进框里。
+  /// 不按视口宽度换行 —— 换行会把本该往右走的边折回来贴着别的节点走，「定位」
+  /// 负责把整张图装进视口。
+  FlowV4EditorState.prototype.arrangeGraph = function () {
+    var graph = this.graph();
+    if (!(graph.nodes || []).length) {
+      this.setMessage('没有节点可整理');
+      return this;
+    }
+    var gap = { x: 110, y: 64 };
+    var pad = 16;
+    var header = 42;
+
+    /// 排一张图（以 0,0 起算）；容器先排内部，再按框尺寸参与父图布局。
+    var arrange = function (target) {
+      var nodes = target.nodes || [];
+      var sizes = {};
+      var bodies = {};
+      nodes.forEach(function (node) {
+        if (isObject(node.body) && Array.isArray(node.body.nodes) && node.body.nodes.length) {
+          var inner = arrange(node.body);
+          bodies[node.id] = inner;
+          sizes[node.id] = {
+            w: Math.max(190, inner.size.w + pad * 2),
+            h: inner.size.h + pad * 2 + header
+          };
+        } else {
+          sizes[node.id] = { w: 190, h: 64 };
+        }
+      });
+      var layout = layerPositions(layerOrder(target), sizes, gap);
+      nodes.forEach(function (node) {
+        var inner = bodies[node.id];
+        if (!inner) return;
+        var origin = layout.positions[node.id];
+        var dx = origin.x + pad;
+        var dy = origin.y + header;
+        Object.keys(inner.positions).forEach(function (id) {
+          layout.positions[id] = {
+            x: inner.positions[id].x + dx,
+            y: inner.positions[id].y + dy
+          };
+        });
+      });
+      return layout;
+    };
+
+    var result = arrange(graph);
+    var count = 0;
+    Object.keys(result.positions).forEach(function (id) {
+      this.doc.moveNode(
+        id,
+        Math.round(result.positions[id].x) + 40,
+        Math.round(result.positions[id].y) + 40
+      );
+      count += 1;
+    }, this);
+    this.setMessage('已整理 ' + count + ' 个节点');
     return this;
   };
 

@@ -1074,8 +1074,16 @@
     var boxes = nodeBoxes(state);
     var frames = containerFrames(state, boxes);
     var framed = {};
+    // 展开的容器在画布上是「框」而不是卡片：连线要接到框边上，仍拿卡片那 190×64
+    // 的盒子算就会挂到框外面去（看着像线飞了）。
     frames.forEach(function (frame) {
       framed[frame.node.id] = true;
+      var box = boxes[frame.node.id];
+      if (!box) return;
+      box.x = frame.x;
+      box.y = frame.y;
+      box.w = frame.w;
+      box.h = frame.h;
     });
     // 连线预览始终留在 DOM 里：拖线时只改 x1/y1/x2/y2 与 on 类，
     // 不重绘整块 SVG（重绘会把指针下面的元素换掉）。
@@ -2473,6 +2481,9 @@
     nodeSelected: nodeSelected,
     // 正交路由：guardrail 直接断言折线形状，不用去解析整页 HTML。
     edgeRoute: edgeRoute,
-    orthogonalPath: orthogonalPath
+    orthogonalPath: orthogonalPath,
+    // 容器几何：guardrail 要断言「连线接在框边上」而不是隐藏的卡片上。
+    nodeBoxes: nodeBoxes,
+    containerFrames: containerFrames
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

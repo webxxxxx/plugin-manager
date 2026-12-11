@@ -570,12 +570,50 @@ function run() {
     );
 
     state.toggleFold(region.id);
-    assert.ok(state.render().canvas.includes("fv4-frame-box"), "unfolding brings the frame back");
-    const beforeInner = plain(state.nodePosition("inner-a"));
+    assert.ok(state.render().canvas.includes("fv4-frame-box"), "unfolding brings the frame back");    const beforeInner = plain(state.nodePosition("inner-a"));
     state.moveNode(region.id, 640, 420);
     assert.ok(
       state.nodePosition("inner-a").x > beforeInner.x,
       "dragging an expanded container drags its children with it"
+    );
+
+    // 连线接在框边上：展开的容器在画布上是框，盒子不能再按隐藏卡片的 190×64 算。
+    const outside = state.addNode("value");
+    state.beginConnect(region.id, 0, 0);
+    assert.equal(state.connectTo(outside.id), true, "connect the container to a sibling");
+    const boxes = context.FlowV4View.nodeBoxes(state);
+    const frames = plain(context.FlowV4View.containerFrames(state, boxes));
+    assert.equal(frames.length, 1, "one expanded container yields one frame");
+    const frame = frames[0];
+    const starts = state.render().canvas.match(/M[\d.]+,[\d.]+/g) || [];
+    assert.ok(
+      starts.some(function (token) {
+        return token.indexOf("M" + (frame.x + frame.w) + ",") === 0;
+      }),
+      "an edge out of an expanded container leaves from the frame edge"
+    );
+  }
+
+  // ---- 整理递归排容器内部，容器按框尺寸参与父图布局 -----------------------
+  {
+    const state = newState();
+    const region = state.addNode("region");
+    state.doc.node(region.id).body.nodes.push(
+      { id: "n1", kind: "value", out: {} },
+      { id: "n2", kind: "value", out: {} }
+    );
+    state.doc.node(region.id).body.edges.push({ from: "n1", to: "n2" });
+    const sibling = state.addNode("value");
+    connect(state, region.id, sibling.id);
+    state.arrangeGraph();
+    const n1 = plain(state.nodePosition("n1"));
+    const n2 = plain(state.nodePosition("n2"));
+    const outside = plain(state.nodePosition(sibling.id));
+    assert.ok(n2.x > n1.x, "the container body is laid out left to right");
+    assert.equal(n2.y, n1.y, "a two-step body stays on one row");
+    assert.ok(
+      outside.x > n2.x + 190,
+      "a sibling clears the whole container frame, not just its card"
     );
   }
 
@@ -2087,7 +2125,33 @@ if (process.argv.includes("--self-test")) {
       mutation: "barycenter mutation did not apply",
       assertion: "barycenter ordering untangles the two crossing edges",
       mutate: function (text) {
-        return text.replace("ordered[key] = sequence[position];", "ordered[key] = groups[key];");
+        return text.replace(
+          "sequence[forwardIndex] = reorder(sequence[forwardIndex], preds);",
+          "sequence[forwardIndex] = sequence[forwardIndex];"
+        );
+      }
+    },
+    {
+      file: "view-no-frame-box.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "frame-box mutation did not apply",
+      assertion: "an edge out of an expanded container leaves from the frame edge",
+      mutate: function (text) {
+        return text.replace("box.w = frame.w;", "box.w = box.w;");
+      }
+    },
+    {
+      file: "interaction-no-frame-size.js",
+      env: "FLOW_V4_INTERACTION_PATH",
+      source: interactionSource,
+      mutation: "frame-size mutation did not apply",
+      assertion: "a sibling clears the whole container frame",
+      mutate: function (text) {
+        return text.replace(
+          "            w: Math.max(190, inner.size.w + pad * 2),\n            h: inner.size.h + pad * 2 + header\n",
+          "            w: 190,\n            h: 64\n"
+        );
       }
     },
     {
