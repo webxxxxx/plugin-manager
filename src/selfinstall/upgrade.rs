@@ -995,17 +995,21 @@ mod tests {
         let names = executable_names();
         let binary = names[0].clone();
         let staging = config.paths.temp_dir.join("staging");
-        fs::create_dir_all(staging.join("core")).expect("staging");
-        fs::write(staging.join(&binary), b"pretend binary").expect("binary");
+        // The real release archive has a `svcd-<version>-<target>/` root; keep
+        // that shape so a member name that only works for a flat archive cannot
+        // pass this test.
+        let release = staging.join("svcd-0.9.0-x86_64-unknown-linux-gnu");
+        fs::create_dir_all(release.join("core")).expect("staging");
+        fs::write(release.join(&binary), b"pretend binary").expect("binary");
         fs::write(
-            staging.join("core").join("demo-1.0.0.spk"),
+            release.join("core").join("demo-1.0.0.spk"),
             signed_core_package(),
         )
         .expect("core package");
         // The release ships the aliases as hard links to the binary
         // (`tools/package_release.py`), and `tar` restores them as links.
         for name in &names[1..] {
-            super::swap::link_or_copy(&staging.join(&binary), &staging.join(name));
+            super::swap::link_or_copy(&release.join(&binary), &release.join(name));
         }
         let archive = config.paths.temp_dir.join("release.tar.gz");
         let status = Command::new("tar")
@@ -1013,8 +1017,7 @@ mod tests {
             .arg(&archive)
             .arg("-C")
             .arg(&staging)
-            .args(&names)
-            .arg("core")
+            .arg(release.file_name().expect("release name"))
             .status()
             .expect("run tar");
         assert!(status.success(), "tar could not create the archive");
