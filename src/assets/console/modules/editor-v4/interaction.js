@@ -606,17 +606,13 @@
 
   /// 节点当前实际显示位置：有 layout 用 layout，没有则按节点序号给默认格位。
   /// 拖动与视图必须共用这一份，否则点击没有 layout 的节点会从 (0,0) 起拖。
+  /// 序号按整份定义（含 body 里的节点）数，内联展开时外图与内图才对得上。
   FlowV4EditorState.prototype.nodePosition = function (id) {
     var saved = this.doc.position(id);
     if (saved) return saved;
-    var nodes = this.graph().nodes || [];
-    var index = -1;
-    for (var i = 0; i < nodes.length; i += 1) {
-      if (nodes[i].id === id) {
-        index = i;
-        break;
-      }
-    }
+    var ids = typeof this.doc.nodeIds === 'function' ? this.doc.nodeIds() : [];
+    if (!ids.length) ids = (this.graph().nodes || []).map(function (node) { return node.id; });
+    var index = ids.indexOf(id);
     if (index < 0) return { x: 0, y: 0 };
     return {
       x: 40 + (index % 4) * 240,
@@ -625,9 +621,32 @@
   };
 
   FlowV4EditorState.prototype.moveNode = function (id, x, y) {
-    if (!this.doc.node(id)) return this;
+    var node = this.doc.node(id);
+    if (!node) return this;
+    var before = this.doc.position(id) || this.nodePosition(id);
     this.doc.moveNode(id, x, y);
+    // 已展开的容器：框是从子节点包围盒算出来的，拖框得带着所有可见后代一起走。
+    if (isObject(node.body) && !this.doc.isFolded(id)) {
+      var self = this;
+      var dx = x - before.x;
+      var dy = y - before.y;
+      (function shift(graph) {
+        (graph.nodes || []).forEach(function (child) {
+          var position = self.nodePosition(child.id);
+          self.doc.moveNode(child.id, position.x + dx, position.y + dy);
+          if (isObject(child.body) && !self.doc.isFolded(child.id)) shift(child.body);
+        });
+      })(node.body);
+    }
     return this;
+  };
+
+  /// 折叠/展开一个容器（region/recursion）：折叠态写 `layout.folded`，随保存走。
+  /// 折叠只改视图与 layout，不动节点、边与内容哈希。
+  FlowV4EditorState.prototype.toggleFold = function (id) {
+    var node = this.doc.node(id);
+    if (!node || !isObject(node.body)) return false;
+    return this.doc.setFolded(id, !this.doc.isFolded(id));
   };
 
   /// 画布「整理」：按 DAG 分层（Kahn）。并行的同层节点纵向居中，汇合节点

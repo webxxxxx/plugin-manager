@@ -68,9 +68,8 @@
   }
 
   function nodeBoxes(state) {
-    var graph = graphOf(state);
     var boxes = {};
-    (graph.nodes || []).forEach(function (node, index) {
+    visibleNodes(state).forEach(function (node, index) {
       var position = positionOf(state, node, index);
       boxes[node.id] = {
         node: node,
@@ -82,6 +81,173 @@
       };
     });
     return boxes;
+  }
+
+  // ---- 容器（region / recursion）-----------------------------------------
+  /// 折叠态存在文档的 `layout.folded` 里（随保存走）；view 只读，不改文档。
+  function foldedIds(state) {
+    var doc = state && state.doc;
+    if (!doc || typeof doc.foldedIds !== 'function') return [];
+    return doc.foldedIds();
+  }
+
+  function isFolded(state, id) {
+    return foldedIds(state).indexOf(String(id)) >= 0;
+  }
+
+  function isFoldable(node) {
+    return isNestedKind(node.kind) && isObject(node.body) && Array.isArray(node.body.nodes);
+  }
+
+  /// 画布要画的节点：当前图 + 已展开容器的 body，递归；折叠的容器整块跳过。
+  /// 节点 id 全定义唯一、坐标也是全局的，一张 boxes 表就够多层共用。
+  function visibleNodes(state) {
+    var nodes = [];
+    (function walk(graph) {
+      if (!isObject(graph) || !Array.isArray(graph.nodes)) return;
+      graph.nodes.forEach(function (node) {
+        nodes.push(node);
+        if (isFoldable(node) && !isFolded(state, node.id)) walk(node.body);
+      });
+    })(graphOf(state));
+    return nodes;
+  }
+
+  /// 画布要画的边：当前图的边带 index（可选中/删除），容器 body 里的边只读 ——
+  /// `selection.index` 指当前图的边序，嵌套边的序号不能混进来。
+  function visibleEdges(state) {
+    var edges = [];
+    (function walk(graph, topLevel) {
+      if (!isObject(graph) || !Array.isArray(graph.nodes)) return;
+      (graph.edges || []).forEach(function (edge, index) {
+        edges.push({ edge: edge, index: topLevel ? index : -1 });
+      });
+      graph.nodes.forEach(function (node) {
+        if (isFoldable(node) && !isFolded(state, node.id)) walk(node.body, false);
+      });
+    })(graphOf(state), true);
+    return edges;
+  }
+
+  /// 已展开容器的框：包住它所有可见后代（含更深层展开的），标题条占顶部 30px。
+  function containerFrames(state, boxes) {
+    var frames = [];
+    (function walk(graph) {
+      if (!isObject(graph) || !Array.isArray(graph.nodes)) return;
+      graph.nodes.forEach(function (node) {
+        if (!isFoldable(node) || isFolded(state, node.id)) return;
+        if (isFoldable(node) && !isFolded(state, node.id)) walk(node.body);
+        var descendants = [];
+        (function collect(child) {
+          (child.nodes || []).forEach(function (inner) {
+            if (boxes[inner.id]) descendants.push(boxes[inner.id]);
+            if (isFoldable(inner) && !isFolded(state, inner.id)) collect(inner.body);
+          });
+        })(node.body);
+        if (!descendants.length) return;
+        var minX = Infinity;
+        var minY = Infinity;
+        var maxX = -Infinity;
+        var maxY = -Infinity;
+        descendants.forEach(function (box) {
+          minX = Math.min(minX, box.x);
+          minY = Math.min(minY, box.y);
+          maxX = Math.max(maxX, box.x + box.w);
+          maxY = Math.max(maxY, box.y + box.h);
+        });
+        frames.push({
+          node: node,
+          x: minX - 16,
+          y: minY - 42,
+          w: maxX - minX + 32,
+          h: maxY - minY + 58,
+          count: descendants.length
+        });
+      });
+    })(graphOf(state));
+    return frames;
+  }
+
+  /// 折叠/展开的小方块：展开的容器标题条上用 ▾，折叠的卡片上用 ▸ + 隐藏数量。
+  function foldChip(state, node, x, y, folded) {
+    var label = folded ? (node.body.nodes || []).length : 0;
+    return (
+      '<g class="fv4-fold" data-action="fold-node" data-node="' +
+      attr(node.id) +
+      '" role="button" tabindex="0" aria-label="' +
+      (folded ? '展开' : '折叠') +
+      '"><title>' +
+      (folded ? '展开' : '折叠') +
+      '</title><rect class="fv4-fold-box" x="' +
+      x +
+      '" y="' +
+      y +
+      '" width="' +
+      (folded && label ? 40 : 18) +
+      '" height="16" rx="5"></rect><text class="fv4-fold-glyph" x="' +
+      (x + 9) +
+      '" y="' +
+      (y + 11) +
+      '">' +
+      (folded ? '▸' : '▾') +
+      '</text>' +
+      (folded && label
+        ? '<text class="fv4-fold-count" x="' + (x + 18) + '" y="' + (y + 11) + '">' + label + '</text>'
+        : '') +
+      '</g>'
+    );
+  }
+
+  function containerFrameSvg(state, frame) {
+    var node = frame.node;
+    var selectedClass = nodeSelected(state, node.id) ? ' fv4-selected' : '';
+    return (
+      '<g class="fv4-frame' +
+      selectedClass +
+      '" data-action="node" data-node="' +
+      attr(node.id) +
+      '"><title>' +
+      esc(kindLabel(node.kind) + ' · ' + node.kind + ' · ' + node.id) +
+      '</title>' +
+      '<rect class="fv4-frame-box" x="' +
+      frame.x +
+      '" y="' +
+      frame.y +
+      '" width="' +
+      frame.w +
+      '" height="' +
+      frame.h +
+      '" rx="14"></rect>' +
+      '<rect class="fv4-frame-head" x="' +
+      frame.x +
+      '" y="' +
+      frame.y +
+      '" width="' +
+      frame.w +
+      '" height="30" rx="14"></rect>' +
+      foldChip(state, node, frame.x + 8, frame.y + 7, false) +
+      '<g class="fv4-node-icon" transform="translate(' +
+      (frame.x + 32) +
+      ',' +
+      (frame.y + 7) +
+      ') scale(0.6667)" aria-hidden="true"><path d="' +
+      iconPath(node.kind) +
+      '"></path></g>' +
+      '<text class="fv4-frame-title" x="' +
+      (frame.x + 52) +
+      '" y="' +
+      (frame.y + 21) +
+      '">' +
+      esc(truncate(node.id, 24)) +
+      '</text>' +
+      '<text class="fv4-frame-meta" x="' +
+      (frame.x + frame.w - 14) +
+      '" y="' +
+      (frame.y + 21) +
+      '">' +
+      esc((node.mode || (node.kind === 'recursion' ? 'iterate' : 'sequence')) + ' · ' + frame.count) +
+      '</text></g>'
+    );
   }
 
   // 折线拐角半径：正交路由都是直角，收一点圆角看起来不扎眼。
@@ -427,6 +593,9 @@
       '<text class="fv4-node-out" x="12" y="47">' +
       esc(truncate(outputFieldLine(node), 30)) +
       '</text>' +
+      (isFoldable(node) && isFolded(state, node.id)
+        ? foldChip(state, node, NODE_W - 56, 8, true)
+        : '') +
       (issues.length
         ? '<circle class="fv4-issue-dot" cx="' + (NODE_W - 12) + '" cy="12" r="5"></circle>'
         : '') +
@@ -440,10 +609,17 @@
     var from = boxes[edge.from];
     var to = boxes[edge.to];
     if (!from || !to) return '';
+    // `index < 0`：容器 body 里的边，只画不接事件（选中/删除按当前图的边序走）。
+    var interactive = index >= 0;
     var classes = ['fv4-edge'];
     var selfLoop = from === to;
     if (selfLoop) classes.push('fv4-self');
-    if (state.selection && state.selection.kind === 'edge' && state.selection.index === index) {
+    if (
+      interactive &&
+      state.selection &&
+      state.selection.kind === 'edge' &&
+      state.selection.index === index
+    ) {
       classes.push('fv4-selected');
     }
     var label = edge.on && edge.on !== 'success' ? edge.on : '';
@@ -453,13 +629,15 @@
     var path = orthogonalPath(route.points);
     var mid = route.label;
     var selected =
-      state.selection && state.selection.kind === 'edge' && state.selection.index === index;
+      interactive &&
+      state.selection &&
+      state.selection.kind === 'edge' &&
+      state.selection.index === index;
     return (
       '<g class="' +
       classes.join(' ') +
-      '" data-action="edge" data-edge="' +
-      index +
       '"' +
+      (interactive ? ' data-action="edge" data-edge="' + index + '"' : '') +
       (selfLoop ? ' data-self="1"' : '') +
       '>' +
       // 加宽的透明命中区：细线本身不好点（旧版整条边可点）。
@@ -891,6 +1069,11 @@
   function canvas(state) {
     var graph = graphOf(state);
     var boxes = nodeBoxes(state);
+    var frames = containerFrames(state, boxes);
+    var framed = {};
+    frames.forEach(function (frame) {
+      framed[frame.node.id] = true;
+    });
     // 连线预览始终留在 DOM 里：拖线时只改 x1/y1/x2/y2 与 on 类，
     // 不重绘整块 SVG（重绘会把指针下面的元素换掉）。
     var connect = connectAttrs(state);
@@ -923,12 +1106,20 @@
       '<g class="fv4-viewport" transform="' +
       viewportTransform(state.viewport) +
       '">' +
-      (graph.edges || [])
-        .map(function (edge, index) {
-          return edgeSvg(state, boxes, edge, index);
+      frames
+        .map(function (frame) {
+          return containerFrameSvg(state, frame);
         })
         .join('') +
-      (graph.nodes || [])
+      visibleEdges(state)
+        .map(function (item) {
+          return edgeSvg(state, boxes, item.edge, item.index);
+        })
+        .join('') +
+      visibleNodes(state)
+        .filter(function (node) {
+          return !framed[node.id];
+        })
         .map(function (node) {
           return nodeSvg(state, boxes, null, node);
         })

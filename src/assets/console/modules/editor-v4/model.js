@@ -60,8 +60,20 @@
     }
     layout.schema = 1;
     if (!isObject(layout.positions)) layout.positions = {};
+    // `folded` 是编辑器自己的折叠态（region/recursion 框被折起时记它的 id）。
+    // layout 不进内容哈希，放这里不改变 flow 语义；顺手去重、只留字符串。
+    if (layout.folded !== undefined) {
+      var folded = [];
+      (Array.isArray(layout.folded) ? layout.folded : []).forEach(function (id) {
+        if (typeof id === 'string' && id && folded.indexOf(id) < 0) folded.push(id);
+      });
+      if (folded.length) layout.folded = folded;
+      else delete layout.folded;
+    }
     Object.keys(layout).forEach(function (key) {
-      if (key !== 'schema' && key !== 'positions' && key !== 'end') delete layout[key];
+      if (key !== 'schema' && key !== 'positions' && key !== 'end' && key !== 'folded') {
+        delete layout[key];
+      }
     });
   }
 
@@ -362,6 +374,30 @@
   FlowV4Doc.prototype.layout = function () {
     if (!isObject(this.doc.layout)) return { schema: 1, positions: {} };
     return this.doc.layout;
+  };
+
+  /// 折叠态：region/recursion 的框折起来时记在 `layout.folded`（不进内容哈希，
+  /// 但随保存写回，刷新后还在）。
+  FlowV4Doc.prototype.foldedIds = function () {
+    var layout = this.doc.layout;
+    return isObject(layout) && Array.isArray(layout.folded) ? layout.folded : [];
+  };
+
+  FlowV4Doc.prototype.isFolded = function (id) {
+    return this.foldedIds().indexOf(String(id)) >= 0;
+  };
+
+  FlowV4Doc.prototype.setFolded = function (id, folded) {
+    var layout = this.ensureLayout();
+    var key = String(id);
+    var ids = this.foldedIds().filter(function (item) {
+      return item !== key;
+    });
+    if (folded) ids.push(key);
+    if (ids.length) layout.folded = ids;
+    else delete layout.folded;
+    this.dirty = true;
+    return !!folded;
   };
 
   /// 保存边界：把内存里的 layout 再规范一次（旧会话/旧文件也能写回后端）。
