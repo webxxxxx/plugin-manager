@@ -904,13 +904,19 @@ mod tests {
                 path.display()
             );
         }
-        // #304: the four names are one inode, the way the release archive and
-        // `svcd --install` both leave them (`stat -c '%h %s'` shows `4 <size>`).
+        // #304: every installed name is one inode, the way the release archive
+        // and `svcd --install` both leave them (`stat -c '%h %s'` shows
+        // `<names> <size>`). The name list grows with new aliases, so the
+        // expected link count comes from the same source the installer reads.
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let links = fs::metadata(&installed).expect("metadata");
-            assert_eq!(links.nlink(), 4, "the archive's hard links did not survive");
+            assert_eq!(
+                links.nlink(),
+                executable_names().len() as u64,
+                "the archive's hard links did not survive"
+            );
         }
         let work: Vec<_> = fs::read_dir(&config.paths.temp_dir)
             .expect("temp dir")
