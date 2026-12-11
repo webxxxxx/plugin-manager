@@ -267,8 +267,8 @@
     );
   }
 
-  /// 卡片上的类型图标：路径画在 24×24 网格里，整组缩到 16px 显示。stroke 用
-  /// `currentColor`，颜色由 `.fv4-icon-<kind>` 给，形状只表达类型不表达状态。
+  /// 卡片上的类型图标：路径画在 24×24 网格里，整组缩到 16px 显示。图标只用一种
+  /// 墨色，形状只表达类型不表达状态。
   var NODE_ICONS = {
     task: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',
     value: 'M4 6h16v12H4zM8 12h8',
@@ -280,6 +280,10 @@
     opaque: 'M12 3 20 8l-8 5-8-5 8-5M4 12l8 5 8-5M4 16l8 5 8-5'
   };
 
+  function iconPath(kind) {
+    return NODE_ICONS[kind] || NODE_ICONS.task;
+  }
+
   /// SVG 文本没有省略号：超字数直接截断并补一个 …（宽度按等宽字体估）。
   function truncate(text, limit) {
     var value = String(text === undefined || text === null ? '' : text);
@@ -287,13 +291,28 @@
   }
 
   function nodeIcon(node) {
-    var path = NODE_ICONS[node.kind] || NODE_ICONS.task;
     return (
       '<g class="fv4-node-icon fv4-icon-' +
       attr(node.kind) +
       '" transform="translate(12,12) scale(0.6667)" aria-hidden="true"><path d="' +
-      path +
+      iconPath(node.kind) +
       '"></path></g>'
+    );
+  }
+
+  /// 同一份图标路径的另一种画法：左侧目录不在画布那个大 SVG 里，要独立小 svg。
+  /// 图标只用一种墨色（见 editor.css 的 `.fv4-node-icon` / `.fv4-cat-icon`），
+  /// 形状只表达类型。
+  function iconSvg(kind, size) {
+    var px = Number(size) > 0 ? Number(size) : 18;
+    return (
+      '<svg class="fv4-cat-icon" viewBox="0 0 24 24" width="' +
+      px +
+      '" height="' +
+      px +
+      '" aria-hidden="true"><path d="' +
+      iconPath(kind) +
+      '"></path></svg>'
     );
   }
 
@@ -483,6 +502,7 @@
             '" draggable="true" data-row="node" data-kind="' +
             attr(kind) +
             '" role="button" tabindex="0">' +
+            iconSvg(kind, 18) +
             '<span class="fv4-cat-main"><span class="fv4-cat-name">' +
             esc(kindLabel(kind)) +
             '</span><span class="fv4-cat-desc">' +

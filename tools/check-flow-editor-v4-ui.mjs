@@ -158,6 +158,16 @@ function run() {
     );
     assert.ok(html.includes("mode: loop"), "a region falls back to its mode");
     assert.ok(html.includes("<title>"), "the card keeps the kind label as a tooltip");
+    const catalogHtml = state.render().catalog;
+    assert.equal(
+      countOf(catalogHtml, 'class="fv4-cat-icon"'),
+      context.FlowV4Schema.NODE_KINDS.length,
+      "every node kind row in the left catalog carries its icon"
+    );
+    assert.ok(
+      catalogHtml.includes("M13 3 5 14h5l-1 7 8-11h-5l1-7"),
+      "the catalog icon is the same path the card uses"
+    );
     const subflow = state.addNode("subflow");
     assert.ok(
       state.render().canvas.includes("(未选子流)"),
