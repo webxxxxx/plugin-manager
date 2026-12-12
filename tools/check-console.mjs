@@ -1175,8 +1175,16 @@ const CHECKS = [
     id: "plugin-fullscreen-float",
     run(page) {
       const css = cssRule(page, ".plugin-window-float") || "";
-      if (!css.includes("position:absolute") || !css.includes("backdrop-filter")) {
-        throw new Error("the full-screen float is not a translucent overlay");
+      const button = cssRule(page, ".plugin-window-float-btn") || "";
+      const icon = cssRule(page, ".plugin-window-float-btn svg") || "";
+      if (!css.includes("position:fixed") || !css.includes("top:10px") || !css.includes("backdrop-filter")) {
+        throw new Error("the full-screen float is not pinned to the top-right");
+      }
+      if (!button.includes("padding:4px")) {
+        throw new Error("the full-screen float is not the compact size");
+      }
+      if (!icon.includes("width:12px") || !icon.includes("height:12px")) {
+        throw new Error("the full-screen float icon is not small enough");
       }
       if (!page.includes(".plugin-window.full .plugin-window-float { display:flex; }")) {
         throw new Error("the full-screen float is not shown in full screen");
@@ -1185,6 +1193,9 @@ const CHECKS = [
         throw new Error("full screen still leaves the white window head");
       }
       const open = functionBody(page, "openAppWindow");
+      if (open.includes("plugin-window-float-label")) {
+        throw new Error("the full-screen float still carries a text label");
+      }
       for (const needle of ["plugin-window-float", "float.appendChild(floatFull)", "float.appendChild(floatClose)"]) {
         if (!open.includes(needle)) {
           throw new Error("the full-screen float is not wired: " + needle);
@@ -1198,6 +1209,34 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("  float.appendChild(floatFull);\n", "");
+    },
+  },
+  {
+    id: "plugin-window-header-compact",
+    run(page) {
+      
+      const icon = cssRule(page, ".plugin-window-icon") || "";
+      const title = cssRule(page, ".plugin-window-title h2") || "";
+      const actions = cssRule(page, ".plugin-window-actions .icon-btn") || "";
+      if (!/\.plugin-window-head \{[^}]*padding:6px 8px 6px 12px/.test(page)) {
+        throw new Error("the plugin window head is not the compact height");
+      }
+      if (!icon.includes("width:24px") || !icon.includes("height:24px")) {
+        throw new Error("the plugin window icon was not shrunk");
+      }
+      if (!title.includes("font-size:13px")) {
+        throw new Error("the plugin window title was not shrunk");
+      }
+      if (!actions.includes("width:28px")) {
+        throw new Error("the plugin window action buttons were not shrunk");
+      }
+      return "plugin window header is compact: 24px icon, 13px title, 28px actions";
+    },
+    mutate(page) {
+      return page.replace(
+        ".plugin-window-head { flex:none; display:flex; align-items:center; gap:8px; min-width:0; padding:6px 8px 6px 12px;",
+        ".plugin-window-head { flex:none; display:flex; align-items:center; gap:8px; min-width:0; padding:10px 10px 10px 16px;",
+      );
     },
   },
   {

@@ -371,7 +371,7 @@ function openAppWindow(plugin, options) {
   floatFull.className = 'plugin-window-float-btn';
   floatFull.title = '退出全屏';
   floatFull.setAttribute('aria-label', '退出全屏显示');
-  floatFull.innerHTML = PLUGIN_COLLAPSE_ICON + '<span class="plugin-window-float-label">退出全屏</span>';
+  floatFull.innerHTML = PLUGIN_COLLAPSE_ICON;
   const floatClose = document.createElement('button');
   floatClose.type = 'button';
   floatClose.className = 'plugin-window-float-btn plugin-window-float-close';
