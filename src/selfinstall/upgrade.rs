@@ -499,6 +499,12 @@ fn verify_archive(bytes: &[u8], sums: &str, asset: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a stage/copy failure is the disk being full. `fs::copy` keeps the
+/// OS text, which is localized; the numeric errno is the stable half.
+fn no_space(error: &str) -> bool {
+    error.contains("No space left on device") || error.contains("os error 28")
+}
+
 /// Unpack with the platform `tar` (GNU tar auto-detects gzip, Windows' bsdtar
 /// reads both tar.gz and zip). The archive was hash-verified first; the unpack
 /// is only about laying the files out without a new decoder dependency.
@@ -545,17 +551,34 @@ fn install_archive(
     }
     fs::create_dir_all(dir).map_err(|error| format!("create {}: {}", dir.display(), error))?;
     let root = unpack_root(&unpacked_dir)?;
-    let outcome = swap::install_files(dir, &root);
-    // The release tree carries the core packages next to the binary; the
-    // daemon never touches them at boot, so the upgrade is the one place that
-    // installs them (same transaction as `plugin install --core`; ADR-0050).
-    // A failed swap installs nothing.
-    let unpacked = match &outcome {
-        Ok(()) => crate::manage::ops::core_release::unpack_from(
+    let mut outcome = swap::install_files(dir, &root);
+    // The release tree carries the core packages next to the binary. On a
+    // 30 MB /data the unpacked tree plus the staged binary can still hit
+    // ENOSPC at the stage step; the binary is the upgrade, the cores are
+    // already installed. Retry once without the shipped cores instead of
+    // leaving the device on the old host (#923 follow-up). A normal upgrade
+    // keeps installing them.
+    let mut core_skipped = false;
+    if let Err(error) = &outcome {
+        if no_space(error) {
+            let shipped = root.join(crate::manage::ops::core_release::SHIPPED_DIR);
+            if shipped.is_dir() && fs::remove_dir_all(&shipped).is_ok() {
+                core_skipped = true;
+                eprintln!(
+                    "svcd: no space for the release's core packages; installing the host only"
+                );
+                outcome = swap::install_files(dir, &root);
+            }
+        }
+    }
+    // A failed swap installs nothing. Empty `core/` (or a skipped one) means
+    // no cores to install; the daemon never reads them at boot.
+    let unpacked = match (&outcome, core_skipped) {
+        (Ok(()), false) => crate::manage::ops::core_release::unpack_from(
             &root.join(crate::manage::ops::core_release::SHIPPED_DIR),
             config,
         ),
-        Err(_) => crate::manage::ops::core_release::Unpacked::default(),
+        _ => crate::manage::ops::core_release::Unpacked::default(),
     };
     let _ = fs::remove_dir_all(&work);
     outcome?;
@@ -768,6 +791,15 @@ mod tests {
         // `apply_remote` and the CLI check pass true; the HTTP face defaults to
         // true as well, so a published release is never hidden by the cache.
         assert_eq!(search_arguments(false)["refresh"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn a_full_disk_is_recognized_for_the_coreless_retry() {
+        assert!(no_space(
+            "stage /data/svcd/svcd.new: No space left on device (os error 28)"
+        ));
+        assert!(no_space("write failed: os error 28"));
+        assert!(!no_space("stage /data/svcd/svcd.new: Permission denied (os error 13)"));
     }
 
     #[test]
