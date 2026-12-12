@@ -51,7 +51,9 @@
   box-shadow:0 12px 34px rgba(0,0,0,.32);
   backdrop-filter:blur(14px) saturate(1.25);
   -webkit-backdrop-filter:blur(14px) saturate(1.25);
+  cursor:grab; touch-action:none; user-select:none;
 }
+.plugin-window-float.dragging { cursor:grabbing; }
 .plugin-window.full .plugin-window-float { display:flex; }
 .plugin-window-float-btn {
   display:flex; align-items:center; gap:4px;

@@ -1180,6 +1180,9 @@ const CHECKS = [
       if (!css.includes("position:fixed") || !css.includes("top:10px") || !css.includes("backdrop-filter")) {
         throw new Error("the full-screen float is not pinned to the top-right");
       }
+      if (!css.includes("cursor:grab") || !css.includes("touch-action:none")) {
+        throw new Error("the full-screen float cannot be dragged");
+      }
       if (!button.includes("padding:4px")) {
         throw new Error("the full-screen float is not the compact size");
       }
@@ -1196,7 +1199,15 @@ const CHECKS = [
       if (open.includes("plugin-window-float-label")) {
         throw new Error("the full-screen float still carries a text label");
       }
-      for (const needle of ["plugin-window-float", "float.appendChild(floatFull)", "float.appendChild(floatClose)"]) {
+      for (const needle of [
+        "plugin-window-float",
+        "float.appendChild(floatFull)",
+        "float.appendChild(floatClose)",
+        "pointerdown",
+        "setPointerCapture",
+        "float.style.left",
+        "float.style.top",
+      ]) {
         if (!open.includes(needle)) {
           throw new Error("the full-screen float is not wired: " + needle);
         }
