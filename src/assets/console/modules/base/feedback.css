@@ -43,9 +43,9 @@
    plugin, top right. It floats above the iframe (z-index) and keeps exit and
    close one click away when the white window head is gone. */
 .plugin-window-float {
-  position:absolute; top:12px; right:12px; z-index:3;
-  display:none; align-items:center; gap:2px;
-  padding:4px; border-radius:13px;
+  position:fixed; top:10px; right:10px; z-index:3;
+  display:none; align-items:center; gap:1px;
+  padding:3px; border-radius:11px;
   background:rgba(15,20,28,.62);
   border:1px solid rgba(255,255,255,.16);
   box-shadow:0 12px 34px rgba(0,0,0,.32);
@@ -54,28 +54,29 @@
 }
 .plugin-window.full .plugin-window-float { display:flex; }
 .plugin-window-float-btn {
-  display:flex; align-items:center; gap:6px;
+  display:flex; align-items:center; gap:4px;
   border:0; background:transparent; color:#f4f8ff;
-  border-radius:9px; padding:7px 9px;
-  font:inherit; font-size:12px; font-weight:600; line-height:1;
+  border-radius:7px; padding:4px;
+  font:inherit; font-size:10.5px; font-weight:600; line-height:1;
   cursor:pointer; transition:background .15s ease, color .15s ease;
 }
 .plugin-window-float-btn:hover { background:rgba(255,255,255,.14); }
 .plugin-window-float-btn:focus-visible { outline:2px solid rgba(255,255,255,.7); outline-offset:1px; }
-.plugin-window-float-btn svg { width:16px; height:16px; flex:none; }
-.plugin-window-float-close { padding:7px 8px; }
+.plugin-window-float-btn svg { width:12px; height:12px; flex:none; }
+.plugin-window-float-close { padding:4px; }
 .plugin-window-float-close:hover { background:rgba(255,120,120,.22); color:#ffdada; }
 @media (max-width:640px) {
-  .plugin-window-float { top:8px; right:8px; }
-  .plugin-window-float-label { display:none; }
+  .plugin-window-float { top:6px; right:6px; }
 }
 .plugin-view.full { padding:0; }
-.plugin-window-head { flex:none; display:flex; align-items:center; gap:10px; min-width:0; padding:10px 10px 10px 16px; border-bottom:1px solid var(--line); background:#fff; }
-.plugin-window-icon { flex:none; width:30px; height:30px; border-radius:9px; object-fit:contain; background:#f4f7fb; border:1px solid var(--line); padding:3px; }
+.plugin-window-head { flex:none; display:flex; align-items:center; gap:8px; min-width:0; padding:6px 8px 6px 12px; border-bottom:1px solid var(--line); background:#fff; }
+.plugin-window-icon { flex:none; width:24px; height:24px; border-radius:7px; object-fit:contain; background:#f4f7fb; border:1px solid var(--line); padding:2px; }
 .plugin-window-title { min-width:0; flex:1 1 auto; }
-.plugin-window-title h2 { margin:0; font-size:14px; font-weight:650; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.plugin-window-title .muted { margin:1px 0 0; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.plugin-window-actions { flex:none; display:flex; align-items:center; gap:4px; }
+.plugin-window-title h2 { margin:0; font-size:13px; font-weight:650; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.plugin-window-title .muted { margin:0; font-size:10.5px; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.plugin-window-actions { flex:none; display:flex; align-items:center; gap:2px; }
+.plugin-window-actions .icon-btn { width:28px; height:28px; border-radius:7px; }
+.plugin-window-actions .icon-btn svg { width:16px; height:16px; }
 .icon-btn { width:32px; height:32px; padding:0; border:1px solid transparent; background:transparent; color:#5b6676; border-radius:8px; }
 .icon-btn:hover:not(:disabled) { background:#eef2f9; border-color:transparent; color:var(--text); }
 .plugin-window-close:hover:not(:disabled) { background:var(--danger-soft); color:var(--danger); }
