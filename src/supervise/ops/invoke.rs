@@ -11,15 +11,28 @@
 
 use std::time::Duration;
 
-use crate::kernel::contract::{normalize, EventSink, Instance, Invocation, ReplySink};
+use crate::kernel::contract::{
+    normalize, CapabilityName, EventSink, Instance, Invocation, ReplySink,
+};
 use crate::kernel::failure::Rejection;
 use crate::kernel::failure::{Class, Failure, Retry};
-use crate::kernel::registry::Service;
+use crate::kernel::registry::{Kind, Service, State};
+use crate::platform::clock::Now;
 use crate::supervise::ops::host::Supervisor;
 use crate::supervise::ops::slot::{HookCall, HookTask, SlotWire};
 use crate::wire::control::channel::Reply;
 
 /// What compose must do after `call` returns.
+/// 一个已经准备好的工具型 hook：包的 id、并发策略和待跑的任务。
+///
+/// 三样东西总是一起出现，打成一个类型，daemon 和 flow 两条路径都不用手写
+/// 三个字段的解构。
+pub(crate) struct ToolHook {
+    pub id: String,
+    pub concurrent: bool,
+    pub task: Box<HookTask>,
+}
+
 pub(crate) enum Outcome {
     /// The carrier owns the invocation; the completion sink will fire.
     Started,
@@ -27,21 +40,74 @@ pub(crate) enum Outcome {
     NoRuntime,
     BuiltinFailed(Failure),
     SlotFailed(Failure),
-    /// A tool-only package's hook is prepared: the host's bounded blocking pool
-    /// runs it and its completion sink answers the caller (#624). The id and
-    /// concurrency policy ride along so the daemon can put it in that package's
-    /// lane.
-    ToolHook {
-        id: String,
-        concurrent: bool,
-        task: Box<HookTask>,
-    },
-    /// A tool-only package was switched off by the operator. Its hook still
-    /// exists, but the package is not available for calls; the failure names the
-    /// switch instead of pretending the capability is missing.
+    /// 工具型包的 hook 已准备好：宿主的有界阻塞池会跑它，完成 sink 答复调用方
+    /// （#624）。
+    ToolHook(ToolHook),
+    /// 操作员把工具型包关了。hook 还在，但包不可调用；失败要报出这个开关，
+    /// 不要假装能力不存在。
     Disabled(Failure),
     /// The carrier refused the invocation before accepting it.
     Rejected(Rejection),
+}
+
+/// `<id>.<capability>` 在严格一次性别名上的解析结果。
+pub(crate) enum ToolAlias<'a> {
+    /// 不是严格别名；按普通能力名继续解析（找不到就是 unknown tool）。
+    Plain(&'a str),
+    /// 是 `<id>.tool.<capability>`，且服务已停：可以走一次性 hook。
+    Tool(&'a str),
+    /// 是严格别名，但服务仍拥有数据：拒绝，并给出两条出路。
+    Refused(Failure),
+}
+
+/// 解析严格一次性别名 `<id>.tool.<capability>`。
+///
+/// 普通名优先：如果包本来就声明了 `tool.<capability>` 这个能力，它按普通名走，
+/// 不会被别名规则误伤。别名只对声明了 `tool` 且该能力有 hook 的包生效；服务状态
+/// 不是 `Stopped`（含 Starting/Stopping/Backoff/Failed）时拒绝——宿主无法给服务
+/// 进程加锁，第二个进程只会和服务抢数据。
+pub(crate) fn resolve_tool_alias<'a>(
+    host: &Supervisor,
+    service: &Service,
+    capability: &'a str,
+    now: Now,
+) -> ToolAlias<'a> {
+    if service
+        .contract
+        .capability(&CapabilityName::new(capability))
+        .is_some()
+    {
+        return ToolAlias::Plain(capability);
+    }
+    let Some(inner) = capability.strip_prefix("tool.") else {
+        return ToolAlias::Plain(capability);
+    };
+    let tool_declared = service.exec.as_ref().is_some_and(|exec| exec.modes.tool);
+    if !tool_declared || !service.capability_hooks.contains_key(inner) {
+        return ToolAlias::Plain(capability);
+    }
+    let state = host
+        .status_for_id(&service.id, now)
+        .map(|status| status.summary.state)
+        .unwrap_or(State::Stopped);
+    if state != State::Stopped {
+        return ToolAlias::Refused(Failure::new(
+            Class::NotRunning,
+            Retry::Never,
+            format!(
+                "service {} is {}; tool mode requires it stopped: call svc.stop {}, \
+                 then {}.tool.{}; or call {}.{}",
+                service.id,
+                state.as_str(),
+                service.id,
+                service.id,
+                inner,
+                service.id,
+                inner
+            ),
+        ));
+    }
+    ToolAlias::Tool(inner)
 }
 
 pub(crate) fn call(
@@ -52,10 +118,10 @@ pub(crate) fn call(
     events: Option<EventSink>,
     done: ReplySink,
 ) -> Outcome {
-    // `enabled` is the boot flag for a supervised service, but for a tool-only
-    // package it is the package's on/off switch: there is no boot to arm, so the
-    // only honest meaning left is "may this package be called at all".
-    if service.is_tool_only() && !service.enabled {
+    // `enabled` 对受监督服务是开机自启位；对工具型**插件**它是包的调用开关——
+    // 工具包没有自启可 arm，剩下的唯一诚实含义就是“这个包是否允许被调用”。
+    // core 包不适用：它们由宿主托管，安装即启用，行为保持不变。
+    if service.kind == Kind::Plugin && service.is_tool_only() && !service.enabled {
         return Outcome::Disabled(Failure::new(
             Class::NotRunning,
             Retry::Never,
@@ -168,9 +234,9 @@ fn tool_call(
         .as_ref()
         .map(|exec| exec.modes.concurrent)
         .unwrap_or(true);
-    Outcome::ToolHook {
+    Outcome::ToolHook(ToolHook {
         id: service.id.clone(),
         concurrent,
         task: Box::new(HookTask::new(hook_call, done)),
-    }
+    })
 }

@@ -144,9 +144,8 @@ fn the_list_reply_carries_tool_only_cores_in_their_own_key() {
     assert_eq!(status["result"]["summary"]["toolOnly"], true, "{status}");
 }
 
-/// The console's installed list is `services` + `packages`: a tool-only plugin
-/// has no service state, but it is still an installed package the operator can
-/// switch on or off.
+/// 控制台的已安装列表是 `services` + `packages`：工具型插件没有服务状态，
+/// 但它仍是操作员可以开关的已安装包。
 #[test]
 fn the_list_reply_carries_tool_only_plugins_in_their_own_key() {
     let mut package = tool_service("toolpkg", Kind::Plugin, &["echo"], Path::new("."));

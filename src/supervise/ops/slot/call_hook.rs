@@ -35,8 +35,8 @@ pub(crate) struct HookCall {
     pub(super) capability: String,
     pub(super) arguments: Value,
     pub(super) timeout: Duration,
-    /// The caller's deadline, fixed when the task is built (not when it starts):
-    /// a call waiting in its service's lane spends the same budget.
+    /// 调用方的截止时刻，在任务构造时就定下（不是启动时）：在服务的 lane 里
+    /// 排队也花同一份预算。
     pub(super) deadline: Instant,
     pub(super) cancel: crate::kernel::contract::CancelToken,
     pub(super) paths: Arc<Paths>,
@@ -107,9 +107,8 @@ impl HookTask {
 
     /// Run the hook and answer the caller. Called on the worker.
     pub(crate) fn run(mut self) {
-        // A task can wait in its service's lane before it runs. The budget
-        // started when it was built, so a call that is already past its
-        // deadline (or was cancelled while waiting) answers without spawning.
+        // 任务可能先在服务的 lane 里等。预算从构造时就开始，所以已经过期
+        // （或等待期间被取消）的调用直接答复，不 spawn。
         if self.call.cancel.is_cancelled() {
             self.reply(Err(Failure::new(
                 Class::Cancelled,
@@ -135,8 +134,7 @@ impl HookTask {
         self.reply(outcome);
     }
 
-    /// Replace the completion sink without running anything. The concurrency
-    /// lane uses it to observe the answer and free its unit.
+    /// 只替换完成 sink，不运行任何东西。并发 lane 用它观察答复并释放名额。
     pub(crate) fn map_sink(mut self, map: impl FnOnce(ReplySink) -> ReplySink) -> HookTask {
         if let Some(sink) = self.sink.take() {
             self.sink = Some(map(sink));
@@ -251,10 +249,8 @@ impl Slot {
         );
         let mut answer = Answer::new(sink, self.hook_calls.clone());
         let task = HookTask::new(call, Box::new(move |outcome| answer.reply(outcome)));
-        // The lane owns the spawn/queue decision: a `concurrent: false` package
-        // waits in turn, everything else starts up to the shared ceiling. A
-        // refusal hands the task back so the counter and the caller are both
-        // released here.
+        // 启动还是排队由 lane 决定：`concurrent: false` 的包轮流跑，其余最多
+        // 到共享上限。被拒绝时任务原样退回，计数器和调用方都在这里释放。
         if let Err((_, task)) = self.hook_lane.submit(task) {
             task.answer(Failure::new(
                 Class::Busy,

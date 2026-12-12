@@ -65,19 +65,18 @@ pub(crate) fn check_capability_names(manifest: &Manifest) -> Result<(), ProblemE
 
 /// Whether an omitted capability hook gets the `exec` default (#624).
 ///
-/// Two opt-ins, both meaning "the capability is answered by running `exec`":
-/// a **tool-only** package (`["tool"]`), and a `remain_after_exit` one-shot (its
-/// process already owns no channel, so `exec <capability>` is the natural
-/// action). A dual-mode package (`["service","tool"]`) must name its one-shot
-/// capabilities explicitly: generating `exec <capability>` for every capability
-/// would turn e.g. `wireguard.up` into a second daemon launch.
+/// 两种 opt-in，都表示“这个能力由运行 `exec` 作答”：**工具型**包
+/// （`["tool"]`）和 `remain_after_exit` 一次性包（它的进程本来就没有通道，
+/// `exec <capability>` 是自然动作）。双模式包（`["service","tool"]`）必须
+/// 逐个声明一次性能力：给所有能力自动生成 `exec <capability>` 会把
+/// `wireguard.up` 之类变成第二次守护进程启动。
 pub(crate) fn allows_default_hook(manifest: &Manifest) -> bool {
-    manifest.is_tool_only() || manifest.remain_after_exit
+    let modes = crate::kernel::registry::Modes::from_declared(&manifest.modes);
+    modes.is_tool_only() || manifest.remain_after_exit
 }
 
-/// Whether the package may declare both a protocol channel and capability hooks
-/// (#624). A `tool` package may; a plain service may not (#342).
-pub(crate) fn may_mix_hooks(manifest: &Manifest) -> bool {
+/// 包是否允许同时有协议通道和 hook（#624）：`tool` 包可以，普通服务不行（#342）。
+pub(crate) fn allows_hook_beside_channel(manifest: &Manifest) -> bool {
     manifest.declares_tool() || manifest.remain_after_exit
 }
 
@@ -98,7 +97,7 @@ pub(crate) fn check_capability_delivery(manifest: &Manifest) -> Result<(), Probl
     // `tool` may mix both delivery paths, and an omitted hook falls back to the
     // `exec` default for tool-only/`remain_after_exit` — the requirement below
     // only applies where no default exists.
-    if may_mix_hooks(manifest) {
+    if allows_hook_beside_channel(manifest) {
         return Ok(());
     }
     if !no_channel(manifest) {
@@ -165,11 +164,10 @@ mod tests {
             "name": "status", "desc": "", "inputSchema": {}
         }]);
         let manifest = parse(&value).expect("parse");
-        // A hook beside a channel is legal for `tool`...
+        // 对 `tool` 包来说，通道旁边带 hook 是合法的……
         validate_manifest(&manifest).expect("tool may mix delivery paths");
-        assert!(may_mix_hooks(&manifest));
-        // ...but an omitted hook does not become `exec status`: that would be a
-        // second service launch in disguise.
+        assert!(allows_hook_beside_channel(&manifest));
+        // ……但省略的 hook 不会变成 `exec status`：那等于伪装成第二次启动服务。
         assert!(!allows_default_hook(&manifest));
         let tool_only = parse(&{
             let mut value = value.clone();

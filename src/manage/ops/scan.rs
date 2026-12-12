@@ -850,6 +850,39 @@ mod tests {
         );
     }
 
+    /// `concurrent` 是清单字段，scan 负责把它带进 `Exec.modes`；hook lane 只读
+    /// 运行时那一份，不再回头解析清单。
+    #[test]
+    fn scan_carries_the_concurrent_policy_into_the_exec() {
+        let id = "serial-policy";
+        make_plugin(id, "", false);
+        let manifest_path = root()
+            .join("data/plugins")
+            .join(id)
+            .join("1.0.0")
+            .join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                .expect("manifest json");
+        manifest["concurrent"] = serde_json::json!(false);
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec(&manifest).expect("manifest"),
+        )
+        .expect("write manifest");
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("plugin is not scanned: {warnings:?}"));
+        let exec = service.exec.as_ref().expect("exec");
+        assert!(
+            !exec.modes.concurrent,
+            "concurrent:false must reach the exec"
+        );
+    }
+
     /// #632: an installed legacy package keeps its historical capability names.
     /// The safe-argv tightening is only for packages whose omitted hook becomes
     /// `exec <name>`, so scan must not drop `Ping` / `a.b` from an old tree.

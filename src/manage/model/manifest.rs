@@ -82,12 +82,11 @@ pub struct Manifest {
     /// serde 拒绝。
     #[serde(default = "default_modes")]
     pub modes: Vec<Mode>,
-    /// Whether hook calls for this package may run in parallel (default `true`).
+    /// 这个包的 hook 调用是否允许并行（默认 `true`）。
     ///
-    /// `false` means two hook processes of the same package must not exist at
-    /// once because they share files or configuration; the host serializes them.
-    /// It is not a statement about the process model: every hook is already one
-    /// short-lived process per call.
+    /// `false` 表示同一个包的两个 hook 进程不能同时存在，因为它们共享文件或
+    /// 配置，宿主会把它们串行化。它不是对进程模型的陈述：每次 hook 本来就是一个
+    /// 短命进程。
     #[serde(default = "default_true")]
     pub concurrent: bool,
     /// Host interpreter for script payloads; absent for native executables.
@@ -157,12 +156,6 @@ impl Manifest {
     /// `["service", "tool"]` 仍是服务，只是能力多了一条一次性投递路径。
     pub fn declares_tool(&self) -> bool {
         self.modes.contains(&Mode::Tool)
-    }
-
-    /// A package with `tool` but no `service`: every capability is one-shot, so
-    /// an omitted `hook` may fall back to `exec <capabilityName>`.
-    pub fn is_tool_only(&self) -> bool {
-        self.declares_tool() && !self.modes.contains(&Mode::Service)
     }
 }
 

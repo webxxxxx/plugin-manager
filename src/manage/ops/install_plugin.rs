@@ -409,10 +409,8 @@ pub fn install_package(
         // A fresh system component is enabled on landing (the marker below is
         // the same fact on disk); the daemon starts it after the install.
         //
-        // A fresh tool-only package is enabled too, for a different reason: it
-        // has no boot to arm, so `enabled` is its on/off switch. Landing it
-        // disabled would make "installed" and "callable" disagree from the
-        // first second.
+        // 全新的工具型包也要启用，原因不同：它没有自启可 arm，`enabled` 就是
+        // 它的开关。落地即禁用会让“已安装”和“可调用”从第一秒起就不一致。
         if !was_installed && (domain == Domain::Core || service.is_tool_only()) {
             service.enabled = true;
         }
@@ -420,9 +418,8 @@ pub fn install_package(
     });
     // A core package has no start/stop surface (ADR-0050), so a fresh install
     // is enabled: the host must start it for flows and the console to use its
-    // capabilities. A tool-only package is enabled for the same on/off reason.
-    // A supervised plugin keeps the historical "install does not arm autostart"
-    // rule.
+    // 能力。工具型包按同一个开关理由启用；受监督插件保留历史的
+    // “安装不 arm 自启”规则。
     let enable_now = !was_installed
         && (domain == Domain::Core || result.as_ref().is_ok_and(|service| service.is_tool_only()));
     if enable_now {

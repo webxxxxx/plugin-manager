@@ -127,6 +127,8 @@ fn a_core_tool_only_package_answers_a_call_without_a_start() {
         crate::kernel::registry::Carrier::Tool,
         &crate::platform::limits::test_default(),
     );
+    // tool-only core 的 `enabled` 不是调用开关：core 由宿主托管，禁用后仍可调用。
+    service.enabled = false;
     let service = with_hooks(service, &[("echo", hook)]);
     let (_sender, receiver) = mpsc::channel();
     let mut daemon = Daemon::new(registry(vec![service]), receiver, None);
@@ -147,9 +149,8 @@ fn a_core_tool_only_package_answers_a_call_without_a_start() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The operator switch on a tool-only package is its only lifecycle: there is
-/// no boot to arm, so `enabled` means "may this package be called". A disabled
-/// package still reports the switch by name instead of "unknown tool".
+/// 工具型包唯一的生命周期就是操作员开关：没有自启可 arm，所以 `enabled`
+/// 表示“这个包是否允许被调用”。禁用后要报出开关，而不是 `unknown tool`。
 #[test]
 fn a_disabled_tool_only_package_refuses_the_call_by_name() {
     let root = temp_root("tool-disabled");
@@ -173,9 +174,8 @@ fn a_disabled_tool_only_package_refuses_the_call_by_name() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// `concurrent: false` is about shared files, not about the process model:
-/// two calls still each get a process, but the second process starts only after
-/// the first one is gone.
+/// `concurrent: false` 约束的是共享文件，不是进程模型：两次调用仍然各起一个
+/// 进程，只是第二个要等第一个退出后才启动。
 #[test]
 fn a_serial_tool_only_package_never_overlaps_two_hooks() {
     let root = temp_root("tool-serial");
@@ -307,8 +307,8 @@ fn a_running_dual_mode_service_keeps_its_channel_authoritative() {
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["content"][0]["text"], "pong");
 
-    // (c2) The strict alias promises "do not touch the service". While the
-    // service owns the data it must fail, not start a second process beside it.
+    // (c2) 严格别名承诺“不碰服务”。服务还拥有数据时它必须失败，而不是在
+    // 旁边再起一个进程。
     let strict = send(
         &mut daemon,
         "tools/call",
@@ -323,8 +323,8 @@ fn a_running_dual_mode_service_keeps_its_channel_authoritative() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The strict alias is a real one-shot path while the service is stopped, and it
-/// is not advertised in `tools/list`: the plain name already uses the hook.
+/// 服务停着时，严格别名才是一条真正的一次性路径；它不进 `tools/list`：
+/// 普通名字本来就会走 hook。
 #[test]
 fn a_strict_tool_prefix_answers_through_the_hook_while_stopped() {
     let root = temp_root("dual-strict");
@@ -405,11 +405,7 @@ fn a_tool_only_hook_failure_keeps_the_slot_hook_class() {
     });
     let invocation = Invocation::new("boom", json!({}), Duration::from_secs(5));
     match invoke::call(&mut daemon.host, &service, invocation, None, None, done) {
-        Outcome::ToolHook {
-            id,
-            concurrent,
-            task,
-        } => daemon.submit_hook(&id, concurrent, task),
+        Outcome::ToolHook(hook) => daemon.submit_hook(&hook.id, hook.concurrent, hook.task),
         _ => panic!("a tool-only service must use the hook carrier"),
     }
     let failure = rx
@@ -467,11 +463,7 @@ fn a_cancelled_tool_only_call_reports_cancelled() {
     let invocation = Invocation::new("hang", json!({}), Duration::from_secs(5));
     let cancel = invocation.cancel.clone();
     match invoke::call(&mut daemon.host, &service, invocation, None, None, done) {
-        Outcome::ToolHook {
-            id,
-            concurrent,
-            task,
-        } => daemon.submit_hook(&id, concurrent, task),
+        Outcome::ToolHook(hook) => daemon.submit_hook(&hook.id, hook.concurrent, hook.task),
         _ => panic!("a tool-only service must use the hook carrier"),
     }
     std::thread::sleep(Duration::from_millis(100));

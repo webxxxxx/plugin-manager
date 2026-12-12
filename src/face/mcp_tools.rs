@@ -67,18 +67,17 @@ where
                 "inputSchema": {"type": "object", "properties": {}}
             }));
         }
-        // A stopped dual-mode package (`modes: ["service", "tool"]`) is still
-        // callable through its hooks. Hiding that surface made the tool
-        // undisplayable exactly while that path was the only one available. A
-        // stopped package without `tool` is not callable, so it stays hidden.
-        let list_stopped_hooks = !live
+        // 停着的双模式包（`modes: ["service", "tool"]`）仍能通过 hook 作答；
+        // 之前把它藏起来，恰好把唯一可用的路径藏掉了。停着且没有 `tool` 的包
+        // 不可调，继续隐藏。
+        let tool_ready = !live
             && !tool_only
             && svc.exec.as_ref().is_some_and(|exec| exec.modes.tool)
             && !svc.capability_hooks.is_empty();
-        if live || tool_only || list_stopped_hooks {
+        if live || tool_only || tool_ready {
             for cap in svc.contract.surface() {
                 let name = cap.name.as_str();
-                if list_stopped_hooks && !svc.capability_hooks.contains_key(name) {
+                if tool_ready && !svc.capability_hooks.contains_key(name) {
                     continue;
                 }
                 let description = if cap.desc.is_empty() {

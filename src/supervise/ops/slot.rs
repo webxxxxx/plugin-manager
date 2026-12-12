@@ -130,12 +130,11 @@ pub(crate) struct Slot {
     contract: Option<Contract>,
     /// Capabilities answered by a one-shot action instead of the channel (#342).
     capability_hooks: std::collections::BTreeMap<String, Hook>,
-    /// Hook calls in flight. Bounded: each call is a process, so an unbounded
-    /// fan-out would fork the host to death. The counter is the status readout;
-    /// [`HookLane`] enforces the limit and the serial queue.
+    /// 在飞的 hook 调用。有界：每次调用一个进程，无界 fan-out 会把宿主 fork 死。
+    /// 这个计数器只作状态读数；上限和串行队列由 [`HookLane`] 执行。
     hook_calls: Arc<std::sync::atomic::AtomicUsize>,
-    /// One lane per slot: a `concurrent: false` package runs one hook process
-    /// at a time, everything else up to [`crate::supervise::ops::hook_lane::PARALLEL`].
+    /// 每个槽一条 lane：`concurrent: false` 的包同一时刻只跑一个 hook 进程，
+    /// 其余最多 [`crate::supervise::ops::hook_lane::PARALLEL`] 个。
     hook_lane: Arc<crate::supervise::ops::hook_lane::HookLane>,
     /// Default timeout for a call that does not carry its own.
     call_timeout: std::time::Duration,
@@ -180,6 +179,25 @@ impl Drop for Slot {
     }
 }
 
+/// 给一个槽建 hook lane：每条 lane 的 launcher 起一条短命线程，线程里跑一次
+/// hook 进程。`set_exec` 在 `concurrent` 变化时用同一个工厂重建。
+fn make_hook_lane(
+    id: &str,
+    concurrent: bool,
+    limits: Arc<crate::platform::limits::Limits>,
+) -> Arc<crate::supervise::ops::hook_lane::HookLane> {
+    let id = id.to_string();
+    crate::supervise::ops::hook_lane::HookLane::for_policy(concurrent, move |task| {
+        let spawned = std::thread::Builder::new()
+            .name(format!("svcd-{}-call", id))
+            .stack_size(crate::platform::host::threads::io_stack(&limits))
+            .spawn(move || task.run());
+        if let Err(error) = spawned {
+            error!("{}: cannot start a worker for a hook call: {}", id, error);
+        }
+    })
+}
+
 impl Slot {
     pub(crate) fn new(
         id: String,
@@ -191,23 +209,7 @@ impl Slot {
     ) -> Self {
         let (request_tx, request_rx) = mpsc::sync_channel(CALL_QUEUE);
         let (bridge_reply_tx, bridge_reply_rx) = mpsc::sync_channel(BRIDGE_QUEUE);
-        let lane_id = id.clone();
-        let lane_limits = limits.clone();
-        let hook_lane = crate::supervise::ops::hook_lane::HookLane::for_policy(
-            exec.modes.concurrent,
-            move |task| {
-                let spawned = std::thread::Builder::new()
-                    .name(format!("svcd-{}-call", lane_id))
-                    .stack_size(crate::platform::host::threads::io_stack(&lane_limits))
-                    .spawn(move || task.run());
-                if let Err(error) = spawned {
-                    error!(
-                        "{}: cannot start a worker for a hook call: {}",
-                        lane_id, error
-                    );
-                }
-            },
-        );
+        let hook_lane = make_hook_lane(&id, exec.modes.concurrent, limits.clone());
         Slot {
             id,
             plugin_dir: None,
@@ -293,7 +295,15 @@ impl Slot {
     }
 
     pub(crate) fn set_exec(&mut self, exec: Exec) {
+        // `concurrent` 是策略，不是进程参数；重装/热更新换了策略就换 lane，
+        // 否则旧上限会一直跟到这个 slot 结束。
+        let rebuild = self.exec.modes.concurrent != exec.modes.concurrent;
+        let lane =
+            rebuild.then(|| make_hook_lane(&self.id, exec.modes.concurrent, self.limits.clone()));
         self.exec = exec;
+        if let Some(lane) = lane {
+            self.hook_lane = lane;
+        }
     }
 
     pub(crate) fn set_lifecycle(&mut self, lifecycle: Option<Lifecycle>) {

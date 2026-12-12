@@ -68,9 +68,8 @@ impl Daemon {
                         status
                     })
                     .collect();
-                // A tool-only package has no service state, but it is still an
-                // installed plugin the console must show (and switch on/off),
-                // so it rides in its own inventory instead of `services`.
+                // 工具型包没有服务状态，但它仍是已安装的插件，控制台要显示、
+                // 也要能开关，所以放自己的 `packages` 清单，不进 `services`。
                 let packages: Vec<Value> = self
                     .host
                     .packages(now)

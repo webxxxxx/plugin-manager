@@ -59,10 +59,9 @@ pub(crate) struct Supervisor {
     pub(crate) stats: StatsLog,
     /// Inbound `svcd.call` requests (#618). Slots push, the daemon drains.
     bridge_rx: std::sync::mpsc::Receiver<crate::supervise::ops::slot::BridgeCall>,
-    /// One concurrency lane per tool-only package (#624): counts in-flight hook
-    /// processes and holds the serial queue for `concurrent: false`. Shared by
-    /// the daemon's `tools/call` path and the flow engine, so a package has one
-    /// ceiling no matter which face called it.
+    /// 每个工具型包一条并发 lane（#624）：数在飞的 hook 进程，并持有
+    /// `concurrent: false` 的串行队列。daemon 的 `tools/call` 和 flow 引擎共用它，
+    /// 所以同一个包不管从哪个面调用都只有一个上限。
     hook_lanes: std::collections::HashMap<String, Arc<crate::supervise::ops::hook_lane::HookLane>>,
 }
 
@@ -137,17 +136,16 @@ impl Supervisor {
         }
     }
 
-    /// Drop a package's lane when the package leaves the registry. In-flight
-    /// calls keep their `Arc` and finish; a later reinstall starts a new lane
-    /// with the new `concurrent` policy.
+    /// 包离开注册表时丢掉它的 lane。在飞调用持有 `Arc`，正常完成；之后重装会用
+    /// 新的 `concurrent` 策略重新建 lane。
     pub(crate) fn drop_hook_lane(&mut self, id: &str) {
         self.hook_lanes.remove(id);
     }
 
-    /// The concurrency lane for one tool-only package, created on first use.    ///
-    /// The launcher is captured at creation: both callers (the daemon's
-    /// `tools/call` path and the flow engine) hand tasks to the same host
-    /// blocking pool, so the first one wins and later callers reuse it.
+    /// 一个工具型包的并发 lane，首次使用时创建。
+    ///
+    /// launcher 在创建时捕获：两个调用方（daemon 的 `tools/call` 和 flow 引擎）
+    /// 都把任务交给同一个宿主阻塞池，所以先到者建好，后来者复用。
     pub(crate) fn hook_lane(
         &mut self,
         id: &str,
@@ -215,9 +213,8 @@ impl Supervisor {
         self.registry
             .insert_or_replace(service.clone())
             .map_err(|detail| Problem::Conflict.error(detail))?;
-        // A reinstall may change `concurrent`; the old lane's policy must not
-        // outlive the package that declared it. In-flight calls keep their Arc
-        // and finish normally; later calls use the new lane.
+        // 重装可能改 `concurrent`；旧 lane 的策略不能活得比声明它的包更久。
+        // 在飞调用持有 Arc，正常完成；之后的调用用新 lane。
         self.hook_lanes.remove(&service.id);
         if !running {
             self.slots.remove(&service.id);
@@ -597,12 +594,11 @@ impl Supervisor {
             .collect()
     }
 
-    /// Installed tool-only packages, as a second inventory beside [`statuses`].
+    /// 已安装的工具型包，作为 [`statuses`] 旁边的第二份清单。
     ///
-    /// They have no service state, but the console still has to show them as
-    /// installed and let the operator switch them on or off. Keeping them out of
-    /// `statuses` is what keeps `svc list` a service list; this method is the
-    /// other projection, for surfaces that list packages.
+    /// 它们没有服务状态，但控制台仍要把它们显示为已安装，并允许操作员开关。
+    /// 把它们挡在 `statuses` 外，`svc list` 才仍是服务列表；这个方法给“列包”
+    /// 的出口用。
     pub(crate) fn packages(&self, now: Now) -> Vec<Status> {
         self.registry
             .values()

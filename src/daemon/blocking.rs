@@ -281,25 +281,11 @@ impl<T: Send + 'static> BoundedPool<T> {
 
     /// 非阻塞提交。队列满/池关闭时把任务原样退回，调用方仍能回包。
     pub(super) fn submit(&self, item: T) -> Result<(), (Busy, T)> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err((Busy::Closed, item));
-        }
-        let (lock, cvar) = &*self.shared;
-        let mut queue = lock.lock().expect("host blocking queue");
-        if queue.closed {
-            return Err((Busy::Closed, item));
-        }
-        if queue.items.len() >= self.capacity {
-            return Err((Busy::QueueFull, item));
-        }
-        queue.items.push_back(item);
-        cvar.notify_one();
-        Ok(())
+        enqueue(&self.shared, self.capacity, item)
     }
 
-    /// A submit-only view for a worker that outlives the `Daemon` struct borrow:
-    /// the per-service hook lane owns one and can keep submitting after the
-    /// event loop moved on. Closing the pool is still visible through the queue.
+    /// 给活过 `Daemon` 借用期的 worker 一个只提交的视图：per-service hook lane
+    /// 持有它，事件循环走开之后仍能继续投递。池关闭通过队列可见。
     pub(super) fn handle(&self) -> PoolHandle<T> {
         PoolHandle {
             shared: self.shared.clone(),
@@ -352,8 +338,8 @@ fn worker<T: Send + 'static>(
     }
 }
 
-/// A cloneable submit side of [`BoundedPool`], for callers that cannot keep the
-/// pool itself (the daemon's per-service hook lane).
+/// [`BoundedPool`] 的可克隆提交侧：调用方留不住池本身时（per-service hook lane）
+/// 用它继续投递。
 pub(super) struct PoolHandle<T: Send + 'static> {
     shared: Arc<(Mutex<Queue<T>>, Condvar)>,
     capacity: usize,
@@ -361,18 +347,27 @@ pub(super) struct PoolHandle<T: Send + 'static> {
 
 impl<T: Send + 'static> PoolHandle<T> {
     pub(super) fn submit(&self, item: T) -> Result<(), (Busy, T)> {
-        let (lock, cvar) = &*self.shared;
-        let mut queue = lock.lock().expect("host blocking queue");
-        if queue.closed {
-            return Err((Busy::Closed, item));
-        }
-        if queue.items.len() >= self.capacity {
-            return Err((Busy::QueueFull, item));
-        }
-        queue.items.push_back(item);
-        cvar.notify_one();
-        Ok(())
+        enqueue(&self.shared, self.capacity, item)
     }
+}
+
+/// 两个提交入口共用的一次入队：先看关闭，再看容量，最后推进 FIFO 并唤醒一个 worker。
+fn enqueue<T: Send + 'static>(
+    shared: &Arc<(Mutex<Queue<T>>, Condvar)>,
+    capacity: usize,
+    item: T,
+) -> Result<(), (Busy, T)> {
+    let (lock, cvar) = &**shared;
+    let mut queue = lock.lock().expect("host blocking queue");
+    if queue.closed {
+        return Err((Busy::Closed, item));
+    }
+    if queue.items.len() >= capacity {
+        return Err((Busy::QueueFull, item));
+    }
+    queue.items.push_back(item);
+    cvar.notify_one();
+    Ok(())
 }
 
 /// 池任务：纯 I/O 命令直接回包；异步命令的一段把结果送回事件循环。
@@ -570,17 +565,26 @@ fn run_work(work: Work) {
     reply.send(rpc::to_line(&super::driver::stamp_call(response, call)));
 }
 
-/// Submit one tool-only hook task (#624). A full or closing pool answers the
-/// caller with a classified `Busy` failure instead of dropping its sink; the
-/// queue itself never grows past its fixed bound.
-#[cfg(test)]
-pub(super) fn submit_hook(pool: &BoundedPool<HostTask>, task: Box<HookTask>) {
-    match pool.submit(HostTask::Hook(*task)) {
+/// 把一笔 hook 任务投进池的 launcher；hook lane 第一次创建时拿它当“在哪跑”的
+/// 决策。池满/关闭时把任务原样退回并答复调用方，不丢 sink。
+pub(super) fn hook_lane_launcher(
+    pool: PoolHandle<HostTask>,
+) -> impl Fn(crate::supervise::ops::slot::HookTask) + Send + Sync + 'static {
+    move |task| match pool.submit(HostTask::Hook(task)) {
         Ok(()) => {}
-        // The refusal hands the whole task back, so the caller is still
-        // answerable. This helper only ever submits a hook.
         Err((busy, HostTask::Hook(task))) => task.answer(hook_busy(busy)),
+        // 这里只投 `Hook`；别的变体出现就是 bug，丢掉也没有调用方可答复。
         Err((_, _)) => {}
+    }
+}
+
+/// 把任务交给 lane；lane 满了才答复 `Busy`，否则由 lane 负责排队/启动。
+pub(super) fn submit_to_hook_lane(
+    lane: &Arc<crate::supervise::ops::hook_lane::HookLane>,
+    task: Box<crate::supervise::ops::slot::HookTask>,
+) {
+    if let Err((_, task)) = lane.submit(*task) {
+        task.answer(hook_busy(Busy::QueueFull));
     }
 }
 
@@ -622,6 +626,15 @@ mod tests {
     use super::*;
 
     type TestTask = Box<dyn FnOnce() + Send + 'static>;
+
+    /// 池满/关闭时 hook 仍要答复调用方（#624）；只给测试用，不进生产代码。
+    fn submit_hook(pool: &BoundedPool<HostTask>, task: Box<HookTask>) {
+        match pool.submit(HostTask::Hook(*task)) {
+            Ok(()) => {}
+            Err((busy, HostTask::Hook(task))) => task.answer(hook_busy(busy)),
+            Err((_, _)) => {}
+        }
+    }
 
     fn accept<T>(result: Result<(), (Busy, T)>) {
         match result {

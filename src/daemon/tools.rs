@@ -111,7 +111,7 @@ impl Daemon {
             return;
         }
 
-        let Some((service_id, mut capability)) = name.split_once('.') else {
+        let Some((service_id, capability)) = name.split_once('.') else {
             send(&reply, unknown_tool(&id, &name, call));
             return;
         };
@@ -119,50 +119,16 @@ impl Daemon {
             send(&reply, unknown_tool(&id, &name, call));
             return;
         };
-        // A strict one-shot alias: `<id>.tool.<capability>`. It is deliberately
-        // not listed in `tools/list` (the plain name already uses the hook while
-        // the service is stopped), and it is only valid when the package declared
-        // `tool` and the capability has a hook. Its promise is "do not touch the
-        // service": if the service owns the data (anything but Stopped), the call
-        // fails and names the two ways out instead of racing a second process.
-        if service
-            .contract
-            .capability(&CapabilityName::new(capability))
-            .is_none()
-        {
-            if let Some(inner) = capability.strip_prefix("tool.") {
-                let tool_declared = service.exec.as_ref().is_some_and(|exec| exec.modes.tool);
-                if tool_declared && service.capability_hooks.contains_key(inner) {
-                    let state = self
-                        .host
-                        .status_for_id(service_id, clock.now())
-                        .map(|status| status.summary.state)
-                        .unwrap_or(crate::kernel::registry::State::Stopped);
-                    if state != crate::kernel::registry::State::Stopped {
-                        send(
-                            &reply,
-                            mcp_tools::tool_error(
-                                id,
-                                &format!(
-                                    "service {} is {}; tool mode requires it stopped: call \
-                                     svc.stop {}, then {}.tool.{}; or call {}.{}",
-                                    service_id,
-                                    state.as_str(),
-                                    service_id,
-                                    service_id,
-                                    inner,
-                                    service_id,
-                                    inner
-                                ),
-                                call,
-                            ),
-                        );
-                        return;
-                    }
-                    capability = inner;
+        // 严格别名（`<id>.tool.<cap>`）的解析与“服务是否已停”的判定都在
+        // supervise 层；装配点只投影结果，不再读运行状态。
+        let capability =
+            match invoke::resolve_tool_alias(&self.host, service, capability, clock.now()) {
+                invoke::ToolAlias::Plain(name) | invoke::ToolAlias::Tool(name) => name,
+                invoke::ToolAlias::Refused(failure) => {
+                    send(&reply, mcp_tools::tool_error(id, &failure.detail, call));
+                    return;
                 }
-            }
-        }
+            };
         // A service is callable when its contract declares the capability and
         // the assembly point knows how to reach it. `svc` is builtin and has no
         // supervised process; a tool-only package (plugin or core) has no slot
@@ -248,11 +214,7 @@ impl Daemon {
             Outcome::SlotFailed(failure) => {
                 reply.send(mcp_tools::project_slot_outcome(id, Err(failure), call))
             }
-            Outcome::ToolHook {
-                id: service_id,
-                concurrent,
-                task,
-            } => self.submit_hook(&service_id, concurrent, task),
+            Outcome::ToolHook(hook) => self.submit_hook(&hook.id, hook.concurrent, hook.task),
             Outcome::Disabled(failure) => {
                 reply.send(mcp_tools::project_slot_outcome(id, Err(failure), call))
             }

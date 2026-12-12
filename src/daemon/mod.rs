@@ -247,35 +247,20 @@ impl Daemon {
         call
     }
 
-    /// Run one tool-only capability hook on the host's bounded blocking pool
-    /// (#624). A full or closing pool answers the caller with a classified
-    /// `Busy` failure; the queue never grows past its fixed bound.
+    /// 把一个 tool-only 能力 hook 交给宿主的阻塞池（#624）。池满/关闭时用
+    /// 归好类的 `Busy` 答复调用方；队列不会越过固定上限。
     ///
-    /// The package's lane sits in front of the pool: it enforces the per-package
-    /// ceiling and the `concurrent: false` serial queue before a task reaches
-    /// the shared pool at all. The lane's launcher owns the pool handle, so the
-    /// completion can start the next waiter without the daemon event loop.
+    /// 包的 lane 在池前面：它先执行 per-package 上限和 `concurrent: false` 的
+    /// 串行排队，任务才会进共享池。lane 的 launcher 持有池 handle，所以完成时
+    /// 能直接启动下一个等待者，不必经过 daemon 事件循环。
     pub(super) fn submit_hook(
         &mut self,
         id: &str,
         concurrent: bool,
         task: Box<crate::supervise::ops::slot::HookTask>,
     ) {
-        let pool = self.blocking.handle();
-        let lane = self.host.hook_lane(id, concurrent, move |task| {
-            match pool.submit(blocking::HostTask::Hook(task)) {
-                Ok(()) => {}
-                Err((busy, blocking::HostTask::Hook(task))) => {
-                    task.answer(blocking::hook_busy(busy));
-                }
-                // Only `Hook` is submitted here; another variant would be a bug,
-                // and dropping it answers nobody. Keep the arm so the match stays
-                // exhaustive.
-                Err((_, _)) => {}
-            }
-        });
-        if let Err((_, task)) = lane.submit(*task) {
-            task.answer(blocking::hook_busy(blocking::Busy::QueueFull));
-        }
+        let launcher = blocking::hook_lane_launcher(self.blocking.handle());
+        let lane = self.host.hook_lane(id, concurrent, launcher);
+        blocking::submit_to_hook_lane(&lane, task);
     }
 }

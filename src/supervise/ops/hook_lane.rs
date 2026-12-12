@@ -1,40 +1,35 @@
-//! Per-service concurrency lane for hook calls.
+//! 每个服务一条的 hook 并发 lane。
 //!
-//! Every hook call is already one short-lived process; what this lane decides is
-//! how many of those processes may exist at once for one package, and what a
-//! call does when the lane is full.
+//! 每次 hook 调用本来就是一个短命进程；lane 只决定一个包同一时刻能有多少个
+//! 这样的进程，以及满了之后调用怎么办。
 //!
-//! - `concurrent` (the default) allows up to [`PARALLEL`] in flight; the next
-//!   one is refused with `Busy` (backpressure, not a queue).
-//! - `concurrent: false` allows one; the rest wait in a bounded FIFO
-//!   (`SERIAL_QUEUE` deep) and run in turn. This is the shape a package declares
-//!   when its hook processes share files or configuration and must not overlap.
+//! - `concurrent`（默认）最多 [`PARALLEL`] 个在飞；下一个直接回 `Busy`
+//!   （背压，不排队）。
+//! - `concurrent: false` 只允许一个；其余进有界 FIFO（`SERIAL_QUEUE` 深），
+//!   轮流跑。包的 hook 进程共享文件/配置、不能重叠时用这个形状。
 //!
-//! A queue entry is a [`HookTask`] whose caller budget started when the task was
-//! built: waiting in the lane counts against the caller's timeout, and a task
-//! that is already past its deadline answers `Timeout` without spawning. The
-//! lane never holds a pool worker while it waits: the next task is launched only
-//! when the previous one answers.
+//! 队列里放的是 [`HookTask`]，调用预算在任务构造时就开始了：在 lane 里等待
+//! 也算进调用方的超时；已过期的任务直接答 `Timeout`，不 spawn。lane 等待时
+//! 不占池 worker：只有前一个任务答复了，才启动下一个。
 //!
-//! The completion is observed by wrapping the task's reply sink. The wrapper
-//! holds a [`Weak`] reference, so a dropped lane does not keep itself alive
-//! through its own queued tasks.
+//! 完成是通过包一层任务的 reply sink 观察的；包装只持有 [`Weak`]，所以 lane
+//! 被丢弃时不会因为自己的排队任务而自我引用。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::supervise::ops::slot::HookTask;
 
-/// How many hook processes one package may have in flight by default.
+/// 一个包默认最多有多少个 hook 进程在飞。
 ///
-/// Four is the historical hook ceiling (#342's `MAX_HOOK_CALLS`); keeping it
-/// here means a tool-only package and a stopped service share one number.
+/// 4 是 #342 的历史上限（`MAX_HOOK_CALLS`）；放在这里意味着工具型包和停着的
+/// 服务共用同一个数。
 pub(crate) const PARALLEL: usize = 4;
 
-/// How many calls a `concurrent: false` package may have waiting in turn.
+/// `concurrent: false` 的包最多能有多少个调用排队等轮到自己。
 pub(crate) const SERIAL_QUEUE: usize = 16;
 
-/// A lane that is at its limit and has no room to queue.
+/// lane 已满、也没有排队余量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Full;
 
@@ -43,9 +38,8 @@ struct LaneState {
     waiting: VecDeque<HookTask>,
 }
 
-/// The launcher owns the "where does a task run" decision: a slot spawns a
-/// short-lived thread, a tool-only package hands the task to the daemon's
-/// blocking pool. The lane only counts and orders.
+/// launcher 负责“任务在哪跑”：槽起一条短命线程，工具型包把任务交给 daemon 的
+/// 阻塞池。lane 只负责计数和排序。
 type Launch = Box<dyn Fn(HookTask) + Send + Sync>;
 
 pub(crate) struct HookLane {
@@ -72,7 +66,7 @@ impl HookLane {
         })
     }
 
-    /// A lane shaped by the package's `concurrent` declaration.
+    /// 按包的 `concurrent` 声明建 lane。
     pub(crate) fn for_policy(
         concurrent: bool,
         launch: impl Fn(HookTask) + Send + Sync + 'static,
@@ -84,8 +78,8 @@ impl HookLane {
         }
     }
 
-    /// Take one task. On `Err` the task was never counted and is handed back so
-    /// the caller can answer it; on `Ok` the lane owns it until it answers.
+    /// 收一个任务。`Err` 时任务从未计数、原样退回，调用方还能答复；`Ok` 时
+    /// lane 接管它，直到它答复。
     pub(crate) fn submit(self: &Arc<Self>, task: HookTask) -> Result<(), (Full, HookTask)> {
         let mut state = self.state.lock().expect("hook lane");
         if state.running < self.max {
@@ -95,7 +89,7 @@ impl HookLane {
             return Ok(());
         }
         if state.waiting.len() < self.queue {
-            // Not counted yet: `finish` counts it when it leaves the queue.
+            // 先不计数：等它离开队列时由 `finish` 计数。
             state.waiting.push_back(task);
             return Ok(());
         }
@@ -103,7 +97,7 @@ impl HookLane {
         Err((Full, task))
     }
 
-    /// One task answered: free its unit and start the next waiter, if any.
+    /// 一个任务答复了：释放它的名额，并启动下一个等待者（如果有）。
     fn finish(self: &Arc<Self>) {
         let next = {
             let mut state = self.state.lock().expect("hook lane");
@@ -121,9 +115,8 @@ impl HookLane {
         }
     }
 
-    /// Wrap the task's sink so its answer frees the lane *before* the caller's
-    /// sink runs: a caller that immediately issues the next call already sees
-    /// the unit back (#362).
+    /// 包一层任务的 sink，让它在调用方 sink 运行**之前**释放 lane 名额：
+    /// 调用方紧接着发下一次调用时，名额已经回来了（#362）。
     fn launch_with_release(self: &Arc<Self>, task: HookTask) {
         let lane: Weak<HookLane> = Arc::downgrade(self);
         let task = task.map_sink(move |sink| {
@@ -141,11 +134,12 @@ impl HookLane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::contract::Invocation;
-    use crate::kernel::contract::ReplySink;
+    use crate::kernel::contract::{Invocation, Reply, ReplySink};
+    use crate::kernel::failure::{Class, Failure};
     use crate::kernel::registry::Hook;
     use crate::supervise::ops::slot::HookCall;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::Duration;
 
     fn task(id: &str, done: Arc<AtomicUsize>) -> HookTask {
@@ -189,11 +183,98 @@ mod tests {
         }
         assert_eq!(lane.state.lock().unwrap().running, 1);
         assert_eq!(lane.state.lock().unwrap().waiting.len(), 2);
-        // Answer the first task; the lane starts exactly one waiter.
+        // 答复第一个任务；lane 恰好启动一个等待者。
         let first = wake.lock().unwrap().pop().unwrap();
         first.run();
         assert_eq!(lane.state.lock().unwrap().running, 1);
         assert_eq!(lane.state.lock().unwrap().waiting.len(), 1);
+    }
+
+    fn task_channel(
+        id: &str,
+        timeout: Duration,
+        cancelled: bool,
+        tx: mpsc::Sender<Result<Reply, Failure>>,
+    ) -> HookTask {
+        let hook = Hook {
+            path: "/bin/true".into(),
+            args: Vec::new(),
+            env: Default::default(),
+            timeout_ms: 60_000,
+            interpreter: None,
+        };
+        let invocation = Invocation::new("echo", serde_json::Value::Null, timeout);
+        if cancelled {
+            invocation.cancel.cancel();
+        }
+        let call = HookCall::new(
+            id,
+            hook,
+            invocation,
+            timeout,
+            std::sync::Arc::new(crate::platform::paths::Paths::under(
+                &std::env::temp_dir().join("svcd-hook-lane-deadline"),
+            )),
+            None,
+            None,
+            None,
+            crate::platform::test_support::limits(),
+            1024,
+        );
+        let sink: ReplySink = Box::new(move |outcome| {
+            let _ = tx.send(outcome);
+        });
+        HookTask::new(call, sink)
+    }
+
+    #[test]
+    fn a_queued_task_past_its_deadline_answers_timeout_without_spawning() {
+        let wake: Arc<Mutex<Vec<HookTask>>> = Arc::new(Mutex::new(Vec::new()));
+        let held = wake.clone();
+        let lane = HookLane::new(1, 1, move |task| held.lock().expect("wake").push(task));
+        let (first_tx, _first_rx) = mpsc::channel();
+        let (second_tx, second_rx) = mpsc::channel();
+        lane.submit(task_channel("a", Duration::from_secs(5), false, first_tx))
+            .unwrap_or_else(|_| panic!("first"));
+        lane.submit(task_channel(
+            "b",
+            Duration::from_millis(20),
+            false,
+            second_tx,
+        ))
+        .unwrap_or_else(|_| panic!("queued"));
+        std::thread::sleep(Duration::from_millis(60));
+        let first = wake.lock().expect("wake").pop().expect("first");
+        first.run();
+        let second = wake.lock().expect("wake").pop().expect("second");
+        second.run();
+        let failure = second_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the queued task answers")
+            .expect_err("a missed deadline must fail");
+        assert_eq!(failure.class, Class::Timeout);
+    }
+
+    #[test]
+    fn a_queued_cancelled_task_answers_cancelled_without_spawning() {
+        let wake: Arc<Mutex<Vec<HookTask>>> = Arc::new(Mutex::new(Vec::new()));
+        let held = wake.clone();
+        let lane = HookLane::new(1, 1, move |task| held.lock().expect("wake").push(task));
+        let (first_tx, _first_rx) = mpsc::channel();
+        let (second_tx, second_rx) = mpsc::channel();
+        lane.submit(task_channel("a", Duration::from_secs(5), false, first_tx))
+            .unwrap_or_else(|_| panic!("first"));
+        lane.submit(task_channel("b", Duration::from_secs(5), true, second_tx))
+            .unwrap_or_else(|_| panic!("queued"));
+        let first = wake.lock().expect("wake").pop().expect("first");
+        first.run();
+        let second = wake.lock().expect("wake").pop().expect("second");
+        second.run();
+        let failure = second_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the queued task answers")
+            .expect_err("a cancelled task must fail");
+        assert_eq!(failure.class, Class::Cancelled);
     }
 
     #[test]
