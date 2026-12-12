@@ -3,10 +3,10 @@
 //! 每次 hook 调用本来就是一个短命进程；lane 只决定一个包同一时刻能有多少个
 //! 这样的进程，以及满了之后调用怎么办。
 //!
-//! - `concurrent`（默认）最多 [`PARALLEL`] 个在飞；下一个直接回 `Busy`
-//!   （背压，不排队）。
-//! - `concurrent: false` 只允许一个；其余进有界 FIFO（`SERIAL_QUEUE` 深），
-//!   轮流跑。包的 hook 进程共享文件/配置、不能重叠时用这个形状。
+//! - `concurrent`（默认）最多「包的 hook 并行上限」个在飞（`svcd.conf` 的
+//!   `hook_parallel`，默认 4）；下一个直接回 `Busy`（背压，不排队）。
+//! - `concurrent: false` 只允许一个；其余进有界 FIFO（`hook_queue` 深，
+//!   默认 16），轮流跑。包的 hook 进程共享文件/配置、不能重叠时用这个形状。
 //!
 //! 队列里放的是 [`HookTask`]，调用预算在任务构造时就开始了：在 lane 里等待
 //! 也算进调用方的超时；已过期的任务直接答 `Timeout`，不 spawn。lane 等待时
@@ -19,15 +19,6 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::supervise::ops::slot::HookTask;
-
-/// 一个包默认最多有多少个 hook 进程在飞。
-///
-/// 4 是 #342 的历史上限（`MAX_HOOK_CALLS`）；放在这里意味着工具型包和停着的
-/// 服务共用同一个数。
-pub(crate) const PARALLEL: usize = 4;
-
-/// `concurrent: false` 的包最多能有多少个调用排队等轮到自己。
-pub(crate) const SERIAL_QUEUE: usize = 16;
 
 /// lane 已满、也没有排队余量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,15 +57,18 @@ impl HookLane {
         })
     }
 
-    /// 按包的 `concurrent` 声明建 lane。
+    /// 按包的 `concurrent` 声明建 lane。`parallel` 是配置里的 `hook_parallel`，
+    /// 只对并行包有效；`queue` 是串行包的排队深度（`hook_queue`），并行包不用。
     pub(crate) fn for_policy(
         concurrent: bool,
+        parallel: usize,
+        queue: usize,
         launch: impl Fn(HookTask) + Send + Sync + 'static,
     ) -> Arc<HookLane> {
         if concurrent {
-            HookLane::new(PARALLEL, 0, launch)
+            HookLane::new(parallel, 0, launch)
         } else {
-            HookLane::new(1, SERIAL_QUEUE, launch)
+            HookLane::new(1, queue, launch)
         }
     }
 
@@ -186,6 +180,45 @@ mod tests {
         // 答复第一个任务；lane 恰好启动一个等待者。
         let first = wake.lock().unwrap().pop().unwrap();
         first.run();
+        assert_eq!(lane.state.lock().unwrap().running, 1);
+        assert_eq!(lane.state.lock().unwrap().waiting.len(), 1);
+    }
+
+    #[test]
+    fn a_parallel_lane_follows_the_configured_cap() {
+        let done = Arc::new(AtomicUsize::new(0));
+        let wake: Arc<Mutex<Vec<HookTask>>> = Arc::new(Mutex::new(Vec::new()));
+        let held = wake.clone();
+        let lane = HookLane::for_policy(true, 2, 0, move |task| {
+            held.lock().expect("wake").push(task)
+        });
+        lane.submit(task("a", done.clone()))
+            .unwrap_or_else(|_| panic!("a"));
+        lane.submit(task("b", done.clone()))
+            .unwrap_or_else(|_| panic!("b"));
+        let (full, _) = lane
+            .submit(task("c", done.clone()))
+            .expect_err("cap is two");
+        assert_eq!(full, Full);
+        assert_eq!(lane.state.lock().unwrap().running, 2);
+    }
+
+    #[test]
+    fn a_serial_lane_follows_the_configured_queue() {
+        let done = Arc::new(AtomicUsize::new(0));
+        let wake: Arc<Mutex<Vec<HookTask>>> = Arc::new(Mutex::new(Vec::new()));
+        let held = wake.clone();
+        let lane = HookLane::for_policy(false, 4, 1, move |task| {
+            held.lock().expect("wake").push(task)
+        });
+        lane.submit(task("a", done.clone()))
+            .unwrap_or_else(|_| panic!("a"));
+        lane.submit(task("b", done.clone()))
+            .unwrap_or_else(|_| panic!("b waits"));
+        let (full, _) = lane
+            .submit(task("c", done.clone()))
+            .expect_err("queue is one");
+        assert_eq!(full, Full);
         assert_eq!(lane.state.lock().unwrap().running, 1);
         assert_eq!(lane.state.lock().unwrap().waiting.len(), 1);
     }

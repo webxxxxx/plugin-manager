@@ -45,6 +45,12 @@ pub struct Limits {
     pub io_stack_bytes: usize,
     #[cfg_attr(not(unix), allow(dead_code))]
     pub blocking_threads: usize,
+    /// 一个包同时最多跑几个 hook 进程（`concurrent: true` 时）。`concurrent:
+    /// false` 的包固定串行；默认 4，夹在 1..32（`hook_parallel`）。
+    pub hook_parallel: usize,
+    /// `concurrent: false` 的包最多能排多少个调用等轮到自己（`hook_queue`）。
+    /// 默认 16，夹在 1..1024；串行包本身仍然一次只跑一个。
+    pub hook_queue: usize,
     pub max_body: u64,
     pub max_json_body: u64,
     pub max_complete_body: u64,

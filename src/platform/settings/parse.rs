@@ -231,6 +231,10 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                 // 与 README / 示例一致：超出 1..8 的值被 clamp，而不是拒绝启动。
                 settings.host_blocking_threads = Some(threads.clamp(1, 8));
             }
+            "hook_parallel" => {
+                settings.hook_parallel = Some(parse_usize(value, "hook_parallel", index)?)
+            }
+            "hook_queue" => settings.hook_queue = Some(parse_usize(value, "hook_queue", index)?),
             "watchdog" => {
                 settings.watchdog = Some(parse_bool(value).ok_or_else(|| {
                     format!(

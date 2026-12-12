@@ -267,6 +267,15 @@ pub(super) const BLOCKING_THREADS: KeySpec = KeySpec::fixed(
 // 是实测事实，形状给的 4/8/16 只是小机器上的猜测。
 .capacity(Capacity::Cores);
 
+/// 一个包同时最多能跑几个 hook 进程。4 是 #342 的历史上限（`MAX_HOOK_CALLS`），
+/// 工具型包和停着的双模式包共用这个数。hook 是短命进程，数量不随内存预算缩放；
+/// 上限与阻塞池一致，避免一个包把整台小机器变成进程农场。
+pub(super) const HOOK_PARALLEL: KeySpec = KeySpec::fixed("hook_parallel", 1, 32, [4, 4, 4]);
+
+/// `concurrent: false` 的包在 lane 里最多排多少个调用。它不是并行度，只控制
+/// 等待队列深度；满了直接回 `Busy`（背压），所以仍然是有界队列。默认 16。
+pub(super) const HOOK_QUEUE: KeySpec = KeySpec::fixed("hook_queue", 1, 1024, [16, 16, 16]);
+
 /// Jobs the blocking pool may queue. The solved default is the smaller of the
 /// connection count and 256; the invariant needs no term for it because a
 /// queued job belongs to an already-admitted connection and its body was

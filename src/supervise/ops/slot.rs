@@ -187,15 +187,22 @@ fn make_hook_lane(
     limits: Arc<crate::platform::limits::Limits>,
 ) -> Arc<crate::supervise::ops::hook_lane::HookLane> {
     let id = id.to_string();
-    crate::supervise::ops::hook_lane::HookLane::for_policy(concurrent, move |task| {
-        let spawned = std::thread::Builder::new()
-            .name(format!("svcd-{}-call", id))
-            .stack_size(crate::platform::host::threads::io_stack(&limits))
-            .spawn(move || task.run());
-        if let Err(error) = spawned {
-            error!("{}: cannot start a worker for a hook call: {}", id, error);
-        }
-    })
+    let parallel = limits.hook_parallel;
+    let queue = limits.hook_queue;
+    crate::supervise::ops::hook_lane::HookLane::for_policy(
+        concurrent,
+        parallel,
+        queue,
+        move |task| {
+            let spawned = std::thread::Builder::new()
+                .name(format!("svcd-{}-call", id))
+                .stack_size(crate::platform::host::threads::io_stack(&limits))
+                .spawn(move || task.run());
+            if let Err(error) = spawned {
+                error!("{}: cannot start a worker for a hook call: {}", id, error);
+            }
+        },
+    )
 }
 
 impl Slot {

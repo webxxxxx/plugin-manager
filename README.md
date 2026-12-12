@@ -293,6 +293,7 @@ cpu_budget_percent = 90
 | `workload` | edge 由预算派生；pc/server `interactive` | edge 上是形状，pc/server 上是模式（`interactive` / `streaming`）。 |
 | `cpu_budget_percent` | 0（不设限） | 本进程 CPU 份额；>0 时装平台硬限并在超限时拒绝新连接。 |
 | `blocking_threads` | edge 4/8/16；pc/server 按核数 | 阻塞池线程数（安装、上传、下载、API），夹 2..32。 |
+| `hook_parallel` / `hook_queue` | 4 / 16 | 同一个包同时最多跑几个一次性 hook 进程（夹 1..32）；`concurrent: false` 的包固定串行，`hook_queue` 是串行队列深度（夹 1..1024）。 |
 | `max_connections` / `max_streams` | 由预算解算 | 准入连接数（下限 8、上限 4096）与长连接 / 传输流上限。 |
 | `max_body_bytes` / `max_json_body_bytes` | 预算 1/8 与 1/2048 | 请求体在内存里的上限；分片清单也走 JSON 上限。 |
 | `max_complete_body_bytes` / `stream_buffer_bytes` | edge 64 KiB..2 MiB；pc/server 72/64 KiB、8/16 KiB | 每连接常驻请求体与输出缓冲水位。 |

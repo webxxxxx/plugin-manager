@@ -120,6 +120,12 @@ pub struct Settings {
     /// 宿主阻塞池的 worker 数（#551）：只跑不碰 Supervisor/Engine 的纯 I/O。
     /// 默认 tiny 1 条、其余 2 条，clamp 1..8；worker 空闲常驻，不做空闲销毁。
     pub host_blocking_threads: Option<usize>,
+    /// 一个包同时最多跑几个 hook 进程（#624）：`concurrent: false` 的包固定
+    /// 串行。默认 4，clamp 1..32；派生期越界会记一条 override 并回落到默认值。
+    pub hook_parallel: Option<usize>,
+    /// `concurrent: false` 的包最多能有多少个调用排队等轮到自己。默认 16，
+    /// clamp 1..1024；串行包本身仍然一次只跑一个。
+    pub hook_queue: Option<usize>,
     /// 看门狗采样线程（#551）：`on`/`off`。默认 tiny 关、其余开；关掉就
     /// 不 spawn 这条线程，事件循环的心跳照写，只是没人采样。
     pub watchdog: Option<bool>,
@@ -556,7 +562,7 @@ mod tests {
              transfer_timeout_secs = 120\n\
              control_timeout_secs = 30\n\
              default_timeout = 45000\n\
-             max_timeout = 450000\nhost_blocking_threads = 4\n",
+             max_timeout = 450000\nhost_blocking_threads = 4\nhook_parallel = 3\nhook_queue = 7\n",
             Path::new("/etc/svcd"),
         )
         .expect("parse");
@@ -571,6 +577,8 @@ mod tests {
         assert_eq!(settings.blocking_threads, Some(4));
         assert_eq!(settings.host_blocking_threads, Some(4));
         assert_eq!(settings.host_blocking_threads(Workload::Tiny), 4);
+        assert_eq!(settings.hook_parallel, Some(3));
+        assert_eq!(settings.hook_queue, Some(7));
         assert_eq!(settings.max_connections, Some(32));
         assert_eq!(settings.max_connections_per_ip, Some(8));
         assert_eq!(settings.max_subscriptions, Some(4));

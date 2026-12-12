@@ -143,6 +143,17 @@ pub fn config_text(limits: &Limits, report: &ResourceReport, settings: &Settings
     }
 
     out.push_str(&count_line(
+        "hook_parallel",
+        limits.hook_parallel as u64,
+        "per-package hook process cap (1..32); serial packages run one at a time",
+    ));
+    out.push_str(&count_line(
+        "hook_queue",
+        limits.hook_queue as u64,
+        "serial hook queue depth (1..1024); a full queue answers Busy",
+    ));
+
+    out.push_str(&count_line(
         "cpu_budget_percent",
         limits.cpu_budget_percent as u64,
         "0 disables the CPU governor; 1..100 caps this process with a kernel \
@@ -361,6 +372,14 @@ mod tests {
         );
         assert!(
             text.contains(&format!("blocking_queue = {}", limits.blocking_queue)),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("hook_parallel = {}", limits.hook_parallel)),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("hook_queue = {}", limits.hook_queue)),
             "{text}"
         );
     }

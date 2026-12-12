@@ -147,11 +147,13 @@ mod tests {
             // `max_package_bytes` is a policy cap the operator may raise (a
             // package over it can never be installed), not detail derived from
             // the memory budget (#290).
-            // One policy cap is an operator choice, not budget-derived detail:
-            // a package over `max_package_bytes` can never be installed (#290).
-            let policy_cap = matches!(entry.key, "max_package_bytes");
-            let derived = (entry.key.starts_with("max_") && !policy_cap)
-                || (entry.key.ends_with("_queue") && !policy_cap)
+            // Operator choices, not budget-derived detail: a package over
+            // `max_package_bytes` can never be installed (#290), and
+            // `hook_queue` is the serial hook lane's queue depth (#624), not a
+            // number the budget derivation produces.
+            let operator_choice = matches!(entry.key, "max_package_bytes" | "hook_queue");
+            let derived = (entry.key.starts_with("max_") && !operator_choice)
+                || (entry.key.ends_with("_queue") && !operator_choice)
                 || entry.key.ends_with("_stack_bytes")
                 || entry.key.starts_with("ws_inflight_");
             if derived {

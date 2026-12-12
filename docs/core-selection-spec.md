@@ -170,7 +170,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | `protocol` | int | 是 | 1 / 2 / 3；1 = 行分帧 JSON-RPC，2 = 长度前缀 JSON-RPC，3 = 多路复用帧（stream 0 是 JSON-RPC，stream 1..=0xFFFF_FFFE 是 raw 数据流，stream 0xFFFF_FFFF 是控制流）。不匹配安装拒绝、加载再检 |
 | `exec` | object | 是 | `{path, args?, env?, ready?, port?, probe_addr?}`；`ready` 默认 `notify`，可 `exec` 或 `port`；`port` 只在 `ready="port"` 时用，`probe_addr` 是探测地址（默认 `127.0.0.1`，必须是 IP） |
 | `modes` | [string] | 否 | 执行模式：`["service"]`（缺省，被监督服务）、`["tool"]`（工具型：装完即调，每次调用一个短命进程，不占监督槽、不进服务列表、不暴露 `<id>.start`）、`["service","tool"]`（双模式包：有服务与六态，每个一次性能力必须显式声明 `hook`，停着时普通名字走 hook、跑着时走通道）；非空、无重复，未知值拒绝。见 [ADR-0053](adr/0053-packages-run-as-services-or-tools.md) |
-| `concurrent` | bool | 否 | 同一包的 hook 调用能否并行；默认 `true`，`false` 时宿主对同一包串行并排队（排队计入调用预算）。它不是“不支持多进程”：每次调用仍是一个短命进程，`concurrent` 描述共享文件/配置的安全约束，不是吞吐承诺。只对声明了 `hook` 的包有意义 |
+| `concurrent` | bool | 否 | 同一包的 hook 调用能否并行；默认 `true`，`false` 时宿主对同一包串行并排队（排队计入调用预算，队列深度由 `svcd.conf` 的 `hook_queue` 给出，默认 16，夹 1..1024）。并行时的每包上限由 `svcd.conf` 的 `hook_parallel` 给出（默认 4，夹 1..32）；工具型包的进程走宿主阻塞池，`host_blocking_threads` 仍是它们的全局上限。它不是“不支持多进程”：每次调用仍是一个短命进程，`concurrent` 描述共享文件/配置的安全约束，不是吞吐承诺。只对声明了 `hook` 的包有意义 |
 | `interpreter` | object | 否 | `{name, args?, version?}`；声明了就必须有脚本 payload，不声明则直接 exec（见 §1.8） |
 | `lifecycle` | object | 否 | `{start?, started?, stop?, status?}`；`start` 是前置准备（必须退出），`started` 在就绪后、Running 之前跑一次（失败即启动失败），`stop` 在进程消失后运行并拿 `SVCD_STOP_REASON`；路径包内相对且在 `files[]` |
 | `remain_after_exit` | bool | 否 | 一次性插件：默认 `false`。`true` 时进程成功退出 0 后保持 `running`、`pid` 为空（ADR-0006），`svc start` 重跑、依赖算满足、daemon 重启按记录恢复；只对无通道插件开放（`exec.ready` 为 `exec`/`port`，且 `ready: "exec"` 时 `protocol ≠ 3`），不得同时声明 `lifecycle.started`；安装校验与启动扫描都判 |

@@ -125,5 +125,8 @@ Accepted（2026-12-06）。实现：#624 切片 1（模型与校验）、切片 
    安装默认启用；控制台用 `packages` 清单显示“已启用 / 已禁用”，不把 `"tool"` 或 `"enabled"` 塞进
    `state`。
 5. **`concurrent` 是安全约束，不是吞吐承诺。** manifest 的 `concurrent`（默认 `true`）为 `false`
-   时，宿主对同一包串行并排队；每次调用仍然是一个短命进程。默认并行也不无限：hook 通道有自己的
-   上限，排队计入调用预算（见 `supervise::ops::hook_lane`）。
+   时，宿主对同一包串行并排队；队列深度由 `svcd.conf` 的 `hook_queue` 给出（默认 16，夹
+   1..1024），每次调用仍然是一个短命进程。默认并行也不无限：上限是 `svcd.conf` 的
+   `hook_parallel`（默认 4，夹 1..32），对每个包单独生效；两者改完都要重启。工具型包的进程走
+   宿主阻塞池，所以 `host_blocking_threads` 仍是它们的全局上限。排队计入调用预算（见
+   `supervise::ops::hook_lane`）。

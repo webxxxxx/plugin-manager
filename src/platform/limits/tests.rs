@@ -844,6 +844,52 @@ fn blocking_threads_follow_the_shape_on_edge_and_the_cores_on_capacity() {
 }
 
 #[test]
+fn hook_parallel_defaults_to_four_and_is_bounded() {
+    assert_eq!(derive(&Settings::default()).limits.hook_parallel, 4);
+
+    for (configured, expected) in [(0, 1), (1, 1), (2, 2), (32, 32), (33, 4), (64, 4)] {
+        let settings = Settings {
+            hook_parallel: Some(configured),
+            ..Settings::default()
+        };
+        let derived = derive_for(2 * GIB, None, settings);
+        assert_eq!(
+            derived.limits.hook_parallel, expected,
+            "configured {configured}"
+        );
+        if configured > 32 {
+            assert_eq!(
+                note(&derived.report, "hook_parallel").map(|note| note.reason),
+                Some(OverrideReason::AboveUpperBound)
+            );
+        }
+    }
+}
+
+#[test]
+fn hook_queue_defaults_to_sixteen_and_is_bounded() {
+    assert_eq!(derive(&Settings::default()).limits.hook_queue, 16);
+
+    for (configured, expected) in [(0, 1), (1, 1), (16, 16), (1024, 1024), (1025, 16)] {
+        let settings = Settings {
+            hook_queue: Some(configured),
+            ..Settings::default()
+        };
+        let derived = derive_for(2 * GIB, None, settings);
+        assert_eq!(
+            derived.limits.hook_queue, expected,
+            "configured {configured}"
+        );
+        if configured > 1024 {
+            assert_eq!(
+                note(&derived.report, "hook_queue").map(|note| note.reason),
+                Some(OverrideReason::AboveUpperBound)
+            );
+        }
+    }
+}
+
+#[test]
 fn a_large_default_never_exceeds_the_max_timeout() {
     let settings = Settings {
         default_timeout_ms: Some(300_000),

@@ -155,7 +155,11 @@ impl Supervisor {
         if let Some(lane) = self.hook_lanes.get(id) {
             return lane.clone();
         }
-        let lane = crate::supervise::ops::hook_lane::HookLane::for_policy(concurrent, launch);
+        let parallel = self.config.limits.hook_parallel;
+        let queue = self.config.limits.hook_queue;
+        let lane = crate::supervise::ops::hook_lane::HookLane::for_policy(
+            concurrent, parallel, queue, launch,
+        );
         self.hook_lanes.insert(id.to_string(), lane.clone());
         lane
     }

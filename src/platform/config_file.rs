@@ -291,6 +291,11 @@ pub fn generated(settings: &Settings) -> String {
          # threads on both hosts: the supervisor loop (which also polls\n\
          # plugin stdio), the server loop and these two workers. Raising the\n\
          # value is an operator choice.\n\
+         # hook_parallel = 4 (per-package one-shot hook processes, clamped\n\
+         #   1..32; a `concurrent: false` package runs one at a time and\n\
+         #   queues the rest up to `hook_queue`).\n\
+         # hook_queue = 16 (how many calls may wait behind one serial\n\
+         #   hook; clamped 1..1024; a full queue answers busy).\n\
          # watchdog = on | off (default: off at the tiny shape, on otherwise).\n\
          # The sampler reads the loop heartbeat every 200 ms and logs the stuck\n\
          # phase after 1 s without a beat; off removes that thread entirely.\n\

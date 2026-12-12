@@ -389,6 +389,17 @@ bind = 127.0.0.1:8787
 #
 # host_blocking_threads = 2
 #
+# 同一个包同时最多跑几个一次性 hook 进程，由 `hook_parallel` 给出；只对
+# manifest 声明 `concurrent: true`（默认）的包生效。`concurrent: false` 的包
+# 固定一次一个，其余进 `hook_queue` 深的串行队列（默认 16）；每次调用仍是
+# 一个短命进程，不会为了能力面再养一个常驻守护进程。上限按包计，不是全局
+# 池：工具型包的进程走宿主阻塞池，所以 `host_blocking_threads` 仍是它们的
+# 全局上限。默认 `hook_parallel` 4（夹 1..32）、`hook_queue` 16（夹
+# 1..1024），改完要重启。
+#
+# hook_parallel = 4
+# hook_queue = 16
+#
 # The watchdog sampler is the one thread that watches the event loop: it reads
 # the heartbeat every 200 ms and logs the stuck phase when the loop has not
 # beaten for 1 s (warn) or 5 s (error). It prints nothing while the loop is
@@ -475,6 +486,8 @@ bind = 127.0.0.1:8787
 # io_stack_bytes = 98304
 # blocking_threads = 8
 # blocking_queue = 256
+# hook_parallel = 4
+# hook_queue = 16
 # max_body_bytes = 67108864
 # max_json_body_bytes = 262144
 # max_complete_body_bytes = 1048576

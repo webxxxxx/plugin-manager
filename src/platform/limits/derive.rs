@@ -249,6 +249,8 @@ struct SettingsView {
     request_stack_bytes: Option<usize>,
     io_stack_bytes: Option<usize>,
     blocking_threads: Option<usize>,
+    hook_parallel: Option<usize>,
+    hook_queue: Option<usize>,
     max_body_bytes: Option<u64>,
     max_json_body_bytes: Option<u64>,
     max_complete_body_bytes: Option<u64>,
@@ -289,6 +291,8 @@ impl SettingsView {
             request_stack_bytes: settings.request_stack_bytes,
             io_stack_bytes: settings.io_stack_bytes,
             blocking_threads: settings.blocking_threads,
+            hook_parallel: settings.hook_parallel,
+            hook_queue: settings.hook_queue,
             max_body_bytes: settings.max_body_bytes,
             max_json_body_bytes: settings.max_json_body_bytes,
             max_complete_body_bytes: settings.max_complete_body_bytes,
@@ -334,6 +338,12 @@ impl Limits {
             &BLOCKING_THREADS,
             settings.blocking_threads.map(|value| value as u64),
         );
+        let hook_parallel = derivation.count(
+            &HOOK_PARALLEL,
+            settings.hook_parallel.map(|value| value as u64),
+        );
+        let hook_queue =
+            derivation.count(&HOOK_QUEUE, settings.hook_queue.map(|value| value as u64));
         let max_body = derivation.bytes(&MAX_BODY, settings.max_body_bytes);
         let max_json_body = derivation.bytes(&MAX_JSON_BODY, settings.max_json_body_bytes);
         let max_complete_body =
@@ -417,6 +427,8 @@ impl Limits {
             request_stack_bytes,
             io_stack_bytes,
             blocking_threads,
+            hook_parallel,
+            hook_queue,
             max_body,
             max_json_body,
             max_complete_body,

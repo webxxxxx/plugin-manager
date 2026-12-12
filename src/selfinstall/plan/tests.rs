@@ -125,6 +125,8 @@ fn generated_conf_uses_the_materialized_roots() {
     );
     assert!(text.contains("svc lan passwd"), "{text}");
     assert!(text.contains("blocking_threads = 4 / 8 / 16"), "{text}");
+    assert!(text.contains("hook_parallel = 4"), "{text}");
+    assert!(text.contains("hook_queue = 16"), "{text}");
     assert!(
         text.contains(&format!("data_dir = {}", layout.data_dir.display())),
         "{text}"
@@ -208,6 +210,8 @@ fn example_conf_file_documents_the_keys() {
         "request_stack_bytes",
         "io_stack_bytes",
         "blocking_threads",
+        "hook_parallel",
+        "hook_queue",
         "max_connections",
         "max_connections_per_ip",
         "max_subscriptions",

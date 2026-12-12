@@ -316,6 +316,8 @@ pub(super) fn effective(
         "io_stack_bytes" => json!(limits.io_stack_bytes),
         "blocking_threads" => json!(limits.blocking_threads),
         "host_blocking_threads" => json!(settings.host_blocking_threads(config.resources.workload)),
+        "hook_parallel" => json!(limits.hook_parallel),
+        "hook_queue" => json!(limits.hook_queue),
         "watchdog" => json!(settings.watchdog_enabled(config.resources.workload)),
         "blocking_queue" => json!(limits.blocking_queue),
         "max_body_bytes" => json!(limits.max_body),

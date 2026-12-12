@@ -408,10 +408,11 @@ fn a_full_set_of_hook_calls_reports_busy() {
     let started_file = slot.paths.temp_dir.join("started");
     let hook = blocking_hook(&slot, &flag, &started_file);
     slot.set_capability_hooks(BTreeMap::from([("echo".to_string(), hook)]));
+    let cap = slot.limits.hook_parallel;
 
     let mut replies = Vec::new();
     let started = Instant::now();
-    for index in 0..crate::supervise::ops::hook_lane::PARALLEL {
+    for index in 0..cap {
         let (tx, rx) = mpsc::channel();
         slot.request_capability(
             "echo",
@@ -426,7 +427,7 @@ fn a_full_set_of_hook_calls_reports_busy() {
     }
     assert_eq!(
         slot.hook_calls.load(Ordering::SeqCst),
-        crate::supervise::ops::hook_lane::PARALLEL,
+        cap,
         "the accepted calls are in flight"
     );
 
@@ -445,12 +446,9 @@ fn a_full_set_of_hook_calls_reports_busy() {
         .expect("a busy reply");
     assert!(line.contains("in-flight"), "{line}");
 
-    // All four hooks have read their arguments and are blocked: only now may
-    // they be released. Releasing earlier could let one exit mid-write.
-    wait_for_started(
-        &started_file,
-        crate::supervise::ops::hook_lane::PARALLEL as u64,
-    );
+    // All of them have read their arguments and are blocked: only now may they
+    // be released. Releasing earlier could let one exit mid-write.
+    wait_for_started(&started_file, cap as u64);
     // The budget comes back when the blocked hooks are let go.
     std::fs::write(&flag, b"go").expect("release the hooks");
     for rx in &replies {
