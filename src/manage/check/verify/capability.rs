@@ -66,12 +66,18 @@ pub(crate) fn check_capability_names(manifest: &Manifest) -> Result<(), ProblemE
 /// Whether an omitted capability hook gets the `exec` default (#624).
 ///
 /// Two opt-ins, both meaning "the capability is answered by running `exec`":
-/// a package that declares `tool`, and a `remain_after_exit` one-shot (its
+/// a **tool-only** package (`["tool"]`), and a `remain_after_exit` one-shot (its
 /// process already owns no channel, so `exec <capability>` is the natural
-/// action). A package without either keeps the #342 rule: a no-channel
-/// capability must bring its own action, and a channel peer may not add a
-/// second delivery path.
+/// action). A dual-mode package (`["service","tool"]`) must name its one-shot
+/// capabilities explicitly: generating `exec <capability>` for every capability
+/// would turn e.g. `wireguard.up` into a second daemon launch.
 pub(crate) fn allows_default_hook(manifest: &Manifest) -> bool {
+    manifest.is_tool_only() || manifest.remain_after_exit
+}
+
+/// Whether the package may declare both a protocol channel and capability hooks
+/// (#624). A `tool` package may; a plain service may not (#342).
+pub(crate) fn may_mix_hooks(manifest: &Manifest) -> bool {
     manifest.declares_tool() || manifest.remain_after_exit
 }
 
@@ -90,9 +96,9 @@ pub(crate) fn check_capability_delivery(manifest: &Manifest) -> Result<(), Probl
         return Ok(());
     }
     // `tool` may mix both delivery paths, and an omitted hook falls back to the
-    // `exec` default for `tool`/`remain_after_exit` — the requirement below
+    // `exec` default for tool-only/`remain_after_exit` — the requirement below
     // only applies where no default exists.
-    if allows_default_hook(manifest) {
+    if may_mix_hooks(manifest) {
         return Ok(());
     }
     if !no_channel(manifest) {
@@ -148,6 +154,30 @@ mod tests {
         let manifest = parse(&value()).expect("parse");
         assert_eq!(manifest.modes, [Mode::Service]);
         assert!(!manifest.declares_tool());
+    }
+
+    #[test]
+    fn a_dual_mode_package_names_its_one_shot_capabilities() {
+        let mut value = value();
+        value["modes"] = json!(["service", "tool"]);
+        value["exec"]["ready"] = json!("notify");
+        value["capabilities"] = json!([{
+            "name": "status", "desc": "", "inputSchema": {}
+        }]);
+        let manifest = parse(&value).expect("parse");
+        // A hook beside a channel is legal for `tool`...
+        validate_manifest(&manifest).expect("tool may mix delivery paths");
+        assert!(may_mix_hooks(&manifest));
+        // ...but an omitted hook does not become `exec status`: that would be a
+        // second service launch in disguise.
+        assert!(!allows_default_hook(&manifest));
+        let tool_only = parse(&{
+            let mut value = value.clone();
+            value["modes"] = json!(["tool"]);
+            value
+        })
+        .expect("tool-only parses");
+        assert!(allows_default_hook(&tool_only));
     }
 
     #[test]

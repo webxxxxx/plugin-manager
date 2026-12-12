@@ -88,6 +88,7 @@ fn call_for(
         capability: "echo".into(),
         arguments: serde_json::json!({}),
         timeout: Duration::from_secs(5),
+        deadline: Instant::now() + Duration::from_secs(5),
         cancel,
         paths: slot.paths.clone(),
         plugin_dir: None,
@@ -410,7 +411,7 @@ fn a_full_set_of_hook_calls_reports_busy() {
 
     let mut replies = Vec::new();
     let started = Instant::now();
-    for index in 0..call_hook::MAX_HOOK_CALLS {
+    for index in 0..crate::supervise::ops::hook_lane::PARALLEL {
         let (tx, rx) = mpsc::channel();
         slot.request_capability(
             "echo",
@@ -425,7 +426,7 @@ fn a_full_set_of_hook_calls_reports_busy() {
     }
     assert_eq!(
         slot.hook_calls.load(Ordering::SeqCst),
-        call_hook::MAX_HOOK_CALLS,
+        crate::supervise::ops::hook_lane::PARALLEL,
         "the accepted calls are in flight"
     );
 
@@ -446,7 +447,10 @@ fn a_full_set_of_hook_calls_reports_busy() {
 
     // All four hooks have read their arguments and are blocked: only now may
     // they be released. Releasing earlier could let one exit mid-write.
-    wait_for_started(&started_file, call_hook::MAX_HOOK_CALLS as u64);
+    wait_for_started(
+        &started_file,
+        crate::supervise::ops::hook_lane::PARALLEL as u64,
+    );
     // The budget comes back when the blocked hooks are let go.
     std::fs::write(&flag, b"go").expect("release the hooks");
     for rx in &replies {

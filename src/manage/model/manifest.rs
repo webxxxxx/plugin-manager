@@ -82,6 +82,14 @@ pub struct Manifest {
     /// serde 拒绝。
     #[serde(default = "default_modes")]
     pub modes: Vec<Mode>,
+    /// Whether hook calls for this package may run in parallel (default `true`).
+    ///
+    /// `false` means two hook processes of the same package must not exist at
+    /// once because they share files or configuration; the host serializes them.
+    /// It is not a statement about the process model: every hook is already one
+    /// short-lived process per call.
+    #[serde(default = "default_true")]
+    pub concurrent: bool,
     /// Host interpreter for script payloads; absent for native executables.
     #[serde(default)]
     pub interpreter: Option<Interpreter>,
@@ -131,6 +139,10 @@ fn default_modes() -> Vec<Mode> {
     vec![Mode::Service]
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Manifest {
     /// The plugin id. A manifest that reached this point came through
     /// `parse_manifest`, which rejects a missing `id`; there is deliberately no
@@ -145,6 +157,12 @@ impl Manifest {
     /// `["service", "tool"]` 仍是服务，只是能力多了一条一次性投递路径。
     pub fn declares_tool(&self) -> bool {
         self.modes.contains(&Mode::Tool)
+    }
+
+    /// A package with `tool` but no `service`: every capability is one-shot, so
+    /// an omitted `hook` may fall back to `exec <capabilityName>`.
+    pub fn is_tool_only(&self) -> bool {
+        self.declares_tool() && !self.modes.contains(&Mode::Service)
     }
 }
 

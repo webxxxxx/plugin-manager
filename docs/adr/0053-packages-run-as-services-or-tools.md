@@ -108,3 +108,22 @@ Accepted（2026-12-06）。实现：#624 切片 1（模型与校验）、切片 
   保留未来增加其他模式的位置。
 - **把 `NotAService` 做成 `NotAPlugin` 的一个 detail**：调用方无法按类别区分“这是插件”与
   “这是插件但不是服务”；失败类别必须自解释。拒绝。
+
+## 修订 2026-12-12：双模式包、严格前缀与 hook 并发
+
+实现对 `["service","tool"]` 的调用路径做了三点收口，已发布的行为以本节为准：
+
+1. **默认 hook 只给工具型包。** `["tool"]` 与 `remain_after_exit` 可以省略 `hook`，装载期生成
+   `exec <capabilityName>`；双模式包必须逐个声明 `hook`。为双模式包自动生成默认 hook 等于给
+   `wireguard.up` 之类的能力再造一个守护进程，已拒绝。
+2. **停着的双模式包照常列能力。** `tools/list` 在服务 `Stopped` 时只列**有 hook 的能力**（它们
+   真的可调），跑着时列全部。`<id>.start` 照旧存在。严格别名 `<id>.tool.<capability>` 不进
+   `tools/list`：服务停着时普通名字已经走 hook，别名的作用只是“我要求一次性”。
+3. **严格别名的语义是“不要碰服务”。** 服务不处于 `Stopped`（含 `Starting`/`Stopping`/`Backoff`/
+   `Failed`）时它拒绝执行，并提示停服务或改用普通名字；它不会起第二个进程与运行中的服务抢数据。
+4. **工具型包的 `enabled` 是调用开关。** 它没有自启可 arm，所以 `enabled` 表示“是否允许被调用”，
+   安装默认启用；控制台用 `packages` 清单显示“已启用 / 已禁用”，不把 `"tool"` 或 `"enabled"` 塞进
+   `state`。
+5. **`concurrent` 是安全约束，不是吞吐承诺。** manifest 的 `concurrent`（默认 `true`）为 `false`
+   时，宿主对同一包串行并排队；每次调用仍然是一个短命进程。默认并行也不无限：hook 通道有自己的
+   上限，排队计入调用预算（见 `supervise::ops::hook_lane`）。

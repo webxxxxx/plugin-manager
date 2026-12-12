@@ -793,7 +793,7 @@ function refreshAfterAction() {
 
 function applyConsoleSnapshot(snapshot) {
   if (snapshot.services && typeof applyServicesSnapshot === 'function') {
-    applyServicesSnapshot(snapshot.services);
+    applyServicesSnapshot(snapshot.services, snapshot.packages || []);
   }
   if (typeof applyFlowsSnapshot === 'function' &&
       (typeof FLOW_EVENTS_LIVE === 'undefined' || !FLOW_EVENTS_LIVE)) {

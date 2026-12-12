@@ -68,7 +68,27 @@ impl Daemon {
                         status
                     })
                     .collect();
-                rpc::ok(id, json!({"services": statuses, "cores": cores}))
+                // A tool-only package has no service state, but it is still an
+                // installed plugin the console must show (and switch on/off),
+                // so it rides in its own inventory instead of `services`.
+                let packages: Vec<Value> = self
+                    .host
+                    .packages(now)
+                    .into_iter()
+                    .map(|status| {
+                        let mut value = status_json(status);
+                        if let Some(summary) =
+                            value.get_mut("summary").and_then(Value::as_object_mut)
+                        {
+                            summary.insert("toolOnly".to_string(), Value::Bool(true));
+                        }
+                        value
+                    })
+                    .collect();
+                rpc::ok(
+                    id,
+                    json!({"services": statuses, "cores": cores, "packages": packages}),
+                )
             }
             control::Command::Status { service, probe } => {
                 match self.host.status_for_id(&service, now) {

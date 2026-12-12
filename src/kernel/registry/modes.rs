@@ -25,26 +25,35 @@ impl Mode {
     }
 }
 
-/// 一份清单声明的模式集合，运行时只看这两个位。
+/// 一份清单声明的模式集合，运行时只看这两个位，外加一条 hook 并发策略。
+///
+/// `concurrent` 不是第三种模式：它是清单顶层的 `concurrent` 字段（默认 `true`），
+/// 和两个位一起存放，是因为三者都是装载期解析、运行期只读的 exec 策略。`false`
+/// 表示同一插件的多个 hook 进程不能同时存在（共享文件/配置不安全），宿主串行化；
+/// 它不表示“不支持多进程”——进程模型永远支持多进程。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modes {
     pub service: bool,
     pub tool: bool,
+    pub concurrent: bool,
 }
 
 impl Modes {
-    /// 历史形态：只做被监督的服务，没有一次性模式。
+    /// 历史形态：只做被监督的服务，没有一次性模式；hook 并发不受额外限制。
     pub const SERVICE: Modes = Modes {
         service: true,
         tool: false,
+        concurrent: true,
     };
 
     /// 解析一份已经通过校验的清单列表。校验保证列表非空；空输入在这里落到
-    /// “两个都不是”，不会匹配任何载体。
+    /// “两个都不是”，不会匹配任何载体。并发策略由装载期随后写入
+    /// [`Modes::concurrent`]（清单缺省 `true`）。
     pub fn from_declared(declared: &[Mode]) -> Modes {
         Modes {
             service: declared.contains(&Mode::Service),
             tool: declared.contains(&Mode::Tool),
+            concurrent: true,
         }
     }
 
@@ -79,7 +88,8 @@ mod tests {
             Modes::default(),
             Modes {
                 service: true,
-                tool: false
+                tool: false,
+                concurrent: true,
             }
         );
         assert!(!Modes::default().is_tool_only());
@@ -92,7 +102,8 @@ mod tests {
             Modes::from_declared(&[Mode::Tool]),
             Modes {
                 service: false,
-                tool: true
+                tool: true,
+                concurrent: true,
             }
         );
         let both = Modes::from_declared(&[Mode::Service, Mode::Tool]);

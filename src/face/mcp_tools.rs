@@ -67,9 +67,20 @@ where
                 "inputSchema": {"type": "object", "properties": {}}
             }));
         }
-        if live || tool_only {
+        // A stopped dual-mode package (`modes: ["service", "tool"]`) is still
+        // callable through its hooks. Hiding that surface made the tool
+        // undisplayable exactly while that path was the only one available. A
+        // stopped package without `tool` is not callable, so it stays hidden.
+        let list_stopped_hooks = !live
+            && !tool_only
+            && svc.exec.as_ref().is_some_and(|exec| exec.modes.tool)
+            && !svc.capability_hooks.is_empty();
+        if live || tool_only || list_stopped_hooks {
             for cap in svc.contract.surface() {
                 let name = cap.name.as_str();
+                if list_stopped_hooks && !svc.capability_hooks.contains_key(name) {
+                    continue;
+                }
                 let description = if cap.desc.is_empty() {
                     format!("{} on {}", name, svc.id)
                 } else {

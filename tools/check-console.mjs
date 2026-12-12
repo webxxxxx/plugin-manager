@@ -6878,6 +6878,34 @@ const CHECKS = [
     },
   },
 
+  {
+    id: "plugin-tool-only-row",
+    run(page) {
+      const load = functionBody(page, "load");
+      if (!load.includes("data.packages")) {
+        throw new Error("the installed list drops the packages inventory");
+      }
+      const render = functionBody(page, "renderInstalled");
+      for (const needle of [
+        "const toolOnly = plugin.toolOnly === true;",
+        "已启用",
+        "已禁用",
+        "没有开机自启",
+        "auto.textContent = '—'",
+      ]) {
+        if (!render.includes(needle)) {
+          throw new Error("a tool-only row is not rendered as enabled/disabled: " + needle);
+        }
+      }
+      return "a tool-only package shows enabled/disabled and hides boot autostart";
+    },
+    mutate(page) {
+      return page.replace(
+        "const toolOnly = plugin.toolOnly === true;",
+        "const toolOnly = false;",
+      );
+    },
+  },
 ];
 
 // The lazy README row only needs these five helpers from the page; the

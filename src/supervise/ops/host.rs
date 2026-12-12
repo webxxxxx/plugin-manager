@@ -59,6 +59,11 @@ pub(crate) struct Supervisor {
     pub(crate) stats: StatsLog,
     /// Inbound `svcd.call` requests (#618). Slots push, the daemon drains.
     bridge_rx: std::sync::mpsc::Receiver<crate::supervise::ops::slot::BridgeCall>,
+    /// One concurrency lane per tool-only package (#624): counts in-flight hook
+    /// processes and holds the serial queue for `concurrent: false`. Shared by
+    /// the daemon's `tools/call` path and the flow engine, so a package has one
+    /// ceiling no matter which face called it.
+    hook_lanes: std::collections::HashMap<String, Arc<crate::supervise::ops::hook_lane::HookLane>>,
 }
 
 impl Supervisor {
@@ -124,11 +129,31 @@ impl Supervisor {
             wake,
             stdio: crate::wire::contract::stdio::Target::threaded(),
             bridge_rx,
+            hook_lanes: std::collections::HashMap::new(),
             catalog_dirty: false,
             reactor: None,
             factory,
             stats,
         }
+    }
+
+    /// The concurrency lane for one tool-only package, created on first use.
+    ///
+    /// The launcher is captured at creation: both callers (the daemon's
+    /// `tools/call` path and the flow engine) hand tasks to the same host
+    /// blocking pool, so the first one wins and later callers reuse it.
+    pub(crate) fn hook_lane(
+        &mut self,
+        id: &str,
+        concurrent: bool,
+        launch: impl Fn(crate::supervise::ops::slot::HookTask) + Send + Sync + 'static,
+    ) -> Arc<crate::supervise::ops::hook_lane::HookLane> {
+        if let Some(lane) = self.hook_lanes.get(id) {
+            return lane.clone();
+        }
+        let lane = crate::supervise::ops::hook_lane::HookLane::for_policy(concurrent, launch);
+        self.hook_lanes.insert(id.to_string(), lane.clone());
+        lane
     }
 
     pub(crate) fn service(&self, id: &str) -> Option<&Service> {
@@ -557,6 +582,24 @@ impl Supervisor {
             // reachable for `svc.status` / `plugin.where` / uninstall / upgrade
             // and is still a callable target.
             .filter(|service| !service.is_tool_only())
+            .map(|service| self.status_for(service, now))
+            .collect()
+    }
+
+    /// Installed tool-only packages, as a second inventory beside [`statuses`].
+    ///
+    /// They have no service state, but the console still has to show them as
+    /// installed and let the operator switch them on or off. Keeping them out of
+    /// `statuses` is what keeps `svc list` a service list; this method is the
+    /// other projection, for surfaces that list packages.
+    pub(crate) fn packages(&self, now: Now) -> Vec<Status> {
+        self.registry
+            .values()
+            .filter(|service| {
+                service.kind == crate::kernel::registry::Kind::Plugin
+                    && service.is_tool_only()
+                    && !crate::kernel::registry::is_reserved_id(&service.id)
+            })
             .map(|service| self.status_for(service, now))
             .collect()
     }

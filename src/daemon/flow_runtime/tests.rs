@@ -1160,6 +1160,7 @@ fn a_step_calls_a_tool_only_provider_through_its_hook() {
     exec.modes = Modes {
         service: false,
         tool: true,
+        concurrent: true,
     };
     service.exec = Some(exec);
     service.capability_hooks.insert("echo".into(), hook);

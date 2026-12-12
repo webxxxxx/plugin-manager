@@ -79,6 +79,7 @@ fn tool_exec() -> Exec {
     exec.modes = Modes {
         service: false,
         tool: true,
+        concurrent: true,
     };
     exec
 }
@@ -103,6 +104,7 @@ fn dual_mode(id: &str, caps: &[&str], root: &Path, hooks: &[(&str, Hook)]) -> Se
     service.exec.as_mut().expect("dual-mode service exec").modes = Modes {
         service: true,
         tool: true,
+        concurrent: true,
     };
     service.install_dir = Some(root.to_string_lossy().to_string());
     with_hooks(service, hooks)
@@ -141,6 +143,81 @@ fn a_core_tool_only_package_answers_a_call_without_a_start() {
     let result = wait(&mut daemon, &call).result.expect("the hook answers");
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["content"][0]["text"], "pong");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The operator switch on a tool-only package is its only lifecycle: there is
+/// no boot to arm, so `enabled` means "may this package be called". A disabled
+/// package still reports the switch by name instead of "unknown tool".
+#[test]
+fn a_disabled_tool_only_package_refuses_the_call_by_name() {
+    let root = temp_root("tool-disabled");
+    let hook = hook_script(&root, "echo", "cat", "set /p line=\necho %line%");
+    let mut service = tool_only("tool", &["echo"], &root, &[("echo", hook)]);
+    service.enabled = false;
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry(vec![service]), receiver, None);
+
+    let call = send(
+        &mut daemon,
+        "tools/call",
+        json!({"name": "tool.echo", "arguments": {}}),
+    );
+    let result = wait(&mut daemon, &call).result.expect("a tool result");
+    assert_eq!(result["isError"], true, "{result}");
+    let text = result["content"][0]["text"].as_str().expect("a text error");
+    assert!(text.contains("disabled"), "{text}");
+    assert!(text.contains("svc.enable tool"), "{text}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `concurrent: false` is about shared files, not about the process model:
+/// two calls still each get a process, but the second process starts only after
+/// the first one is gone.
+#[test]
+fn a_serial_tool_only_package_never_overlaps_two_hooks() {
+    let root = temp_root("tool-serial");
+    let trace = root.join("trace.txt");
+    let unix = format!(
+        "printf 'start\\n' >> '{path}'\nsleep 0.3\nprintf 'end\\n' >> '{path}'",
+        path = trace.display()
+    );
+    let windows = format!(
+        "echo start>>\"{path}\"\nping -n 2 127.0.0.1 >nul\necho end>>\"{path}\"",
+        path = trace.display()
+    );
+    let hook = hook_script(&root, "serial", &unix, &windows);
+    let mut service = tool_only("tool", &["echo"], &root, &[("echo", hook)]);
+    service
+        .exec
+        .as_mut()
+        .expect("a tool-only package keeps exec")
+        .modes
+        .concurrent = false;
+    service.enabled = true;
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry(vec![service]), receiver, None);
+
+    let first = send(
+        &mut daemon,
+        "tools/call",
+        json!({"name": "tool.echo", "arguments": {"n": 1}}),
+    );
+    let second = send(
+        &mut daemon,
+        "tools/call",
+        json!({"name": "tool.echo", "arguments": {"n": 2}}),
+    );
+    let first = wait(&mut daemon, &first).result.expect("first result");
+    assert_eq!(first["isError"], false, "{first}");
+    let second = wait(&mut daemon, &second).result.expect("second result");
+    assert_eq!(second["isError"], false, "{second}");
+
+    let trace = std::fs::read_to_string(&trace).expect("trace file");
+    let lines: Vec<&str> = trace.lines().collect();
+    assert_eq!(lines, ["start", "end", "start", "end"], "{trace:?}");
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -230,7 +307,54 @@ fn a_running_dual_mode_service_keeps_its_channel_authoritative() {
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(result["content"][0]["text"], "pong");
 
+    // (c2) The strict alias promises "do not touch the service". While the
+    // service owns the data it must fail, not start a second process beside it.
+    let strict = send(
+        &mut daemon,
+        "tools/call",
+        json!({"name": "dual.tool.echo", "arguments": {}}),
+    );
+    let strict = wait(&mut daemon, &strict).result.expect("a tool result");
+    assert_eq!(strict["isError"], true, "{strict}");
+    let text = strict["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("requires it stopped"), "{text}");
+
     daemon.host.stop_service("dual", &clock()).expect("stop");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The strict alias is a real one-shot path while the service is stopped, and it
+/// is not advertised in `tools/list`: the plain name already uses the hook.
+#[test]
+fn a_strict_tool_prefix_answers_through_the_hook_while_stopped() {
+    let root = temp_root("dual-strict");
+    let hook = hook_script(&root, "hook", "printf 'from hook'", "echo from hook");
+    let service = dual_mode("dual", &["echo", "other"], &root, &[("echo", hook)]);
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry(vec![service]), receiver, None);
+
+    let listed = send(&mut daemon, "tools/list", json!({}));
+    let listed = wait(&mut daemon, &listed);
+    let names: Vec<String> = listed.result.expect("result")["tools"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(names.contains(&"dual.echo".to_string()), "{names:?}");
+    assert!(!names.contains(&"dual.other".to_string()), "{names:?}");
+    assert!(!names.contains(&"dual.tool.echo".to_string()), "{names:?}");
+    assert!(names.contains(&"dual.start".to_string()), "{names:?}");
+
+    let call = send(
+        &mut daemon,
+        "tools/call",
+        json!({"name": "dual.tool.echo", "arguments": {}}),
+    );
+    let result = wait(&mut daemon, &call).result.expect("the hook answers");
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["content"][0]["text"], "from hook");
+
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -281,7 +405,11 @@ fn a_tool_only_hook_failure_keeps_the_slot_hook_class() {
     });
     let invocation = Invocation::new("boom", json!({}), Duration::from_secs(5));
     match invoke::call(&mut daemon.host, &service, invocation, None, None, done) {
-        Outcome::ToolHook(task) => daemon.submit_hook(task),
+        Outcome::ToolHook {
+            id,
+            concurrent,
+            task,
+        } => daemon.submit_hook(&id, concurrent, task),
         _ => panic!("a tool-only service must use the hook carrier"),
     }
     let failure = rx
@@ -339,7 +467,11 @@ fn a_cancelled_tool_only_call_reports_cancelled() {
     let invocation = Invocation::new("hang", json!({}), Duration::from_secs(5));
     let cancel = invocation.cancel.clone();
     match invoke::call(&mut daemon.host, &service, invocation, None, None, done) {
-        Outcome::ToolHook(task) => daemon.submit_hook(task),
+        Outcome::ToolHook {
+            id,
+            concurrent,
+            task,
+        } => daemon.submit_hook(&id, concurrent, task),
         _ => panic!("a tool-only service must use the hook carrier"),
     }
     std::thread::sleep(Duration::from_millis(100));

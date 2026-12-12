@@ -240,7 +240,8 @@ pub(crate) fn service_from_manifest(
     )
     .map_err(|error| Problem::Invalid.error(error.to_string()))?;
     // 装载期解析成运行时的两个位（#624）：载体与默认 hook 都只读这一份值。
-    let modes = Modes::from_declared(&manifest.modes);
+    let mut modes = Modes::from_declared(&manifest.modes);
+    modes.concurrent = manifest.concurrent;
     // The tightened name rule only exists because an omitted hook becomes
     // `exec <name>` (#624); packages that never take that default keep the
     // historical rules, so a legacy `Ping` / `a.b` installs and scans as it did

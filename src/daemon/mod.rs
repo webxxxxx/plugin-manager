@@ -250,7 +250,32 @@ impl Daemon {
     /// Run one tool-only capability hook on the host's bounded blocking pool
     /// (#624). A full or closing pool answers the caller with a classified
     /// `Busy` failure; the queue never grows past its fixed bound.
-    pub(super) fn submit_hook(&self, task: Box<crate::supervise::ops::slot::HookTask>) {
-        blocking::submit_hook(&self.blocking, task);
+    ///
+    /// The package's lane sits in front of the pool: it enforces the per-package
+    /// ceiling and the `concurrent: false` serial queue before a task reaches
+    /// the shared pool at all. The lane's launcher owns the pool handle, so the
+    /// completion can start the next waiter without the daemon event loop.
+    pub(super) fn submit_hook(
+        &mut self,
+        id: &str,
+        concurrent: bool,
+        task: Box<crate::supervise::ops::slot::HookTask>,
+    ) {
+        let pool = self.blocking.handle();
+        let lane = self.host.hook_lane(id, concurrent, move |task| {
+            match pool.submit(blocking::HostTask::Hook(task)) {
+                Ok(()) => {}
+                Err((busy, blocking::HostTask::Hook(task))) => {
+                    task.answer(blocking::hook_busy(busy));
+                }
+                // Only `Hook` is submitted here; another variant would be a bug,
+                // and dropping it answers nobody. Keep the arm so the match stays
+                // exhaustive.
+                Err((_, _)) => {}
+            }
+        });
+        if let Err((_, task)) = lane.submit(*task) {
+            task.answer(blocking::hook_busy(blocking::Busy::QueueFull));
+        }
     }
 }

@@ -131,8 +131,12 @@ pub(crate) struct Slot {
     /// Capabilities answered by a one-shot action instead of the channel (#342).
     capability_hooks: std::collections::BTreeMap<String, Hook>,
     /// Hook calls in flight. Bounded: each call is a process, so an unbounded
-    /// fan-out would fork the host to death.
+    /// fan-out would fork the host to death. The counter is the status readout;
+    /// [`HookLane`] enforces the limit and the serial queue.
     hook_calls: Arc<std::sync::atomic::AtomicUsize>,
+    /// One lane per slot: a `concurrent: false` package runs one hook process
+    /// at a time, everything else up to [`crate::supervise::ops::hook_lane::PARALLEL`].
+    hook_lane: Arc<crate::supervise::ops::hook_lane::HookLane>,
     /// Default timeout for a call that does not carry its own.
     call_timeout: std::time::Duration,
     /// Face-side projection of a plugin notification (progress/logging).
@@ -187,6 +191,23 @@ impl Slot {
     ) -> Self {
         let (request_tx, request_rx) = mpsc::sync_channel(CALL_QUEUE);
         let (bridge_reply_tx, bridge_reply_rx) = mpsc::sync_channel(BRIDGE_QUEUE);
+        let lane_id = id.clone();
+        let lane_limits = limits.clone();
+        let hook_lane = crate::supervise::ops::hook_lane::HookLane::for_policy(
+            exec.modes.concurrent,
+            move |task| {
+                let spawned = std::thread::Builder::new()
+                    .name(format!("svcd-{}-call", lane_id))
+                    .stack_size(crate::platform::host::threads::io_stack(&lane_limits))
+                    .spawn(move || task.run());
+                if let Err(error) = spawned {
+                    error!(
+                        "{}: cannot start a worker for a hook call: {}",
+                        lane_id, error
+                    );
+                }
+            },
+        );
         Slot {
             id,
             plugin_dir: None,
@@ -222,6 +243,7 @@ impl Slot {
             contract: None,
             capability_hooks: Default::default(),
             hook_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            hook_lane,
             call_timeout: DEFAULT_CALL_TIMEOUT,
             notify_sink: None,
             service_token: None,

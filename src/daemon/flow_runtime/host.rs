@@ -280,7 +280,30 @@ pub(super) fn call(
     });
     match invoke::call(host, &target, invocation, None, events, done) {
         Outcome::Started => {}
-        Outcome::ToolHook(task) => crate::daemon::blocking::submit_hook(blocking, task),
+        Outcome::ToolHook {
+            id,
+            concurrent,
+            task,
+        } => {
+            let pool = blocking.handle();
+            let lane = host.hook_lane(&id, concurrent, move |task| {
+                match pool.submit(crate::daemon::blocking::HostTask::Hook(task)) {
+                    Ok(()) => {}
+                    Err((busy, crate::daemon::blocking::HostTask::Hook(task))) => {
+                        task.answer(crate::daemon::blocking::hook_busy(busy));
+                    }
+                    Err((_, _)) => {}
+                }
+            });
+            if let Err((_, task)) = lane.submit(*task) {
+                task.answer(crate::daemon::blocking::hook_busy(
+                    crate::daemon::blocking::Busy::QueueFull,
+                ));
+            }
+        }
+        Outcome::Disabled(failure) => {
+            let _ = immediate.send(CallMessage::Done(Err(failure_error(failure))));
+        }
         Outcome::NoRuntime => {
             let _ = immediate.send(CallMessage::Done(Err(CallError::transient(
                 Class::NotRunning.as_str(),

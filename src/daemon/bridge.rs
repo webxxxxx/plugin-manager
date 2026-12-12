@@ -166,7 +166,24 @@ impl Daemon {
                     Some(failure.class.as_str()),
                 );
             }
-            Outcome::ToolHook(task) => self.submit_hook(task),
+            Outcome::ToolHook {
+                id: target_id,
+                concurrent,
+                task,
+            } => self.submit_hook(&target_id, concurrent, task),
+            Outcome::Disabled(failure) => {
+                warn!(
+                    "{}: svcd.call {}.{} refused: {}",
+                    plugin, service, capability, failure.detail
+                );
+                reply_error(
+                    reply,
+                    id,
+                    -32000,
+                    &failure.detail,
+                    Some(failure.class.as_str()),
+                );
+            }
             Outcome::Rejected(rejection) => {
                 warn!(
                     "{}: svcd.call {}.{} rejected: {}",

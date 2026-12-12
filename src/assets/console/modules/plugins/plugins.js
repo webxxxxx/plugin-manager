@@ -6,7 +6,7 @@ function load() {
   ]).then(function (result) {
     const data = result[0];
     HOST = result[1] || {};
-    const services = data.services || [];
+    const services = (data.services || []).concat(data.packages || []);
     const plugins = services.filter(function (service) { return service.kind === 'plugin'; });
     LAST_PLUGINS = plugins;
     // The catalog source is the host-managed `store` component, not a plugin:
@@ -31,8 +31,8 @@ function load() {
 // #558：事件流推来安装列表；保留当前筛选/视图，只更新数据源。
 // #561：快照可能因为别的字段（例如 runs）变化而重发；内容没变就不要整表
 // 重建——mousedown 与 mouseup 之间换掉按钮会把 click 吞掉。
-function applyServicesSnapshot(services) {
-  const payload = services || [];
+function applyServicesSnapshot(services, packages) {
+  const payload = (services || []).concat(packages || []);
   const key = JSON.stringify(payload);
   if (key === SERVICES_SNAPSHOT) return;
   SERVICES_SNAPSHOT = key;
@@ -255,6 +255,13 @@ function renderInstalled(plugins) {
     badge.textContent = plugin.installRootIndex ? String(plugin.installRootIndex) : '';
     badge.hidden = !plugin.installRootIndex;
     where.appendChild(badge);
+    if (plugin.toolOnly === true) {
+      const mode = document.createElement('span');
+      mode.className = 'mode-tag';
+      mode.textContent = '一次性';
+      mode.title = '每次调用起一个短命进程；没有常驻服务';
+      where.appendChild(mode);
+    }
     if (plugin.installDir) where.title = '安装位置：' + plugin.installDir;
     main.appendChild(where);
     cell.appendChild(main);
@@ -281,29 +288,47 @@ function renderInstalled(plugins) {
     }
     tr.appendChild(version);
 
+    const toolOnly = plugin.toolOnly === true;
     const running = isUp(plugin.state);
     const bad = plugin.state === 'failed' || plugin.state === 'backoff';
     const state = document.createElement('td');
     const stateTag = document.createElement('span');
-    stateTag.className = 'tag click ' + (bad ? 'bad' : running ? 'on' : 'off');
-    stateTag.textContent = STATE_TEXT[plugin.state] || plugin.state;
-    stateTag.title = running ? '点击停止' : '点击启动';
-    stateTag.onclick = function () { act(running ? 'stop' : 'start', plugin.id); };
+    if (toolOnly) {
+      // A one-shot package has no supervised process, so "已停止" would be a
+      // false statement. Its only real switch is enabled/disabled.
+      const on = plugin.enabled === true;
+      stateTag.className = 'tag click ' + (on ? 'on' : 'off');
+      stateTag.textContent = on ? '已启用' : '已禁用';
+      stateTag.title = on ? '点击禁用' : '点击启用';
+      stateTag.onclick = function () { act(on ? 'disable' : 'enable', plugin.id); };
+    } else {
+      stateTag.className = 'tag click ' + (bad ? 'bad' : running ? 'on' : 'off');
+      stateTag.textContent = STATE_TEXT[plugin.state] || plugin.state;
+      stateTag.title = running ? '点击停止' : '点击启动';
+      stateTag.onclick = function () { act(running ? 'stop' : 'start', plugin.id); };
+    }
     state.appendChild(stateTag);
     tr.appendChild(state);
 
     // The switch fills from the left when it is on; the click is the same
-    // enable/disable call the text tag used to make (#441).
+    // enable/disable call the text tag used to make (#441). A one-shot package
+    // has no boot to arm, so the column is empty for it: its 状态 tag is the
+    // on/off switch.
     const auto = document.createElement('td');
-    const autoSwitch = document.createElement('button');
-    autoSwitch.type = 'button';
-    autoSwitch.className = 'autostart-switch' + (plugin.enabled ? ' on' : '');
-    autoSwitch.setAttribute('role', 'switch');
-    autoSwitch.setAttribute('aria-checked', String(Boolean(plugin.enabled)));
-    autoSwitch.setAttribute('aria-label', '开机自启：' + (plugin.enabled ? '开' : '关'));
-    autoSwitch.title = plugin.enabled ? '点击关闭自启' : '点击开启自启';
-    autoSwitch.onclick = function () { act(plugin.enabled ? 'disable' : 'enable', plugin.id); };
-    auto.appendChild(autoSwitch);
+    if (toolOnly) {
+      auto.textContent = '—';
+      auto.title = '一次性插件没有开机自启';
+    } else {
+      const autoSwitch = document.createElement('button');
+      autoSwitch.type = 'button';
+      autoSwitch.className = 'autostart-switch' + (plugin.enabled ? ' on' : '');
+      autoSwitch.setAttribute('role', 'switch');
+      autoSwitch.setAttribute('aria-checked', String(Boolean(plugin.enabled)));
+      autoSwitch.setAttribute('aria-label', '开机自启：' + (plugin.enabled ? '开' : '关'));
+      autoSwitch.title = plugin.enabled ? '点击关闭自启' : '点击开启自启';
+      autoSwitch.onclick = function () { act(plugin.enabled ? 'disable' : 'enable', plugin.id); };
+      auto.appendChild(autoSwitch);
+    }
     tr.appendChild(auto);
 
     // Entering the app belongs to the name/tile (#370). Its config is a

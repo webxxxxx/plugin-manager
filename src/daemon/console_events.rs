@@ -19,6 +19,7 @@ use crate::daemon::flow_runtime::{FlowRuntime, RUNS_PAGE};
 pub(super) fn snapshot(host: &Supervisor, flow: &FlowRuntime, now: Now, config: &Config) -> Value {
     json!({
         "services": services(&host.statuses(now), config),
+        "packages": services(&host.packages(now), config),
         "flows": Vec::<Value>::new(),
         "runs": runs(flow),
     })
@@ -28,6 +29,7 @@ pub(super) fn snapshot(host: &Supervisor, flow: &FlowRuntime, now: Now, config: 
 pub(super) fn snapshot(host: &Supervisor, now: Now, config: &Config) -> Value {
     json!({
         "services": services(&host.statuses(now), config),
+        "packages": services(&host.packages(now), config),
         "flows": Vec::<Value>::new(),
         "runs": Vec::<Value>::new(),
     })

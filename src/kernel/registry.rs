@@ -1007,6 +1007,7 @@ mod tests {
         service.exec.as_mut().expect("exec").modes = Modes {
             service: false,
             tool: true,
+            concurrent: true,
         };
         assert_eq!(service.carrier(), Ok(Carrier::Tool));
 
@@ -1015,6 +1016,7 @@ mod tests {
         service.exec.as_mut().expect("exec").modes = Modes {
             service: true,
             tool: true,
+            concurrent: true,
         };
         assert_eq!(service.carrier(), Ok(Carrier::Slot));
     }

@@ -9,6 +9,7 @@ pub mod builtin_stream;
 pub mod builtin_url;
 pub mod factory;
 pub mod hook;
+pub mod hook_lane;
 pub mod hook_proc;
 pub mod host;
 pub mod invoke;

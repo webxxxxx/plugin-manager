@@ -340,7 +340,7 @@ _Avoid_: 工具、方法、action
 _Avoid_: 工具列表、API
 
 **钩子能力（Hook capability）**:
-一个能力由**一次短命动作**作答，而不是协议通道：宿主每次收到 `tools/call` 就起一个进程，参数写 stdin，stdout 就是这次调用的文本结果（与通道那侧 handler 的 stdout 同形）。只有没有通道的插件（`exec.ready` = `exec` / `port`）能声明它，而且它的每个能力都必须有——通道对端不许混用。它补的是与 `lifecycle.started` 同一类的位置：`started` 是「有一个窗口要跑一次性动作」，钩子能力是「有一次调用要跑一次性动作」。
+一个能力由**一次短命动作**作答，而不是协议通道：宿主每次收到 `tools/call` 就起一个进程，参数写 stdin，stdout 就是这次调用的文本结果（与通道那侧 handler 的 stdout 同形）。没有通道的包（`exec.ready` = `exec` / `port`）必须为每个能力声明它；`tool` 包可以在有通道的同时为**部分**能力声明它（#624），其余有通道的包仍不许混用。它补的是与 `lifecycle.started` 同一类的位置：`started` 是「有一个窗口要跑一次性动作」，钩子能力是「有一次调用要跑一次性动作」。
 _Avoid_: 无通道能力、一次性能力（那指 oneshot 服务）、RPC 钩子
 
 **Era（协议代）**:
@@ -364,7 +364,7 @@ _Avoid_: 服务表、清单、catalog
 _Avoid_: supervisor、状态机（不带「核」）
 
 **运行面（Live）**:
-一个服务此刻由监督决定的运行事实：六态、进程、失败与重启相关的读数。它是状态投影的运行期输入。
+一个服务此刻由监督决定的运行事实：六态、进程、失败与重启相关的读数。它是状态投影的运行期输入。**运行中/已停止只描述服务载体**；工具没有生命周期，一次工具调用只有在飞 / 完成 / 失败，不能说它「运行中」或「已停止」。
 _Avoid_: 运行状态、运行态（那会与「运行态记录」的磁盘快照混起来）
 
 **监督（Supervision）**:
@@ -372,8 +372,12 @@ daemon 里「一个服务从定义到运行到回收」的那一层：注册表�
 _Avoid_: core、核心模块、核心层（那指整个上下文）
 
 **运行载体（Carrier）**:
-一个服务运行资源的唯一所有者：监督槽（`exec`）或 launcher（`impl_ref`），二选一；两者皆无的服务仍被监督与展示，但不可调用。
-_Avoid_: 实现、后端
+一个服务运行资源的唯一所有者：监督槽（`exec`）或 launcher（`impl_ref`）。工具型包是例外：它保留 `exec` 供一次性调用，但没有运行资源。两者皆无的服务仍被监督与展示，但不可调用。
+_Avoid_: 实现、后端、调用载体
+
+**调用载体（Call carrier）**:
+一次能力调用由谁作答：服务通道（slot）/ 一次性 hook / launcher / 无。按一次调用定义，不是按包定义；双模式包的同一个能力可能有两条路径，选哪条由调用入口和运行面共同决定。
+_Avoid_: 运行载体（那描述服务的资源所有者）、模式（`modes` 是清单声明）
 
 **监督槽（Slot）**:
 一个被监督服务的运行时载体：状态机核 + 子进程 + stdio 管线 + 定时器。
@@ -456,8 +460,24 @@ _Avoid_: 恢复、重启、重连
 _Avoid_: 守护脚本、短命服务
 
 **工具型插件（Tool plugin）**:
-清单声明 `modes: ["tool"]`（且不声明 `service`）的插件：宿主从不启动它的 `exec`，每次能力调用起一个短命进程作答，所以它**没有监督槽、没有服务状态**，也不出现在服务列表（`svc list` / `GET /api/v1/services` / 控制台快照）；`svc.start` / `svc.stop` 回 `not_a_service`。它的能力可以省略 `hook`，默认动作就是 `exec <capabilityName>`；`tools/list` 与 `flow.targets` 都收录它（后者用 `state: "tool"` 表示无运行态）。它仍然是插件：`plugin.where`、卸载、升级、配置照常工作。与「一次性服务」是两个事实：后者是被监督的服务，有启动动作、完成态与停止动作，只是进程退出后状态保持 `running`。见 [ADR-0053](docs/adr/0053-packages-run-as-services-or-tools.md)。
+清单声明 `modes: ["tool"]`（且不声明 `service`）的插件：宿主从不启动它的 `exec`，每次能力调用起一个短命进程作答，所以它**没有监督槽、没有服务状态**，也不出现在服务列表（`svc list` / `GET /api/v1/services` / 控制台快照）；`svc.start` / `svc.stop` 回 `not_a_service`。它的能力可以省略 `hook`，默认动作就是 `exec <capabilityName>`；`tools/list` 与 `flow.targets` 都收录它（后者用 `state: "tool"` 表示无运行态）。它的 `enabled` 不是自启，而是**是否允许被调用**的开关（安装默认启用），控制台显示为「已启用 / 已禁用」。它仍然是插件：`plugin.where`、卸载、升级、配置照常工作。与「一次性服务」是两个事实：后者是被监督的服务，有启动动作、完成态与停止动作，只是进程退出后状态保持 `running`。见 [ADR-0053](docs/adr/0053-packages-run-as-services-or-tools.md)。
 _Avoid_: 一次性服务（那个有启动动作与完成态）、常驻服务、无状态服务
+
+**双模式包（Dual-mode package）**:
+清单同时声明 `modes: ["service", "tool"]` 的包：有监督槽和六态，但六态只描述**服务载体**；能力是否可按需调用是另一条派生属性，不由 `state` 推导。它的每个一次性能力必须显式声明 `hook`——不会用 `exec <capabilityName>` 为所有能力自动生成（那会把 `wireguard.up` 变成第二个守护进程）。服务停止时普通名字走 hook，服务运行时普通名字走通道；严格一次性用 `<id>.tool.<capability>`，服务不处于 `Stopped` 时它拒绝执行。
+_Avoid_: 工具型插件（那只有 `tool`）、混合服务、双态插件
+
+**按需可用（Tool-ready）**:
+双模式包的一个派生属性：包已启用、能力声明了 hook、且服务载体处于 `Stopped`。`Starting` / `Stopping` / `Backoff` / `Failed` 都不算。它不写进 `state`；`state` 只放六态。
+_Avoid_: 已停止（那是服务状态）、可用（太泛）
+
+**启用（Enabled）**:
+包的一个标记，不是运行状态：服务型包表示 daemon 启动时是否自动拉起（手动仍可启动）；工具型包表示是否允许被调用。两者都不能用「运行中 / 已停止」描述。
+_Avoid_: 运行中、已停止、开启
+
+**Hook 并发（Concurrent）**:
+manifest 的 `concurrent`（默认 `true`）：同一包的两个 hook 进程能否同时存在。`false` 只表示共享文件或配置不安全，宿主对同一包串行并排队（排队计入调用预算）；它**不是**“不支持多进程”——每次调用仍然是一个短命进程。默认并行并不意味着无限：宿主的 hook 通道有自己的上限，`concurrent` 描述的是安全约束，不是吞吐承诺。
+_Avoid_: 并发模式、线程数、worker 数
 
 **通道对端（Channel peer）**:
 一种服务形态：就绪后，调用方的话要说进它的 stdio 通道——通知型插件的 JSON-RPC，或 raw 传输的二进制帧。通道跟着进程走，进程退出通道就没了，所以对调用方来说它的「干净退出」不是完成，而是不可用。

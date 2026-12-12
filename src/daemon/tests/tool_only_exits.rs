@@ -23,6 +23,7 @@ fn tool_only_plugin(id: &str, caps: &[&str]) -> Service {
     service.exec.as_mut().expect("a plugin has an exec").modes = Modes {
         service: false,
         tool: true,
+        concurrent: true,
     };
     service
 }
@@ -115,6 +116,7 @@ fn the_list_reply_carries_tool_only_cores_in_their_own_key() {
     core.exec.as_mut().expect("core exec").modes = Modes {
         service: false,
         tool: true,
+        concurrent: true,
     };
     let mut daemon = daemon_with(vec![core, plugin("demo", &["echo"])]);
 
@@ -140,6 +142,37 @@ fn the_list_reply_carries_tool_only_cores_in_their_own_key() {
         json!({"id": "coretool"}),
     );
     assert_eq!(status["result"]["summary"]["toolOnly"], true, "{status}");
+}
+
+/// The console's installed list is `services` + `packages`: a tool-only plugin
+/// has no service state, but it is still an installed package the operator can
+/// switch on or off.
+#[test]
+fn the_list_reply_carries_tool_only_plugins_in_their_own_key() {
+    let mut package = tool_service("toolpkg", Kind::Plugin, &["echo"], Path::new("."));
+    package.exec.as_mut().expect("package exec").modes = Modes {
+        service: false,
+        tool: true,
+        concurrent: true,
+    };
+    package.enabled = true;
+    let mut daemon = daemon_with(vec![package, plugin("demo", &["echo"])]);
+
+    let listed = send_on(&mut daemon, channel::Endpoint::User, "svc.list", json!({}));
+    assert!(listed.get("error").is_none(), "{listed}");
+    assert!(
+        !listed_ids(&listed).contains(&"toolpkg".to_string()),
+        "a tool-only plugin must stay out of the service list: {listed}"
+    );
+    let packages = listed["result"]["packages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no packages array: {listed}"));
+    let package = packages
+        .iter()
+        .find(|row| row["summary"]["id"] == "toolpkg")
+        .unwrap_or_else(|| panic!("tool-only plugin is missing from packages: {listed}"));
+    assert_eq!(package["summary"]["toolOnly"], true, "{package}");
+    assert_eq!(package["summary"]["enabled"], true, "{package}");
 }
 
 /// A tool-only package is not a service, so the service lifecycle verbs

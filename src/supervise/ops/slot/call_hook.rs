@@ -23,10 +23,7 @@ use crate::supervise::ops::hook_proc::{self, Capture, Unfinished};
 
 use super::*;
 
-/// How many hook calls one service may have in flight. Each one forks a
-/// process, so this is not the channel path's frame count: an unbounded fan-out
-/// here would fork the host to death.
-pub(super) const MAX_HOOK_CALLS: usize = 4;
+use std::time::Instant;
 
 /// One call's inputs, moved to its worker thread.
 pub(crate) struct HookCall {
@@ -38,6 +35,9 @@ pub(crate) struct HookCall {
     pub(super) capability: String,
     pub(super) arguments: Value,
     pub(super) timeout: Duration,
+    /// The caller's deadline, fixed when the task is built (not when it starts):
+    /// a call waiting in its service's lane spends the same budget.
+    pub(super) deadline: Instant,
     pub(super) cancel: crate::kernel::contract::CancelToken,
     pub(super) paths: Arc<Paths>,
     pub(super) plugin_dir: Option<PathBuf>,
@@ -76,6 +76,7 @@ impl HookCall {
             capability: invocation.capability.as_str().to_string(),
             arguments: invocation.arguments,
             timeout,
+            deadline: Instant::now() + timeout,
             cancel: invocation.cancel,
             paths,
             plugin_dir,
@@ -106,11 +107,41 @@ impl HookTask {
 
     /// Run the hook and answer the caller. Called on the worker.
     pub(crate) fn run(mut self) {
+        // A task can wait in its service's lane before it runs. The budget
+        // started when it was built, so a call that is already past its
+        // deadline (or was cancelled while waiting) answers without spawning.
+        if self.call.cancel.is_cancelled() {
+            self.reply(Err(Failure::new(
+                Class::Cancelled,
+                Retry::Never,
+                "the call was cancelled",
+            )));
+            return;
+        }
+        let remaining = self.call.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            self.reply(Err(Failure::new(
+                Class::Timeout,
+                Retry::After(Duration::from_secs(1)),
+                "the hook call timed out before it started",
+            )));
+            return;
+        }
+        self.call.timeout = self.call.timeout.min(remaining);
         // The sink is the only way the caller learns the outcome, so a panic in
         // the hook path must still answer instead of dropping it on the floor.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&self.call)))
             .unwrap_or_else(|_| Err(implementation("the hook call panicked")));
         self.reply(outcome);
+    }
+
+    /// Replace the completion sink without running anything. The concurrency
+    /// lane uses it to observe the answer and free its unit.
+    pub(crate) fn map_sink(mut self, map: impl FnOnce(ReplySink) -> ReplySink) -> HookTask {
+        if let Some(sink) = self.sink.take() {
+            self.sink = Some(map(sink));
+        }
+        self
     }
 
     /// Answer without running: the host refused the call before it started.
@@ -196,23 +227,12 @@ impl Slot {
     /// exactly where the channel path's reply runs.
     pub(super) fn spawn_hook_call(
         &mut self,
-        capability: &str,
+        _capability: &str,
         hook: Hook,
         invocation: Invocation,
         timeout: Duration,
         sink: ReplySink,
     ) {
-        if self.hook_calls.load(Ordering::SeqCst) >= MAX_HOOK_CALLS {
-            self.finish_sink(
-                sink,
-                Err(Failure::new(
-                    Class::Busy,
-                    Retry::After(Duration::from_millis(100)),
-                    "too many in-flight hook calls",
-                )),
-            );
-            return;
-        }
         self.hook_calls.fetch_add(1, Ordering::SeqCst);
         // Both budgets apply: the hook declares how long its own action may
         // take, the caller declares how long it will wait.
@@ -231,18 +251,16 @@ impl Slot {
         );
         let mut answer = Answer::new(sink, self.hook_calls.clone());
         let task = HookTask::new(call, Box::new(move |outcome| answer.reply(outcome)));
-        let name = format!("svcd-{}-call-{}", self.id, capability);
-        let spawned = std::thread::Builder::new()
-            .name(name)
-            .stack_size(crate::platform::host::threads::io_stack(&self.limits))
-            .spawn(move || task.run());
-        if let Err(error) = spawned {
-            // `spawn` dropped the closure, so `HookTask::drop` already answered
-            // the caller; it in turn releases the in-flight unit.
-            error!(
-                "{}: cannot start a worker for a hook call: {}",
-                self.id, error
-            );
+        // The lane owns the spawn/queue decision: a `concurrent: false` package
+        // waits in turn, everything else starts up to the shared ceiling. A
+        // refusal hands the task back so the counter and the caller are both
+        // released here.
+        if let Err((_, task)) = self.hook_lane.submit(task) {
+            task.answer(Failure::new(
+                Class::Busy,
+                Retry::After(Duration::from_millis(100)),
+                "too many in-flight hook calls",
+            ));
         }
     }
 

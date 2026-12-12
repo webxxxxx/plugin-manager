@@ -338,7 +338,11 @@ impl ApiFace {
                     .into_iter()
                     .filter(|core| core.get("hostManaged") == Some(&Value::Bool(true)))
                     .collect::<Vec<_>>();
-                Response::json(200, &json!({ "services": services, "cores": cores }))
+                let packages = projected(value.get("packages"));
+                Response::json(
+                    200,
+                    &json!({ "services": services, "cores": cores, "packages": packages }),
+                )
             }
             Err(response) => response,
         }

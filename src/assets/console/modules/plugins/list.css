@@ -47,6 +47,7 @@ label.check input { margin:0; }
 .tablewrap table { min-width:720px; }
 .install-root { display:flex; align-items:center; gap:5px; font-family:var(--mono); font-size:11.5px; line-height:1.4; color:var(--muted); overflow-wrap:anywhere; }
 .root-index { font-family:inherit; font-size:10px; line-height:14px; min-width:14px; padding:0 3px; text-align:center; border-radius:4px; background:#eef2f8; color:#66717f; }
+.mode-tag { font-family:inherit; font-size:10px; line-height:14px; padding:0 5px; border-radius:4px; background:var(--brand-soft); color:var(--brand); border:1px solid #d3e2ff; white-space:nowrap; }
 .empty { flex:1 1 auto; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:56px 24px 60px; text-align:center; }
 .empty.hidden { display:none; }
 .empty-art { display:grid; place-items:center; width:46px; height:46px; margin:0 auto 12px; border:1px dashed #cbd5e3; border-radius:14px; color:#9aa8bc; font-size:24px; font-weight:300; line-height:1; }

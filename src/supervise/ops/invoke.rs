@@ -28,8 +28,18 @@ pub(crate) enum Outcome {
     BuiltinFailed(Failure),
     SlotFailed(Failure),
     /// A tool-only package's hook is prepared: the host's bounded blocking pool
-    /// runs it and its completion sink answers the caller (#624).
-    ToolHook(Box<HookTask>),
+    /// runs it and its completion sink answers the caller (#624). The id and
+    /// concurrency policy ride along so the daemon can put it in that package's
+    /// lane.
+    ToolHook {
+        id: String,
+        concurrent: bool,
+        task: Box<HookTask>,
+    },
+    /// A tool-only package was switched off by the operator. Its hook still
+    /// exists, but the package is not available for calls; the failure names the
+    /// switch instead of pretending the capability is missing.
+    Disabled(Failure),
     /// The carrier refused the invocation before accepting it.
     Rejected(Rejection),
 }
@@ -42,6 +52,20 @@ pub(crate) fn call(
     events: Option<EventSink>,
     done: ReplySink,
 ) -> Outcome {
+    // `enabled` is the boot flag for a supervised service, but for a tool-only
+    // package it is the package's on/off switch: there is no boot to arm, so the
+    // only honest meaning left is "may this package be called at all".
+    if service.is_tool_only() && !service.enabled {
+        return Outcome::Disabled(Failure::new(
+            Class::NotRunning,
+            Retry::Never,
+            format!(
+                "plugin {} is disabled; enable it with svc.enable {}",
+                service.id, service.id
+            ),
+        ));
+    }
+
     if let Some(spec) = service.impl_ref.as_ref() {
         let mut instance = match host.launchers.launch(service.contract.clone(), spec) {
             Ok(instance) => instance,
@@ -139,5 +163,14 @@ fn tool_call(
         host.config.limits.clone(),
         service.contract.limits.max_inline,
     );
-    Outcome::ToolHook(Box::new(HookTask::new(hook_call, done)))
+    let concurrent = service
+        .exec
+        .as_ref()
+        .map(|exec| exec.modes.concurrent)
+        .unwrap_or(true);
+    Outcome::ToolHook {
+        id: service.id.clone(),
+        concurrent,
+        task: Box::new(HookTask::new(hook_call, done)),
+    }
 }

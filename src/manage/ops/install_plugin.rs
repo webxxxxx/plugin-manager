@@ -408,16 +408,24 @@ pub fn install_package(
         };
         // A fresh system component is enabled on landing (the marker below is
         // the same fact on disk); the daemon starts it after the install.
-        if domain == Domain::Core && !was_installed {
+        //
+        // A fresh tool-only package is enabled too, for a different reason: it
+        // has no boot to arm, so `enabled` is its on/off switch. Landing it
+        // disabled would make "installed" and "callable" disagree from the
+        // first second.
+        if !was_installed && (domain == Domain::Core || service.is_tool_only()) {
             service.enabled = true;
         }
         service
     });
     // A core package has no start/stop surface (ADR-0050), so a fresh install
     // is enabled: the host must start it for flows and the console to use its
-    // capabilities. A plugin keeps the historical "install does not arm
-    // autostart" rule.
-    if domain == Domain::Core && !was_installed && result.is_ok() {
+    // capabilities. A tool-only package is enabled for the same on/off reason.
+    // A supervised plugin keeps the historical "install does not arm autostart"
+    // rule.
+    let enable_now = !was_installed
+        && (domain == Domain::Core || result.as_ref().is_ok_and(|service| service.is_tool_only()));
+    if enable_now {
         let marker = plugin_dir.join("enabled");
         if let Err(error) = fs::write(&marker, []) {
             return Err(InstallFailure::from(

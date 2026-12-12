@@ -297,6 +297,16 @@ impl<T: Send + 'static> BoundedPool<T> {
         Ok(())
     }
 
+    /// A submit-only view for a worker that outlives the `Daemon` struct borrow:
+    /// the per-service hook lane owns one and can keep submitting after the
+    /// event loop moved on. Closing the pool is still visible through the queue.
+    pub(super) fn handle(&self) -> PoolHandle<T> {
+        PoolHandle {
+            shared: self.shared.clone(),
+            capacity: self.capacity,
+        }
+    }
+
     /// daemon 退出时关闭入口并等 worker 收尾：排队的任务继续跑完，之后 worker
     /// 退出。正在跑的长任务会拖慢关闭，但不会丢下线程。
     pub(super) fn shutdown(&mut self) {
@@ -339,6 +349,29 @@ fn worker<T: Send + 'static>(
         };
         // 一个坏任务不能让整个池死掉：panic 只终止这一个任务。
         let _ = catch_unwind(AssertUnwindSafe(|| (runner)(item)));
+    }
+}
+
+/// A cloneable submit side of [`BoundedPool`], for callers that cannot keep the
+/// pool itself (the daemon's per-service hook lane).
+pub(super) struct PoolHandle<T: Send + 'static> {
+    shared: Arc<(Mutex<Queue<T>>, Condvar)>,
+    capacity: usize,
+}
+
+impl<T: Send + 'static> PoolHandle<T> {
+    pub(super) fn submit(&self, item: T) -> Result<(), (Busy, T)> {
+        let (lock, cvar) = &*self.shared;
+        let mut queue = lock.lock().expect("host blocking queue");
+        if queue.closed {
+            return Err((Busy::Closed, item));
+        }
+        if queue.items.len() >= self.capacity {
+            return Err((Busy::QueueFull, item));
+        }
+        queue.items.push_back(item);
+        cvar.notify_one();
+        Ok(())
     }
 }
 
@@ -540,6 +573,7 @@ fn run_work(work: Work) {
 /// Submit one tool-only hook task (#624). A full or closing pool answers the
 /// caller with a classified `Busy` failure instead of dropping its sink; the
 /// queue itself never grows past its fixed bound.
+#[cfg(test)]
 pub(super) fn submit_hook(pool: &BoundedPool<HostTask>, task: Box<HookTask>) {
     match pool.submit(HostTask::Hook(*task)) {
         Ok(()) => {}
