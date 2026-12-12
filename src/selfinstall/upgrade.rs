@@ -505,6 +505,69 @@ fn no_space(error: &str) -> bool {
     error.contains("No space left on device") || error.contains("os error 28")
 }
 
+/// Below this much free space the full release tree plus a staged binary
+/// will not fit; install only the host binary. 12 MiB is the aarch64-musl
+/// tree (~5.9 MiB), the staged binary (~2.5 MiB) and a working margin.
+const FULL_TREE_MIN_FREE: u64 = 12 * 1024 * 1024;
+
+#[cfg(unix)]
+fn free_bytes(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `path` is a valid NUL-terminated C string and `stat` points at
+    // writable storage for the duration of the call.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the same two arguments are valid for statvfs.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+fn free_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+fn low_space(dir: &Path, temp: &Path) -> bool {
+    [dir, temp]
+        .iter()
+        .filter_map(|path| free_bytes(path))
+        .min()
+        .is_some_and(|free| free < FULL_TREE_MIN_FREE)
+}
+
+/// Write only the release's `svcd` member to `dest`.
+///
+/// The last-resort path for a full disk: the stream is decompressed and the
+/// tar headers walked in memory, so no unpacked tree and no `core/` copies
+/// land on `/data`. `swap` recreates the aliases from the installed binary.
+fn extract_svcd(bytes: &[u8], dest: &Path) -> Result<(), String> {
+    let decoder = flate2::read::GzDecoder::new(bytes);
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive
+        .entries()
+        .map_err(|error| format!("read the release tar: {error}"))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|error| format!("read a release member: {error}"))?;
+        let path = entry
+            .path()
+            .map_err(|error| format!("read a release member path: {error}"))?;
+        if path.file_name().and_then(|name| name.to_str()) != Some("svcd") {
+            continue;
+        }
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        entry
+            .unpack(dest)
+            .map_err(|error| format!("write {}: {error}", dest.display()))?;
+        return Ok(());
+    }
+    Err(format!("{} is not in the release archive", dest.display()))
+}
+
 /// Unpack with the platform `tar` (GNU tar auto-detects gzip, Windows' bsdtar
 /// reads both tar.gz and zip). The archive was hash-verified first; the unpack
 /// is only about laying the files out without a new decoder dependency.
@@ -539,6 +602,23 @@ fn install_archive(
     // for aarch64 musl). Core packages travel beside the binary; if installing
     // them runs out of space, that is reported as skipped, not a failed
     // host upgrade (#923).
+    // On a small /data the full tree plus the staged binary does not fit.
+    // The host binary is the upgrade; write just that member and leave the
+    // core packages to their own catalog. Peak is one binary, not a tree.
+    if bytes.starts_with(&[0x1f, 0x8b]) && low_space(dir, &config.paths.temp_dir) {
+        let only = work.join("only");
+        fs::create_dir_all(&only)
+            .map_err(|error| format!("create {}: {}", only.display(), error))?;
+        if let Err(error) = extract_svcd(bytes, &only.join("svcd")) {
+            let _ = fs::remove_dir_all(&work);
+            return Err(error);
+        }
+        eprintln!("svcd: low space on /data; installing the host binary only");
+        let outcome = swap::install_files(dir, &only);
+        let _ = fs::remove_dir_all(&work);
+        outcome?;
+        return Ok(crate::manage::ops::core_release::Unpacked::default());
+    }
     let stream = streams_from_stdin(bytes);
     let archive = work.join(asset);
     if !stream {
@@ -568,6 +648,22 @@ fn install_archive(
                     "svcd: no space for the release's core packages; installing the host only"
                 );
                 outcome = swap::install_files(dir, &root);
+            }
+        }
+    }
+    // Still no room: drop the unpacked tree entirely and write only the
+    // `svcd` member to a staging file. Peak is one binary instead of the
+    // whole release tree plus a staged copy.
+    if let Err(error) = &outcome {
+        if no_space(error) && bytes.starts_with(&[0x1f, 0x8b]) {
+            let only = work.join("only");
+            let _ = fs::remove_dir_all(&unpacked_dir);
+            if fs::create_dir_all(&only).is_ok() {
+                if extract_svcd(bytes, &only.join("svcd")).is_ok() {
+                    core_skipped = true;
+                    eprintln!("svcd: writing only the host binary to fit /data");
+                    outcome = swap::install_files(dir, &only);
+                }
             }
         }
     }
@@ -791,6 +887,33 @@ mod tests {
         // `apply_remote` and the CLI check pass true; the HTTP face defaults to
         // true as well, so a published release is never hidden by the cache.
         assert_eq!(search_arguments(false)["refresh"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn the_last_resort_extracts_only_svcd() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let temp = crate::platform::test_support::TempDir::new();
+        let dir = &temp.0;
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut gz);
+            for (name, body) in [("pkg/svcd", &b"host"[..]), ("pkg/core/mcp.spk", &b"core"[..])] {
+                let mut header = tar::Header::new_gnu();
+                header.set_path(name).expect("path");
+                header.set_size(body.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                builder.append(&header, body).expect("append");
+            }
+        }
+        let bytes = gz.finish().expect("finish");
+        let dest = dir.join("svcd");
+        extract_svcd(&bytes, &dest).expect("extract");
+        assert_eq!(std::fs::read(&dest).expect("read"), b"host");
+        assert!(!dir.join("core").exists());
     }
 
     #[test]
