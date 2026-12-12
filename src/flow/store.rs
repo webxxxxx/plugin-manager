@@ -186,6 +186,49 @@ impl FlowStore {
         self.read(id)
     }
 
+    /// 改名：把 `from` 换成 `to`，内容一次写入，成功后删掉旧文件。
+    ///
+    /// 内容与 id 是同一次写入，所以「改 id + 改图」不会留下中间态；任何一步
+    /// 失败都回滚，读者要么看到旧定义，要么看到新定义。`expected` 是旧文件的
+    /// 版本令牌（改名同样不许覆盖别人的改动）；目标 id 已存在时拒绝，改名不
+    /// 替代删除。
+    pub fn rename(
+        &self,
+        from: &str,
+        to: &str,
+        value: &Value,
+        expected: Option<&str>,
+        caps: &DeploymentCaps,
+        capabilities: &dyn CapabilityCatalog,
+    ) -> Result<Stored, StoreError> {
+        valid_id_or_error(from)?;
+        valid_id_or_error(to)?;
+        if from == to {
+            return self.write(from, value, expected, caps, capabilities);
+        }
+        if self.exists(to)? {
+            return Err(StoreError::TargetExists { id: to.to_string() });
+        }
+        let current = self.read(from)?;
+        if let Some(expected) = expected {
+            if current.revision != expected {
+                return Err(StoreError::Conflict {
+                    id: from.to_string(),
+                    expected: expected.to_string(),
+                    actual: current.revision,
+                });
+            }
+        }
+        // 先写目标、再删旧文件：写失败时旧文件原样还在。
+        let written = self.write(to, value, None, caps, capabilities)?;
+        if let Err(error) = self.delete(from) {
+            // 删不掉旧文件就把新文件撤掉，别留下「同一条 flow 两份定义」。
+            let _ = self.delete(to);
+            return Err(error);
+        }
+        Ok(written)
+    }
+
     /// 定义文件是否存在。只 stat 文件、不解析：损坏的定义也应该能被删掉。
     pub fn exists(&self, id: &str) -> Result<bool, StoreError> {
         valid_id_or_error(id)?;
@@ -311,6 +354,10 @@ pub enum StoreError {
         expected: String,
         actual: String,
     },
+    /// 改名的目标 id 已经有一条定义。
+    TargetExists {
+        id: String,
+    },
     /// 替换已有定义却没带 `revision`。
     RevisionRequired {
         id: String,
@@ -361,6 +408,9 @@ impl fmt::Display for StoreError {
                 formatter,
                 "flow {id} 已存在（当前版本 {actual:?}）：替换时必须带 If-Match / revision"
             ),
+            StoreError::TargetExists { id } => {
+                write!(formatter, "flow {id} 已存在：改名不会覆盖另一条 flow")
+            }
             StoreError::Corrupt { id, detail } => {
                 write!(formatter, "flow {id} 不是合法 JSON：{detail}")
             }
@@ -629,6 +679,74 @@ mod tests {
             )
             .expect("replace");
         assert_eq!(second.revision, first.revision, "内容相同则版本相同");
+    }
+
+    #[test]
+    fn renaming_moves_the_definition_and_keeps_one_copy() {
+        let (_dir, store) = store();
+        let first = store
+            .write("old", &doc("old"), None, &unbounded(), &no_caps())
+            .expect("write");
+        let renamed = store
+            .rename(
+                "old",
+                "new",
+                &doc("new"),
+                Some(&first.revision),
+                &unbounded(),
+                &no_caps(),
+            )
+            .expect("rename");
+        assert_eq!(renamed.doc.expect("parsed").id, "new");
+        assert!(matches!(store.read("old"), Err(StoreError::NotFound(_))));
+        let roster = store.list(&unbounded(), &no_caps());
+        assert_eq!(roster.len(), 1, "改名只留一条：{:?}", roster.len());
+        assert_eq!(roster[0].id, "new");
+    }
+
+    #[test]
+    fn renaming_onto_an_existing_id_is_refused_and_leaves_both() {
+        let (_dir, store) = store();
+        store
+            .write("old", &doc("old"), None, &unbounded(), &no_caps())
+            .expect("write old");
+        store
+            .write("taken", &doc("taken"), None, &unbounded(), &no_caps())
+            .expect("write taken");
+        let error = store
+            .rename(
+                "old",
+                "taken",
+                &doc("taken"),
+                None,
+                &unbounded(),
+                &no_caps(),
+            )
+            .expect_err("目标已存在");
+        assert!(matches!(error, StoreError::TargetExists { .. }), "{error}");
+        assert!(store.exists("old").expect("stat old"));
+        assert!(store.exists("taken").expect("stat taken"));
+    }
+
+    #[test]
+    fn renaming_with_a_stale_revision_is_a_conflict_and_changes_nothing() {
+        let (_dir, store) = store();
+        store
+            .write("old", &doc("old"), None, &unbounded(), &no_caps())
+            .expect("write");
+        let error = store
+            .rename(
+                "old",
+                "new",
+                &doc("new"),
+                Some("deadbeef"),
+                &unbounded(),
+                &no_caps(),
+            )
+            .expect_err("过期令牌");
+        assert!(matches!(error, StoreError::Conflict { .. }), "{error}");
+        assert!(store.exists("old").expect("stat old"));
+        assert!(!store.exists("new").expect("stat new"));
     }
 
     #[test]

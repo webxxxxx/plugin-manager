@@ -247,6 +247,36 @@ function run() {
     assert.equal(fromValue.doc.revision, "rev-2", "a plain document is seeded with the revision");
   }
 
+  // ---- 改 id 走原地改名：旧 revision 不发给新 id，保存后重新绑定来源 id ----
+  {
+    const doc = new Model.FlowV4Doc(
+      {
+        ir: "flow/2.0",
+        id: "demo1",
+        version: "1.0.0",
+        contract: {},
+        interface: {},
+        graph: { nodes: [], edges: [] }
+      },
+      { revision: "rev-1" }
+    );
+    assert.equal(doc.loadedId, "demo1", "a loaded doc remembers the id it came from");
+    assert.equal(doc.renamed(), false);
+    assert.equal(doc.ifMatch("demo1"), "rev-1");
+    doc.doc.id = "demo2";
+    assert.equal(doc.renamed(), true, "changing the id is a rename, not a create");
+    assert.equal(doc.ifMatch("demo2"), null, "the old token never goes to the new id");
+    assert.equal(doc.ifMatch(doc.loadedId), "rev-1", "the rename keeps the old id's token");
+    doc.markSaved("rev-9");
+    assert.equal(doc.loadedId, "demo2", "a save rebinds the source id");
+    assert.equal(doc.renamed(), false, "saving the renamed doc ends the rename");
+    assert.equal(doc.ifMatch("demo2"), "rev-9");
+    const draft = new Model.FlowV4Doc();
+    draft.setDocPath(["id"], "fresh");
+    assert.equal(draft.loadedId, null, "a brand-new draft has no source id");
+    assert.equal(draft.renamed(), false, "a brand-new draft is not a rename");
+  }
+
   // ---- 验收 1：从空白画出分支+汇合图 ------------------------------------
   {
     const state = newState();
@@ -949,10 +979,50 @@ function run() {
     assert.equal(state.setMappingMode(nodes.fetch.id, "in", "url", "default"), true);
     assert.deepEqual(plain(state.doc.node(nodes.fetch.id).in.url), { $default: [{ $from: "/input/url" }, ""] });
     state.selectNode(nodes.fetch.id);
-    assert.ok(state.render().inspector.includes('data-action="map-fallback"'), "default mode UI");
-    state.setMappingValue(nodes.fetch.id, "in", "url", "x");
-    state.setMappingFallback(nodes.fetch.id, "in", "url", "fallback");
-    assert.deepEqual(plain(state.doc.node(nodes.fetch.id).in.url), { $default: ["x", "fallback"] });
+    const defaultRow = state.render().inspector;
+    assert.ok(defaultRow.includes('data-action="map-value"'), "default mode keeps one value input");
+    assert.ok(
+      !defaultRow.includes('data-action="map-fallback"'),
+      "default mode must not render a second fallback box"
+    );
+    state.setMappingWhole(nodes.fetch.id, "in", "url", {
+      $default: [{ $from: "/input/url" }, "fallback"]
+    });
+    assert.deepEqual(plain(state.doc.node(nodes.fetch.id).in.url), {
+      $default: [{ $from: "/input/url" }, "fallback"]
+    });
+    assert.equal(
+      state.saveExprDialog('{"$default": [{"$from": "/input/url"}, "n/a"]}'),
+      false,
+      "saving an unopened dialog is refused"
+    );
+    state.openExprDialog(nodes.fetch.id, "in", "url");
+    assert.equal(
+      state.saveExprDialog('{"$default": [{"$from": "/input/url"}, "n/a"]}'),
+      true,
+      "the full-value dialog replaces the whole mapping"
+    );
+    assert.deepEqual(plain(state.doc.node(nodes.fetch.id).in.url), {
+      $default: [{ $from: "/input/url" }, "n/a"]
+    });
+
+    // 通用约束：不管映射值是哪一种形状，单个字段都只画一个值控件。
+    for (const [label, value] of [
+      ["field", { $from: "/input/url" }],
+      ["constant", "n/a"],
+      ["expression", { $add: [1, 2] }],
+      ["default", { $default: [{ $from: "/input/url" }, "n/a"] }]
+    ]) {
+      state.setMappingWhole(nodes.fetch.id, "in", "url", value);
+      const html = state.render().inspector;
+      assert.equal(
+        countOf(html, 'data-action="map-value"') + countOf(html, 'data-action="map-field"'),
+        1,
+        label + " mapping must render exactly one value control"
+      );
+      assert.equal(countOf(html, 'data-action="map-fallback"'), 0, label + " must not add a fallback box");
+    }
+
     assert.equal(state.addMappingKey(nodes.fetch.id, "in", "extra"), true);
     assert.ok(state.doc.node(nodes.fetch.id).in.extra);
     assert.equal(state.removeMappingKey(nodes.fetch.id, "in", "extra"), true);
@@ -1958,6 +2028,36 @@ await (async () => {
     !("if-match" in plainPut.options.headers),
     "no revision means no If-Match (the backend then refuses to replace)"
   );
+
+  // ---- 改名：改 id 后保存是原地改名，不是再建一条 -------------------------
+  apiCalls.length = 0;
+  instance.doc.doc.id = "alpha";
+  instance.doc.loadedId = "alpha";
+  instance.doc.revision = "rev-alpha";
+  instance.doc.revisionId = "alpha";
+  instance.doc.doc.id = "beta";
+  await domContext.FlowV4EditorSaveToServer();
+  const renamePost = apiCalls
+    .filter(function (call) {
+      return call.options && call.options.method === "POST" && /\/rename$/.test(call.path);
+    })
+    .pop();
+  assert.ok(renamePost, "renaming issues a POST to the rename endpoint");
+  assert.equal(renamePost.path, "/api/v1/flows/alpha/rename", "the rename names the old id");
+  assert.equal(
+    renamePost.options.headers["if-match"],
+    "rev-alpha",
+    "the rename carries the old id's token"
+  );
+  const renameBody = JSON.parse(renamePost.options.body);
+  assert.equal(renameBody.to, "beta", "the body names the new id");
+  assert.equal(renameBody.definition.id, "beta", "the saved definition already carries the new id");
+  assert.equal(
+    instance.doc.loadedId,
+    "beta",
+    "after the rename the doc's source id is the new one"
+  );
+  assert.equal(instance.doc.renamed(), false);
 
   // ---- 行为：滚轮 / 点选 / 失焦 change 都按帧合并，不整页重建 ------------
   const frames = [];

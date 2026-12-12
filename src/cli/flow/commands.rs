@@ -30,6 +30,12 @@ enum Command {
         path: String,
         if_match: Option<String>,
     },
+    /// 原地改名：内容随 id 一起搬，旧定义在新定义写成功后删除。
+    Rename {
+        from: String,
+        to: String,
+        if_match: Option<String>,
+    },
     Delete {
         id: String,
     },
@@ -111,6 +117,11 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::List => list(&config),
         Command::ShowDef { id } => show_def(&config, &id),
         Command::Upsert { path, if_match } => upsert(&config, &path, if_match.as_deref()),
+        Command::Rename {
+            from,
+            to,
+            if_match,
+        } => rename(&config, &from, &to, if_match.as_deref()),
         Command::Delete { id } => delete(&config, &id),
         Command::Runs { flow, limit } => runs(&config, flow.as_deref(), limit),
         Command::Run {
@@ -248,6 +259,25 @@ fn upsert(config: &Config, path: &str, if_match: Option<&str>) -> i32 {
     match request(config, "flow.def.put", params) {
         Ok(result) => {
             println!("{} {}", text(&result, "id"), text(&result, "revision"));
+            EXIT_OK
+        }
+        Err(code) => code,
+    }
+}
+
+fn rename(config: &Config, from: &str, to: &str, if_match: Option<&str>) -> i32 {
+    let mut params = json!({ "from": from, "to": to });
+    if let Some(if_match) = if_match {
+        params["revision"] = json!(if_match);
+    }
+    match request(config, "flow.def.rename", params) {
+        Ok(result) => {
+            println!(
+                "renamed {} -> {} {}",
+                from,
+                text(&result, "id"),
+                text(&result, "revision")
+            );
             EXIT_OK
         }
         Err(code) => code,
@@ -544,6 +574,8 @@ fn usage() {
          \x20 list                             列出 flows 目录的定义\n\
          \x20 show <id>                        显示一份定义与版本令牌\n\
          \x20 upsert <file> [--if-match TOKEN] 校验后原子替换定义\n\
+         \x20 rename <from> <to> [--if-match TOKEN]\n\
+         \x20                                  原地改名：旧定义在新定义写成功后删除\n\
          \x20 delete <id>                      删除一份定义\n\
          \x20 runs [--flow ID] [--limit N]     列出最近的 run\n\
          \x20 run <id> [--binding uses=provider...] [--input JSON] [--params JSON] [--version V]\n\
@@ -583,6 +615,28 @@ mod tests {
             Command::ShowDef {
                 id: "digest".into()
             }
+        );
+        assert_eq!(
+            parse(&args(&["rename", "old", "new", "--if-match", "sha256:abc"])).expect("rename"),
+            Command::Rename {
+                from: "old".into(),
+                to: "new".into(),
+                if_match: Some("sha256:abc".into())
+            }
+        );
+        assert_eq!(
+            parse(&args(&["rename", "old", "new"])).expect("rename without a token"),
+            Command::Rename {
+                from: "old".into(),
+                to: "new".into(),
+                if_match: None
+            }
+        );
+        assert_eq!(parse(&args(&["rename", "only-one"])), Err(()));
+        assert_eq!(
+            parse(&args(&["rename", "a", "b", "c"])),
+            Err(()),
+            "a third id is a usage error"
         );
         assert_eq!(
             parse(&args(&["upsert", "flow.json", "--if-match", "sha256:abc"])).expect("upsert"),

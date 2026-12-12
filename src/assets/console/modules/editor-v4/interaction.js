@@ -56,6 +56,7 @@
     var token = revision || null;
     if (doc instanceof Doc) {
       doc.revision = token;
+      doc.revisionId = token ? String((doc.doc && doc.doc.id) || '') : null;
       return doc;
     }
     return new Doc(doc === undefined ? undefined : doc, { revision: token });
@@ -69,6 +70,11 @@
     if (!this.doc.doc.id) {
       this.doc.setDocField('id', 'demo');
       this.doc.setDocField('version', '0.1.0');
+      // 打开时还没有 id 的空文档：等默认 id 落下后再把令牌绑定到它，
+      // 否则首个保存会因为 revisionId 是空串而丢掉 If-Match。
+      if (this.doc.revision && !this.doc.revisionId) {
+        this.doc.revisionId = String(this.doc.doc.id || '');
+      }
     }
     this.catalog = options.catalog || [];
     this.flows = options.flows || [];
@@ -304,7 +310,7 @@
         return false;
       }
     }
-    this.setMappingValue(dialog.node, dialog.section, dialog.key, value);
+    this.setMappingWhole(dialog.node, dialog.section, dialog.key, value);
     this.exprDialog = null;
     return true;
   };
@@ -1190,27 +1196,14 @@
     return this.setMapping(nodeId, section, key, '');
   };
 
-  FlowV4EditorState.prototype.setMappingValue = function (nodeId, section, key, raw) {
+  /// 整段替换一个映射值（`$default` 的两个操作数也在这里一次改完）。
+  FlowV4EditorState.prototype.setMappingWhole = function (nodeId, section, key, value) {
     if (!key) {
       // 整段 out 就是表达式：直接替换 section，不写空字符串键。
-      this.doc.setNodeField(nodeId, section, raw);
+      this.doc.setNodeField(nodeId, section, value);
       return true;
     }
-    var current = this.mappingValue(nodeId, section, key);
-    if (isObject(current) && current.$default) {
-      current.$default[0] = raw;
-      return this.setMapping(nodeId, section, key, current);
-    }
-    return this.setMapping(nodeId, section, key, raw);
-  };
-
-  FlowV4EditorState.prototype.setMappingFallback = function (nodeId, section, key, fallback) {
-    var current = this.mappingValue(nodeId, section, key);
-    if (isObject(current) && current.$default) {
-      current.$default[1] = fallback;
-      return this.setMapping(nodeId, section, key, current);
-    }
-    return this.setMapping(nodeId, section, key, mappingOf().withDefault(current, fallback));
+    return this.setMapping(nodeId, section, key, value);
   };
 
   FlowV4EditorState.prototype.addMappingKey = function (nodeId, section, key) {
@@ -1305,7 +1298,11 @@
       this.doc.dirty = true;
     } else {
       try {
-        this.doc = new global.FlowV4Model.FlowV4Doc(parsed, { revision: this.doc.revision });
+        this.doc = new global.FlowV4Model.FlowV4Doc(parsed, {
+          revision: this.doc.revision,
+          revisionId: this.doc.revisionId,
+          loadedId: this.doc.loadedId
+        });
       } catch (error) {
         this.setMessage('文档代码不合法：' + error.message, true);
         return false;

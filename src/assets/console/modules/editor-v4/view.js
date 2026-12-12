@@ -1893,25 +1893,19 @@
         if (mode === 'field') {
           control = fieldInput(node, section, key, value.$from);
         } else if (mode === 'default') {
+          // `$default` 是整段映射值：行内只给一个输入框，主值和回退值都在
+          // 这里编辑（完整 JSON 点行尾的编辑图标）。两个操作数各画一个框会
+          // 让表单看起来有两个同名字段。
           control =
-            '<textarea class="fv4-json" rows="2" data-action="map-value" data-node="' +
+            '<input class="fv4-inline" data-action="map-value" data-node="' +
             attr(node.id) +
             '" data-section="' +
             attr(section) +
             '" data-key="' +
             attr(key) +
-            '" data-type="json" data-mode="default" placeholder="主值：JSON 或 {&quot;$from&quot;: &quot;/input/x&quot;}">' +
-            esc(jsonText(value.$default && value.$default[0])) +
-            '</textarea>' +
-            '<textarea class="fv4-json" rows="2" data-action="map-fallback" data-node="' +
-            attr(node.id) +
-            '" data-section="' +
-            attr(section) +
-            '" data-key="' +
-            attr(key) +
-            '" data-type="json" data-mode="constant" placeholder="回退值（常量）">' +
-            esc(jsonText(value.$default && value.$default[1])) +
-            '</textarea>';
+            '" data-type="json" data-mode="expression" value="' +
+            attr(jsonInline(value)) +
+            '" placeholder=\'{"$default": [{"$from": "/input/x"}, "fallback"]}\'>';
         } else if (mode === 'constant') {
           // 常量直接输入文本；看起来像 JSON 的由编辑器解析，不逼用户写引号。
           var literal = typeof value === 'string' ? value : jsonText(value);

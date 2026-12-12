@@ -28,6 +28,9 @@ impl ApiFace {
     pub(super) fn flow_definition_put(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_definition_rename(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
     pub(super) fn flow_delete(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }

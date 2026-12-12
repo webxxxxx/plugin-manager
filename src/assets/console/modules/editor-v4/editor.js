@@ -937,7 +937,7 @@
         var wrap = target.parentElement;
         var textarea = wrap
           ? wrap.querySelector(
-              'textarea[data-action="map-value"], textarea[data-action="edge-when"], textarea[data-action="map-fallback"], textarea[data-role="expr-text"]'
+              'textarea[data-action="map-value"], textarea[data-action="edge-when"], textarea[data-role="expr-text"]'
             )
           : null;
         if (textarea && template) replaceSelection(textarea, template);
@@ -991,21 +991,11 @@
       } else if (action === 'map-value') {
         var mapParsed = parseJsonField(target, target.getAttribute('data-mode') || 'expression');
         if (!mapParsed.ok) return;
-        state().setMappingValue(
+        state().setMappingWhole(
           target.getAttribute('data-node'),
           target.getAttribute('data-section'),
           target.getAttribute('data-key'),
           mapParsed.value
-        );
-        refresh();
-      } else if (action === 'map-fallback') {
-        var fallbackParsed = parseJsonField(target, 'constant');
-        if (!fallbackParsed.ok) return;
-        state().setMappingFallback(
-          target.getAttribute('data-node'),
-          target.getAttribute('data-section'),
-          target.getAttribute('data-key'),
-          fallbackParsed.value
         );
         refresh();
       } else if (action === 'human-schema-type') {
@@ -1821,37 +1811,57 @@
       return Promise.resolve(false);
     }
     var headers = { 'content-type': 'application/json' };
-    if (instance.doc.revision) headers['if-match'] = instance.doc.revision;
+    // 改了文档 id 就是原地改名：旧 revision 属于旧 id，不能拿去比新 id 的
+    // 版本；新的定义与 id 一次提交给 rename，服务端写成功后才删旧文件。
+    var from = instance.doc.loadedId || '';
+    var renaming = !!from && from !== id;
+    if (renaming && instance.subflowStack.length) {
+      instance.setMessage('子流改名请在根图里做：父节点还引用着旧 id', true);
+      render();
+      return Promise.resolve(false);
+    }
+    var ifMatch = instance.doc.ifMatch(renaming ? from : id);
+    if (ifMatch) headers['if-match'] = ifMatch;
     error('');
-    instance.setMessage('保存中…');
+    instance.setMessage(renaming ? '改名中…' : '保存中…');
     render();
     instance.doc.normalizeLayout();
-    var endpoint = '/api/v1/flows/' + encodeURIComponent(id) + '/definition';
+    var endpoint = renaming
+      ? '/api/v1/flows/' + encodeURIComponent(from) + '/rename'
+      : '/api/v1/flows/' + encodeURIComponent(id) + '/definition';
+    var body = renaming
+      ? '{"to":' + JSON.stringify(id) + ',"definition":' + instance.doc.toText() + '}'
+      : instance.doc.toText();
     return global
       .api(endpoint, {
-        method: 'PUT',
+        method: renaming ? 'POST' : 'PUT',
         headers: headers,
-        body: instance.doc.toText()
+        body: body
       })
       .then(function (saved) {
         var revision = saved && (saved.revision || saved.etag);
         if (revision !== undefined) {
           instance.doc.markSaved(revision);
-          instance.setMessage('已保存 ' + id);
+          instance.setMessage(renaming ? '已改名 ' + from + ' → ' + id : '已保存 ' + id);
+          if (renaming) loadFlows(instance);
           render();
           return true;
         }
         return global
-          .api(endpoint)
+          .api('/api/v1/flows/' + encodeURIComponent(id) + '/definition')
           .then(function (found) {
             instance.doc.markSaved(found && found.revision);
-            instance.setMessage('已保存 ' + id);
+            instance.setMessage(renaming ? '已改名 ' + from + ' → ' + id : '已保存 ' + id);
+            if (renaming) loadFlows(instance);
             render();
             return true;
           })
           .catch(function () {
             instance.doc.markSaved();
-            instance.setMessage('已保存 ' + id + '（revision 未刷新）');
+            instance.setMessage(
+              (renaming ? '已改名 ' + from + ' → ' + id : '已保存 ' + id) + '（revision 未刷新）'
+            );
+            if (renaming) loadFlows(instance);
             render();
             return true;
           });

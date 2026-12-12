@@ -31,6 +31,14 @@ pub(crate) enum FlowCommand {
         definition: Value,
         revision: Option<String>,
     },
+    /// 改名 + 替换：把 `from` 的定义换成 `to`，内容一次写入。目标已存在时拒绝。
+    DefRename {
+        from: String,
+        to: String,
+        /// 不带就是纯改名：daemon 读旧文件、只把 `id` 换成 `to`。
+        definition: Option<Value>,
+        revision: Option<String>,
+    },
     DefDelete {
         id: String,
     },
@@ -149,6 +157,23 @@ pub(crate) fn parse(
                     params,
                     "definition",
                     "flow.def.put requires definition",
+                )?,
+                revision: optional_string(params, "revision"),
+            }))
+        }
+        "flow.def.rename" => {
+            let from =
+                required_string(id.clone(), params, "from", "flow.def.rename requires from")?;
+            let to = required_string(id, params, "to", "flow.def.rename requires to")?;
+            Ok(v4(FlowCommand::DefRename {
+                from,
+                to,
+                // 不带 definition 就是纯改名：daemon 读旧文件、只换 id。
+                definition: optional_object(
+                    rpc_id.clone(),
+                    params,
+                    "definition",
+                    "flow.def.rename definition must be an object",
                 )?,
                 revision: optional_string(params, "revision"),
             }))
@@ -344,6 +369,26 @@ fn required_object(
     match params.get(key) {
         Some(value) if value.is_object() => Ok(value.clone()),
         _ => Err(rpc::err_data(
+            id,
+            -32602,
+            message,
+            Problem::Invalid.error_data(),
+        )),
+    }
+}
+
+/// 可选对象：缺键或 `null` 是「没带」，类型不对才是参数错误。
+#[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.
+fn optional_object(
+    id: Option<Value>,
+    params: &Value,
+    key: &str,
+    message: &str,
+) -> Result<Option<Value>, rpc::Response> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) if value.is_object() => Ok(Some(value.clone())),
+        Some(_) => Err(rpc::err_data(
             id,
             -32602,
             message,

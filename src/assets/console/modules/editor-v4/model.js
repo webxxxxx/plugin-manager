@@ -116,6 +116,15 @@
     normalizeLayout(doc);
     this.doc = doc;
     this.revision = options.revision || null;
+    // revision 只对「打开/保存时的那个 id」有效。用户把文档 id 改掉之后，
+    // 旧令牌不能当 If-Match 发出去，否则服务端会拿新 id 的版本号去比。
+    this.revisionId = options.revisionId
+      || (this.revision ? String((this.doc && this.doc.id) || '') : null);
+    // 文档是从哪个 id 打开的：保存时它和当前 id 不一致就说明用户在改名。
+    // 新建的草稿没有来源 id（null），第一次保存就是新建。
+    this.loadedId = options.loadedId !== undefined
+      ? options.loadedId
+      : (this.revision ? String((this.doc && this.doc.id) || '') : null);
     this.dirty = false;
   }
 
@@ -526,7 +535,26 @@
 
   FlowV4Doc.prototype.markSaved = function (revision) {
     this.dirty = false;
-    if (revision !== undefined) this.revision = revision;
+    // 保存成功后，磁盘上的 id 就是当前文档 id：改名的下一次保存不再触发改名。
+    this.loadedId = String((this.doc && this.doc.id) || '') || null;
+    if (revision === undefined) return;
+    this.revision = revision;
+    this.revisionId = revision ? String((this.doc && this.doc.id) || '') : null;
+  };
+
+  /// 文档是否改了 id（保存时要走改名而不是新建）。
+  FlowV4Doc.prototype.renamed = function () {
+    var current = String((this.doc && this.doc.id) || '');
+    return !!this.loadedId && this.loadedId !== current;
+  };
+
+  /// 目标 id 对应的 If-Match 令牌；id 与打开/保存时不一致就返回 null
+  /// （改名走 rename，旧令牌属于旧 id，不能拿去比新 id 的版本）。
+  FlowV4Doc.prototype.ifMatch = function (id) {
+    var target = String(
+      id === undefined || id === null ? (this.doc && this.doc.id) || '' : id
+    );
+    return this.revision && this.revisionId === target ? this.revision : null;
   };
 
   global.FlowV4Model = {

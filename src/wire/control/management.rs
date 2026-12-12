@@ -318,6 +318,15 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         idempotent: false,
     },
     ManagementTool {
+        name: "svcd.flow_def_rename",
+        description: "原地改名一条 flow/2.0 定义：带 definition 时内容与 id 一次落盘，旧定义在新定义写成功后删除；目标 id 已存在时拒绝。",
+        input_schema: r#"{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"definition":{"type":"object"},"revision":{"type":"string"}},"required":["from","to"]}"#,
+        method: "flow.def.rename",
+        tier: Endpoint::Admin,
+        effect: ToolEffect::Write,
+        idempotent: false,
+    },
+    ManagementTool {
         name: "svcd.flow_def_validate",
         description: "只校验一份 flow/2.0 定义、不落盘；返回全部 issue，合法时附编译后的 Plan。",
         input_schema: r#"{"type":"object","properties":{"definition":{"type":"object"}},"required":["definition"]}"#,

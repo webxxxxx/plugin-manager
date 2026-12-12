@@ -7,6 +7,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
         Some("list") if args.len() == 1 => Ok(Command::List),
         Some("show") => one_id(&args[1..]).map(|id| Command::ShowDef { id }),
         Some("upsert") => parse_upsert(&args[1..]),
+        Some("rename") => parse_rename(&args[1..]),
         Some("delete") => one_id(&args[1..]).map(|id| Command::Delete { id }),
         Some("runs") => parse_runs(&args[1..]),
         Some("run") => parse_run(&args[1..]),
@@ -75,8 +76,35 @@ pub(super) fn parse_upsert(args: &[String]) -> Result<Command, ()> {
     })
 }
 
-pub(super) fn parse_runs(args: &[String]) -> Result<Command, ()> {
-    let mut flow = None;
+/// `rename <from> <to> [--if-match TOKEN]`：两个位置参数，顺序固定。
+pub(super) fn parse_rename(args: &[String]) -> Result<Command, ()> {
+    let mut ids = Vec::new();
+    let mut if_match = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--if-match" {
+            if_match = Some(non_empty(take_value(args, &mut index)?)?);
+        } else if let Some(value) = arg.strip_prefix("--if-match=") {
+            if_match = Some(non_empty(value)?);
+        } else if arg.starts_with('-') || ids.len() == 2 {
+            return Err(());
+        } else {
+            ids.push(arg.clone());
+        }
+        index += 1;
+    }
+    match ids.as_slice() {
+        [from, to] if !from.is_empty() && !to.is_empty() => Ok(Command::Rename {
+            from: from.clone(),
+            to: to.clone(),
+            if_match,
+        }),
+        _ => Err(()),
+    }
+}
+
+pub(super) fn parse_runs(args: &[String]) -> Result<Command, ()> {    let mut flow = None;
     let mut limit = None;
     let mut index = 0;
     while index < args.len() {

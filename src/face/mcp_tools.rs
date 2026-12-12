@@ -439,6 +439,9 @@ mod tests {
                         "text": "x=1",
                         "strategy": "replace",
                         "flow": "demo",
+                        // 改名：旧 id 与新 id 都是必填。
+                        "from": "demo",
+                        "to": "demo-renamed",
                         "older_than_days": 1,
                         "definition": {},
                         // v4 控制方法的必填参数。

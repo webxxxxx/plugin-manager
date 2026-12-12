@@ -31,6 +31,12 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
         "/api/v1/flows/{id}/definition",
         "flow_definition_put",
     ),
+    // 原地改名：旧定义在新定义落盘成功后才删掉，目标已存在时 409。
+    routes::ApiRouteDef::json(
+        "POST",
+        "/api/v1/flows/{id}/rename",
+        "flow_definition_rename",
+    ),
     // 触发器开关：每个 flow 一份 `<id>.config.json`。
     routes::ApiRouteDef::api("PUT", "/api/v1/flows/{id}/armed", "flow_armed", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/{id}", "flow_delete", false),
@@ -99,6 +105,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     (
         "flow_definition_put",
         HandlerKind::Response(ApiFace::flow_definition_put),
+    ),
+    (
+        "flow_definition_rename",
+        HandlerKind::Response(ApiFace::flow_definition_rename),
     ),
     ("flow_delete", HandlerKind::Response(ApiFace::flow_delete)),
     ("flow_armed", HandlerKind::Response(ApiFace::flow_armed)),
@@ -215,6 +225,53 @@ impl ApiFace {
             call,
             "flow.def.put",
             json!({ "id": id, "definition": definition, "revision": revision }),
+        )
+    }
+
+    /// `POST /api/v1/flows/{id}/rename`：原地改名。body `{to, definition?}`，
+    /// `If-Match` 或 body 里的 `revision` 只要一个。
+    ///
+    /// 带 `definition` 时「改 id + 改图」一次落盘（编辑器保存走这条）；不带就是
+    /// 纯改名，旧文件原样搬过去。旧定义在新定义写成功后才删除，目标 id 已存在
+    /// 时 409——改名不替代删除。
+    pub(super) fn flow_definition_rename(&self, call: &ApiCall<'_>) -> Response {
+        let from = call.param("id");
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Some(to) = body
+            .get("to")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|to| !to.is_empty())
+        else {
+            return bad_request("to is required: the new flow id");
+        };
+        let definition = match body.get("definition") {
+            Some(Value::Object(definition)) => Value::Object(definition.clone()),
+            None | Some(Value::Null) => Value::Null,
+            Some(_) => return bad_request("definition must be a JSON object"),
+        };
+        let revision = body
+            .get("revision")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                call.header("if-match")
+                    .map(|value| value.trim().trim_matches('"').to_string())
+                    .filter(|value| !value.is_empty())
+            });
+        flow_rpc(
+            self,
+            call,
+            "flow.def.rename",
+            json!({
+                "from": from,
+                "to": to,
+                "definition": definition,
+                "revision": revision,
+            }),
         )
     }
 

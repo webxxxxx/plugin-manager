@@ -107,6 +107,28 @@ pub fn read(dir: &Path, id: &str) -> FlowConfig {
     }
 }
 
+/// 定义改名时把 `<from>.config.json` 跟着搬过去。没有配置文件是常态（默认
+/// 启用），不算失败；目标已有配置时以目标为准，不覆盖。
+pub fn rename(dir: &Path, from: &str, to: &str) -> Result<(), ConfigError> {
+    if !super::store::valid_id(from) {
+        return Err(ConfigError::InvalidId(from.to_string()));
+    }
+    if !super::store::valid_id(to) {
+        return Err(ConfigError::InvalidId(to.to_string()));
+    }
+    let from = path(dir, from);
+    let to = path(dir, to);
+    match fs::rename(&from, &to) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(ConfigError::Io {
+            path: from,
+            detail: error.to_string(),
+        }),
+    }
+}
+
 /// 写一条 flow 的触发器开关。同目录临时文件 + rename：并发读者不会看到半个
 /// JSON，写入中途崩溃也只会留下一个临时文件。
 pub fn set_armed(dir: &Path, id: &str, armed: bool) -> Result<FlowConfig, ConfigError> {

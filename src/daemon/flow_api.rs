@@ -97,6 +97,60 @@ impl Daemon {
                     "updated_at": stored.updated_at,
                 }))
             }
+            FlowCommand::DefRename {
+                from,
+                to,
+                definition,
+                revision,
+            } => {
+                // 改名 = 写新文件 + 删旧文件，内容与 id 一次落盘；旁路配置跟着
+                // 搬过去，触发器开关不会因为改名被重置成默认值。
+                let store = self.flow_store();
+                let definition = match definition {
+                    Some(definition) => definition,
+                    // 纯改名：旧文件原样搬过去，只把文档 id 换掉。
+                    None => {
+                        let mut value = store.read(&from).map_err(store_error)?.value;
+                        match value.as_object_mut() {
+                            Some(object) => {
+                                object.insert("id".to_string(), json!(to));
+                            }
+                            None => {
+                                return Err(store_error(StoreError::Corrupt {
+                                    id: from,
+                                    detail: "定义不是 JSON 对象".to_string(),
+                                }))
+                            }
+                        }
+                        value
+                    }
+                };
+                let stored = store
+                    .rename(
+                        &from,
+                        &to,
+                        &definition,
+                        revision.as_deref(),
+                        &self.config.deployment,
+                        &super::flow_targets::capabilities(&self.host),
+                    )
+                    .map_err(store_error)?;
+                if let Err(error) =
+                    config::rename(&self.config.paths.flows_dir, &from, &to)
+                {
+                    crate::platform::log::record(
+                        crate::platform::log::Level::Warn,
+                        &format!("flow {from} 改名后旁路配置没搬过去：{error}"),
+                    );
+                }
+                self.flow.flows_changed();
+                Ok(json!({
+                    "id": to,
+                    "renamed_from": from,
+                    "revision": stored.revision,
+                    "updated_at": stored.updated_at,
+                }))
+            }
             FlowCommand::DefDelete { id } => {
                 // 定义不存在时先 404：不要顺手清掉同 id 的孤儿 run。只 stat
                 // 文件而不解析，损坏的定义也应该能被删掉。
@@ -298,7 +352,9 @@ fn config_error(error: ConfigError) -> ProblemError {
 fn store_error(error: StoreError) -> ProblemError {
     let problem = match &error {
         StoreError::NotFound(_) => Problem::UnknownService,
-        StoreError::Conflict { .. } | StoreError::RevisionRequired { .. } => Problem::Conflict,
+        StoreError::Conflict { .. }
+        | StoreError::RevisionRequired { .. }
+        | StoreError::TargetExists { .. } => Problem::Conflict,
         StoreError::InvalidId(_)
         | StoreError::IdMismatch { .. }
         | StoreError::Invalid { .. }
