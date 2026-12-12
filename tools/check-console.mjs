@@ -1172,6 +1172,35 @@ const CHECKS = [
     },
   },
   {
+    id: "plugin-fullscreen-float",
+    run(page) {
+      const css = cssRule(page, ".plugin-window-float") || "";
+      if (!css.includes("position:absolute") || !css.includes("backdrop-filter")) {
+        throw new Error("the full-screen float is not a translucent overlay");
+      }
+      if (!page.includes(".plugin-window.full .plugin-window-float { display:flex; }")) {
+        throw new Error("the full-screen float is not shown in full screen");
+      }
+      if (!page.includes(".plugin-window.full .plugin-window-head { display:none; }")) {
+        throw new Error("full screen still leaves the white window head");
+      }
+      const open = functionBody(page, "openAppWindow");
+      for (const needle of ["plugin-window-float", "float.appendChild(floatFull)", "float.appendChild(floatClose)"]) {
+        if (!open.includes(needle)) {
+          throw new Error("the full-screen float is not wired: " + needle);
+        }
+      }
+      const key = functionBody(page, "onKey");
+      if (!key.includes("setFull(false)")) {
+        throw new Error("Escape does not leave full screen before closing");
+      }
+      return "full-screen controls float over the plugin in a translucent top-right pill";
+    },
+    mutate(page) {
+      return page.replace("  float.appendChild(floatFull);\n", "");
+    },
+  },
+  {
     id: "initial-tab-waits-for-footer",
     run(page) {
       const sheet = functionBody(page, "showSettingsModal");
