@@ -77,6 +77,23 @@ pub struct Summary {
         skip_serializing_if = "Option::is_none"
     )]
     pub install_dir: Option<String>,
+    /// 清单声明的执行模式，规范顺序 `service` / `tool`；没有 `exec` 的项为空。
+    ///
+    /// 这是 flow/CLI 在调用前判断“这个包是否支持 tool 模式”的第一个事实：
+    /// `["tool"]` 是纯工具型，`["service","tool"]` 是双模式。具体哪些能力能
+    /// 走一次性 hook 看 [`Self::tool_capabilities`]。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<String>,
+    /// 可作为一次性 hook 调用的能力名；工具型包的默认 hook 也在这里。
+    ///
+    /// 双模式包停着时，只有这些能力能被 flow/MCP 以普通名字调用；没有列出的
+    /// `doc_*` 等能力仍只走服务通道。`tool_only` 的包通常等于能力全集。
+    #[serde(
+        rename = "toolCapabilities",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tool_capabilities: Vec<String>,
     /// The device ids this package is restricted to (`compat.devices` in the
     /// manifest); absent when any device of the platform may run it.
     ///
@@ -110,6 +127,20 @@ pub struct Details {
 impl Status {
     /// The on-disk/offline projection of a service definition.
     pub fn of(service: &Service) -> Self {
+        let modes = service
+            .exec
+            .as_ref()
+            .map(|exec| exec.modes)
+            .unwrap_or_default();
+        let mut mode_names = Vec::new();
+        if modes.service {
+            mode_names.push("service".to_string());
+        }
+        if modes.tool {
+            mode_names.push("tool".to_string());
+        }
+        let mut tool_capabilities: Vec<String> = service.capability_hooks.keys().cloned().collect();
+        tool_capabilities.sort();
         Status {
             summary: Summary {
                 id: service.id.clone(),
@@ -121,6 +152,8 @@ impl Status {
                 version: service.version.clone(),
                 display_name: service.display_name.clone(),
                 category: service.category_label().to_string(),
+                modes: mode_names,
+                tool_capabilities,
                 install_dir: service.install_dir.clone(),
                 devices: service
                     .compat
@@ -220,7 +253,8 @@ mod tests {
                     "pid": 42,
                     "since": 1_700_000_000u64,
                     "version": "1.2.3",
-                    "category": "other"
+                    "category": "other",
+                    "modes": ["service"]
                 },
                 "details": {
                     "dependencies": ["base"],
@@ -239,6 +273,48 @@ mod tests {
         assert_eq!(object.len(), 2);
         assert!(object.contains_key("summary"));
         assert!(object.contains_key("details"));
+    }
+
+    /// 调用方在写 flow/决定是否停服务之前，要能从 `svc.status` 直接看出
+    /// `modes` 和可走 hook 的能力，不必再去读 manifest。
+    #[test]
+    fn tool_modes_and_hook_capabilities_are_projected_for_preflight() {
+        let mut service = test_service();
+        service.exec.as_mut().expect("exec").modes = crate::kernel::registry::Modes {
+            service: true,
+            tool: true,
+            concurrent: true,
+        };
+        service.capability_hooks.insert(
+            "batch".into(),
+            crate::kernel::registry::Hook {
+                path: "payload/bin/demo".into(),
+                args: vec!["batch".into()],
+                env: Default::default(),
+                timeout_ms: 1_000,
+                interpreter: None,
+            },
+        );
+
+        let value = serde_json::to_value(Status::of(&service)).expect("serialize");
+        assert_eq!(
+            value["summary"]["modes"],
+            serde_json::json!(["service", "tool"])
+        );
+        assert_eq!(
+            value["summary"]["toolCapabilities"],
+            serde_json::json!(["batch"])
+        );
+
+        // 纯工具型：服务位为 false，hook 能力全列；没有 hook 的能力不出现。
+        service.exec.as_mut().expect("exec").modes =
+            crate::kernel::registry::Modes::from_declared(&[crate::kernel::registry::Mode::Tool]);
+        let value = serde_json::to_value(Status::of(&service)).expect("serialize");
+        assert_eq!(value["summary"]["modes"], serde_json::json!(["tool"]));
+        assert_eq!(
+            value["summary"]["toolCapabilities"],
+            serde_json::json!(["batch"])
+        );
     }
 
     #[test]
