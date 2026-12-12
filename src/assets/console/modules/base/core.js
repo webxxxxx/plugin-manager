@@ -67,6 +67,7 @@ const ROOT_REMOVE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 
 const PLUGIN_COLLAPSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M16 21v-5h5"/><path d="M8 21v-5H3"/></svg>';
 const PLUGIN_CLOSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
+const PLUGIN_DRAG_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>';
 // Only one plugin window exists at a time; this lets a second open close the
 // first cleanly (restoring the page scroll lock and its escape listener).
 let PLUGIN_WINDOW_CLOSE = null;
@@ -366,6 +367,11 @@ function openAppWindow(plugin, options) {
   // keyboard.
   const float = document.createElement('div');
   float.className = 'plugin-window-float';
+  const floatGrip = document.createElement('span');
+  floatGrip.className = 'plugin-window-float-grip';
+  floatGrip.title = '拖动';
+  floatGrip.setAttribute('aria-hidden', 'true');
+  floatGrip.innerHTML = PLUGIN_DRAG_ICON;
   const floatFull = document.createElement('button');
   floatFull.type = 'button';
   floatFull.className = 'plugin-window-float-btn';
@@ -378,6 +384,7 @@ function openAppWindow(plugin, options) {
   floatClose.title = '关闭';
   floatClose.setAttribute('aria-label', '关闭窗口');
   floatClose.innerHTML = PLUGIN_CLOSE_ICON;
+  float.appendChild(floatGrip);
   float.appendChild(floatFull);
   float.appendChild(floatClose);
   body.appendChild(float);

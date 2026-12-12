@@ -1183,8 +1183,8 @@ const CHECKS = [
       if (!css.includes("cursor:grab") || !css.includes("touch-action:none")) {
         throw new Error("the full-screen float cannot be dragged");
       }
-      if (!button.includes("padding:4px")) {
-        throw new Error("the full-screen float is not the compact size");
+      if (!button.includes("height:20px") || !button.includes("padding:0 4px")) {
+        throw new Error("the full-screen float is not vertically tight");
       }
       if (!icon.includes("width:12px") || !icon.includes("height:12px")) {
         throw new Error("the full-screen float icon is not small enough");
@@ -1201,6 +1201,9 @@ const CHECKS = [
       }
       for (const needle of [
         "plugin-window-float",
+        "plugin-window-float-grip",
+        "PLUGIN_DRAG_ICON",
+        "float.appendChild(floatGrip)",
         "float.appendChild(floatFull)",
         "float.appendChild(floatClose)",
         "pointerdown",
