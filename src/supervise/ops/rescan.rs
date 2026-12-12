@@ -102,6 +102,7 @@ impl Supervisor {
     /// 一个 stale 服务已停：从槽、注册表、运行记录里移除。
     pub(crate) fn reload_remove(&mut self, id: &str) {
         self.slots.remove(id);
+        self.drop_hook_lane(id);
         self.registry.remove(id);
         runtime::remove(id, &self.config.paths);
         self.persisted.remove(id);

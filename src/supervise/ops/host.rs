@@ -137,8 +137,14 @@ impl Supervisor {
         }
     }
 
-    /// The concurrency lane for one tool-only package, created on first use.
-    ///
+    /// Drop a package's lane when the package leaves the registry. In-flight
+    /// calls keep their `Arc` and finish; a later reinstall starts a new lane
+    /// with the new `concurrent` policy.
+    pub(crate) fn drop_hook_lane(&mut self, id: &str) {
+        self.hook_lanes.remove(id);
+    }
+
+    /// The concurrency lane for one tool-only package, created on first use.    ///
     /// The launcher is captured at creation: both callers (the daemon's
     /// `tools/call` path and the flow engine) hand tasks to the same host
     /// blocking pool, so the first one wins and later callers reuse it.
@@ -209,6 +215,10 @@ impl Supervisor {
         self.registry
             .insert_or_replace(service.clone())
             .map_err(|detail| Problem::Conflict.error(detail))?;
+        // A reinstall may change `concurrent`; the old lane's policy must not
+        // outlive the package that declared it. In-flight calls keep their Arc
+        // and finish normally; later calls use the new lane.
+        self.hook_lanes.remove(&service.id);
         if !running {
             self.slots.remove(&service.id);
             if let Some(slot) = self.factory.build(&service) {
@@ -226,6 +236,7 @@ impl Supervisor {
 
     pub(crate) fn forget(&mut self, id: &str) {
         self.slots.remove(id);
+        self.hook_lanes.remove(id);
         self.registry.remove(id);
         self.persisted.remove(id);
         runtime::remove(id, &self.config.paths);
