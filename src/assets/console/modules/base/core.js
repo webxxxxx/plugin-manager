@@ -382,6 +382,62 @@ function openAppWindow(plugin, options) {
   float.appendChild(floatClose);
   body.appendChild(float);
 
+  // Drag the whole pill anywhere except a click on a button. A 4 px
+  // threshold keeps "click" and "drag" apart; the default stays the CSS
+  // top-right corner until the first real drag.
+  let gesture = null;
+  let dragging = false;
+  let suppressClick = false;
+  float.title = '拖动可移动';
+  float.addEventListener('click', function (event) {
+    if (!suppressClick) return;
+    suppressClick = false;
+    event.stopPropagation();
+    event.preventDefault();
+  }, true);
+  float.addEventListener('pointerdown', function (event) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const rect = float.getBoundingClientRect();
+    gesture = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      dx: event.clientX - rect.left,
+      dy: event.clientY - rect.top
+    };
+    dragging = false;
+  });
+  float.addEventListener('pointermove', function (event) {
+    if (!gesture || event.pointerId !== gesture.id) return;
+    if (!dragging) {
+      if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 4) return;
+      dragging = true;
+      float.setPointerCapture(event.pointerId);
+      float.classList.add('dragging');
+    }
+    const width = float.offsetWidth;
+    const height = float.offsetHeight;
+    const left = Math.max(8, Math.min(event.clientX - gesture.dx, window.innerWidth - width - 8));
+    const top = Math.max(8, Math.min(event.clientY - gesture.dy, window.innerHeight - height - 8));
+    float.style.left = left + 'px';
+    float.style.top = top + 'px';
+    float.style.right = 'auto';
+    event.preventDefault();
+  });
+  function endGesture(event) {
+    if (!gesture || event.pointerId !== gesture.id) return;
+    if (dragging) {
+      if (float.hasPointerCapture(event.pointerId)) float.releasePointerCapture(event.pointerId);
+      float.classList.remove('dragging');
+      suppressClick = true;
+      setTimeout(function () { suppressClick = false; }, 0);
+    }
+    gesture = null;
+    dragging = false;
+  }
+  float.addEventListener('pointerup', endGesture);
+  float.addEventListener('pointercancel', endGesture);
+
   function setFull(on) {
     panel.classList.toggle('full', on);
     overlay.classList.toggle('full', on);
