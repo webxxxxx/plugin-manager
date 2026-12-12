@@ -329,6 +329,7 @@ pub(crate) fn contract_for(
         KernelLimits {
             default_timeout: limits.default_timeout,
             max_timeout: limits.max_timeout,
+            max_in_flight: limits.max_in_flight,
             ..KernelLimits::default()
         },
     );

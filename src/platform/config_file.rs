@@ -291,6 +291,10 @@ pub fn generated(settings: &Settings) -> String {
          # threads on both hosts: the supervisor loop (which also polls\n\
          # plugin stdio), the server loop and these two workers. Raising the\n\
          # value is an operator choice.\n\
+         # max_in_flight = 64 (per-service in-flight calls before the host\n\
+         #   answers busy; clamped 1..=1024).\n\
+         # plugin_workers / plugin_queue = unset (exported to plugin services\n\
+         #   as SVCD_PLUGIN_WORKERS 1..64 / SVCD_PLUGIN_QUEUE 1..4096).\n\
          # hook_parallel = 4 (per-package one-shot hook processes, clamped\n\
          #   1..32; a `concurrent: false` package runs one at a time and\n\
          #   queues the rest up to `hook_queue`).\n\

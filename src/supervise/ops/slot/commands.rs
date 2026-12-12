@@ -60,7 +60,7 @@ fn build_action_command(
     // keeps the old environment (#312).
     match plugin_dir {
         Some(_) => {
-            apply_plugin_child_env(&mut command, plugin_dir, paths);
+            apply_plugin_child_env(&mut command, plugin_dir, paths, None);
             // #618: the same authorization the spawned process gets, so a
             // capability hook can call shared capabilities too.
             if let Some(token) = token {
@@ -102,13 +102,19 @@ pub(crate) fn apply_plugin_child_env(
     command: &mut Command,
     plugin_dir: Option<&Path>,
     paths: &Paths,
+    limits: Option<&crate::platform::limits::Limits>,
 ) {
     if let Some(plugin_dir) = plugin_dir {
-        plugin_child_env(command, plugin_dir, paths);
+        plugin_child_env(command, plugin_dir, paths, limits);
     }
 }
 
-fn plugin_child_env(command: &mut Command, plugin_dir: &Path, paths: &Paths) {
+fn plugin_child_env(
+    command: &mut Command,
+    plugin_dir: &Path,
+    paths: &Paths,
+    limits: Option<&crate::platform::limits::Limits>,
+) {
     for key in [
         "SVCD_DATA_DIR",
         "SVCD_CONFIG_DIR",
@@ -122,6 +128,16 @@ fn plugin_child_env(command: &mut Command, plugin_dir: &Path, paths: &Paths) {
         .env("SVCD_PLUGIN_DIR", plugin_dir)
         .env("SVCD_LOG_DIR", &paths.logs_dir)
         .env("SVCD_TEMP_DIR", &paths.temp_dir);
+    // Operator knobs for the SDK worker pool. Only set when configured, so an
+    // unset key keeps the SDK's own defaults.
+    if let Some(limits) = limits {
+        if let Some(workers) = limits.plugin_workers {
+            command.env("SVCD_PLUGIN_WORKERS", workers.to_string());
+        }
+        if let Some(queue) = limits.plugin_queue {
+            command.env("SVCD_PLUGIN_QUEUE", queue.to_string());
+        }
+    }
     // The daemon can outlive the directory it was started from (an unpacked
     // release tree removed after install). Every child would inherit that dead
     // cwd and each `sh` would print `getcwd() failed`. The plugin root is

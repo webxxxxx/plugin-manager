@@ -400,6 +400,16 @@ bind = 127.0.0.1:8787
 # hook_parallel = 4
 # hook_queue = 16
 #
+# 每个服务同时在飞的调用上限（宿主背压闸门）：到顶直接回 busy。默认 64，夹
+# 1..=1024；要扛 100 并发就调到 >= 100。改完要重启。
+# max_in_flight = 64
+#
+# 注入给插件服务的 SDK 并发参数：`SVCD_PLUGIN_WORKERS`（夹 1..=64）与
+# `SVCD_PLUGIN_QUEUE`（夹 1..=4096）。不设就不注入，由 SDK 用默认 4 / 64。
+# 宿主放行 100 个重查询时，插件侧要 4 个在执行 + 96 个排队，queue 至少 96。
+# plugin_workers = 4
+# plugin_queue = 64
+#
 # The watchdog sampler is the one thread that watches the event loop: it reads
 # the heartbeat every 200 ms and logs the stuck phase when the loop has not
 # beaten for 1 s (warn) or 5 s (error). It prints nothing while the loop is

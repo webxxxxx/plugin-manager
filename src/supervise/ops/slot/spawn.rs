@@ -32,7 +32,7 @@ impl Slot {
             // environment surface (#312). The process is its start action.
             None => apply_core_child_env(&mut command, &self.id, "start", &self.paths),
             Some(_) => {
-                apply_plugin_child_env(&mut command, plugin_dir, &self.paths);
+                apply_plugin_child_env(&mut command, plugin_dir, &self.paths, Some(&self.limits));
                 // #618: the authorization issued for this spawn. The plugin
                 // presents it on `svcd.call`; the host compares it with the
                 // token this slot holds.

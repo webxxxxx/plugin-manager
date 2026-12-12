@@ -222,7 +222,7 @@ impl Slot {
                 ),
             )));
         }
-        if self.pending.len() >= MAX_IN_FLIGHT {
+        if self.pending.len() >= self.limits.max_in_flight {
             return Err(CallError::Failed(Failure::new(
                 Class::Busy,
                 Retry::After(std::time::Duration::from_millis(100)),

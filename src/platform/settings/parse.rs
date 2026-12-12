@@ -235,6 +235,15 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                 settings.hook_parallel = Some(parse_usize(value, "hook_parallel", index)?)
             }
             "hook_queue" => settings.hook_queue = Some(parse_usize(value, "hook_queue", index)?),
+            "max_in_flight" => {
+                settings.max_in_flight = Some(parse_usize(value, "max_in_flight", index)?)
+            }
+            "plugin_workers" => {
+                settings.plugin_workers = Some(parse_usize(value, "plugin_workers", index)?)
+            }
+            "plugin_queue" => {
+                settings.plugin_queue = Some(parse_usize(value, "plugin_queue", index)?)
+            }
             "watchdog" => {
                 settings.watchdog = Some(parse_bool(value).ok_or_else(|| {
                     format!(

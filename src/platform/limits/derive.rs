@@ -259,6 +259,9 @@ struct SettingsView {
     stream_buffer_bytes: Option<usize>,
     max_connections: Option<usize>,
     max_connections_per_ip: Option<usize>,
+    max_in_flight: Option<usize>,
+    plugin_workers: Option<usize>,
+    plugin_queue: Option<usize>,
     max_subscriptions: Option<usize>,
     max_subscribers_per_plugin: Option<usize>,
     idle_timeout_secs: Option<u64>,
@@ -301,6 +304,9 @@ impl SettingsView {
             stream_buffer_bytes: settings.stream_buffer_bytes,
             max_connections: settings.max_connections,
             max_connections_per_ip: settings.max_connections_per_ip,
+            max_in_flight: settings.max_in_flight,
+            plugin_workers: settings.plugin_workers,
+            plugin_queue: settings.plugin_queue,
             max_subscriptions: settings.max_subscriptions,
             max_subscribers_per_plugin: settings.max_subscribers_per_plugin,
             idle_timeout_secs: settings.http_idle_timeout_secs,
@@ -344,6 +350,14 @@ impl Limits {
         );
         let hook_queue =
             derivation.count(&HOOK_QUEUE, settings.hook_queue.map(|value| value as u64));
+        let max_in_flight = derivation.count(
+            &MAX_IN_FLIGHT,
+            settings.max_in_flight.map(|value| value as u64),
+        );
+        // These two are pass-through: unset means "let the plugin decide", so
+        // there is no solved default and no budget term.
+        let plugin_workers = settings.plugin_workers.map(|value| value.clamp(1, 64));
+        let plugin_queue = settings.plugin_queue.map(|value| value.clamp(1, 4096));
         let max_body = derivation.bytes(&MAX_BODY, settings.max_body_bytes);
         let max_json_body = derivation.bytes(&MAX_JSON_BODY, settings.max_json_body_bytes);
         let max_complete_body =
@@ -437,6 +451,9 @@ impl Limits {
             stream_buffer,
             max_connections,
             max_connections_per_ip,
+            max_in_flight,
+            plugin_workers,
+            plugin_queue,
             max_subscriptions,
             max_subscribers_per_plugin,
             idle_timeout,

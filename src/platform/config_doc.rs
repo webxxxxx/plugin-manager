@@ -151,7 +151,10 @@ mod tests {
             // `max_package_bytes` can never be installed (#290), and
             // `hook_queue` is the serial hook lane's queue depth (#624), not a
             // number the budget derivation produces.
-            let operator_choice = matches!(entry.key, "max_package_bytes" | "hook_queue");
+            let operator_choice = matches!(
+                entry.key,
+                "max_package_bytes" | "hook_queue" | "max_in_flight" | "plugin_queue"
+            );
             let derived = (entry.key.starts_with("max_") && !operator_choice)
                 || (entry.key.ends_with("_queue") && !operator_choice)
                 || entry.key.ends_with("_stack_bytes")

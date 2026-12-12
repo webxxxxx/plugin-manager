@@ -61,6 +61,12 @@ pub struct Limits {
     pub max_connections: usize,
     #[cfg_attr(not(unix), allow(dead_code))]
     pub max_connections_per_ip: usize,
+    /// 每个服务同时在飞的调用数上限；`calls::admit` 用它做背压。
+    pub max_in_flight: usize,
+    /// 注入给插件服务的 `SVCD_PLUGIN_WORKERS`；`None` 表示不注入。
+    pub plugin_workers: Option<usize>,
+    /// 注入给插件服务的 `SVCD_PLUGIN_QUEUE`；`None` 表示不注入。
+    pub plugin_queue: Option<usize>,
     pub max_subscriptions: usize,
     pub max_subscribers_per_plugin: usize,
     #[cfg_attr(not(unix), allow(dead_code))]

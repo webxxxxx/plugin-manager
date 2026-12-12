@@ -69,6 +69,14 @@ pub struct Settings {
     pub boot_scan_wait_ms: Option<u64>,
     /// Global concurrent flow runs, 1..64 (#490). Requires a restart.
     pub flow_max_runs: Option<usize>,
+    /// 每个服务同时在飞的调用上限（宿主背压闸门）。默认 64，夹在 1..=1024；
+    /// 超过就回 busy。需要重启。
+    pub max_in_flight: Option<usize>,
+    /// 启动插件服务时注入的 `SVCD_PLUGIN_WORKERS`（夹 1..=64）。未设就不注入，
+    /// 由插件 SDK 用默认值。需要重启。
+    pub plugin_workers: Option<usize>,
+    /// 启动插件服务时注入的 `SVCD_PLUGIN_QUEUE`（夹 1..=4096）。未设就不注入。
+    pub plugin_queue: Option<usize>,
     /// journal 强制事件的落盘时机（`event` / `tick`，默认 tick，#691）。
     pub flow_journal_fsync: Option<JournalFsync>,
     /// 单 run 保留段的事件上限；0 = 不限（#691）。

@@ -272,6 +272,9 @@ pub(super) const BLOCKING_THREADS: KeySpec = KeySpec::fixed(
 /// 上限与阻塞池一致，避免一个包把整台小机器变成进程农场。
 pub(super) const HOOK_PARALLEL: KeySpec = KeySpec::fixed("hook_parallel", 1, 32, [4, 4, 4]);
 
+/// 每个服务同时在飞的调用上限（宿主背压闸门）。默认 64，夹 1..=1024。
+pub(super) const MAX_IN_FLIGHT: KeySpec = KeySpec::fixed("max_in_flight", 1, 1024, [64, 64, 64]);
+
 /// `concurrent: false` 的包在 lane 里最多排多少个调用。它不是并行度，只控制
 /// 等待队列深度；满了直接回 `Busy`（背压），所以仍然是有界队列。默认 16。
 pub(super) const HOOK_QUEUE: KeySpec = KeySpec::fixed("hook_queue", 1, 1024, [16, 16, 16]);

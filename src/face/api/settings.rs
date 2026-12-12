@@ -318,6 +318,15 @@ pub(super) fn effective(
         "host_blocking_threads" => json!(settings.host_blocking_threads(config.resources.workload)),
         "hook_parallel" => json!(limits.hook_parallel),
         "hook_queue" => json!(limits.hook_queue),
+        "max_in_flight" => json!(limits.max_in_flight),
+        "plugin_workers" => match settings.plugin_workers {
+            Some(workers) => json!(workers),
+            None => Value::Null,
+        },
+        "plugin_queue" => match settings.plugin_queue {
+            Some(queue) => json!(queue),
+            None => Value::Null,
+        },
         "watchdog" => json!(settings.watchdog_enabled(config.resources.workload)),
         "blocking_queue" => json!(limits.blocking_queue),
         "max_body_bytes" => json!(limits.max_body),
