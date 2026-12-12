@@ -360,6 +360,28 @@ function openAppWindow(plugin, options) {
   const foot = document.createElement('div');
   foot.className = 'plugin-window-foot';
 
+  // In full screen the white window head is hidden, so the only chrome left
+  // over the plugin is this translucent pill. It floats above the iframe at
+  // the top right: exit full screen and close, both reachable without a
+  // keyboard.
+  const float = document.createElement('div');
+  float.className = 'plugin-window-float';
+  const floatFull = document.createElement('button');
+  floatFull.type = 'button';
+  floatFull.className = 'plugin-window-float-btn';
+  floatFull.title = '退出全屏';
+  floatFull.setAttribute('aria-label', '退出全屏显示');
+  floatFull.innerHTML = PLUGIN_COLLAPSE_ICON + '<span class="plugin-window-float-label">退出全屏</span>';
+  const floatClose = document.createElement('button');
+  floatClose.type = 'button';
+  floatClose.className = 'plugin-window-float-btn plugin-window-float-close';
+  floatClose.title = '关闭';
+  floatClose.setAttribute('aria-label', '关闭窗口');
+  floatClose.innerHTML = PLUGIN_CLOSE_ICON;
+  float.appendChild(floatFull);
+  float.appendChild(floatClose);
+  body.appendChild(float);
+
   function setFull(on) {
     panel.classList.toggle('full', on);
     overlay.classList.toggle('full', on);
@@ -368,11 +390,16 @@ function openAppWindow(plugin, options) {
     full.setAttribute('aria-label', on ? '退出全屏显示' : '全屏显示');
   }
   full.onclick = function () { setFull(!panel.classList.contains('full')); };
+  floatFull.onclick = function () { setFull(false); };
+  floatClose.onclick = function () { closeWindow(); };
 
   const previousOverflow = document.body.style.overflow;
   document.body.style.overflow = 'hidden';
   function onKey(event) {
-    if (event.key === 'Escape') closeWindow();
+    if (event.key !== 'Escape') return;
+    // Escape leaves full screen first; a second Escape closes the window.
+    if (panel.classList.contains('full')) setFull(false);
+    else closeWindow();
   }
   function closeWindow() {
     document.removeEventListener('keydown', onKey);
