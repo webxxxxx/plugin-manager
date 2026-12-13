@@ -3628,6 +3628,9 @@ function openOutputDialog(title, text, hint) {
   // value so Ctrl+C works immediately, while Ctrl+A still re-selects it.
   area.focus();
   area.select();
+  // select() 把视口滚到选区末尾：几十 KB 的输出一打开就停在最后一行。
+  // 打开弹框是来读的，把头放回去；全选范围不变，Ctrl+C 仍能整段复制。
+  area.scrollTop = 0;
   dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
 }
 
