@@ -486,13 +486,14 @@
         if (instance.doc.contentText() !== fingerprint) return;
         instance.setRemoteIssues(issues || []);
         render();
-        if (instance.issues.length) tab('issues');
+        // 后台校验不抢标签页：用户正在属性面板填参数，画布一改就往「问题」
+        // 跳会把正在编辑的字段甩掉。列表照样刷新，标签上的数字负责提示；
+        // 只有点「校验」和保存被拦下时才切过去。
       })
       .catch(function () {
         if (!EDITOR || EDITOR.state !== instance || seq !== EDITOR.validateSeq) return;
         instance.setValidationOffline();
         render();
-        tab('issues');
       });
   }
 
@@ -512,6 +513,13 @@
     setPane('fv4Canvas', view.canvas);
     setPane('fv4Inspector', view.inspector);
     setPane('fv4Issues', view.issues);
+    // 不切标签页就得让数字说话：后台校验每轮都会刷新这里，0 个问题时
+    // 还原成裸标题，免得面板看着像常驻告警。
+    var issuesTab = document.querySelector('.fv4-tabs [data-tab="issues"]');
+    if (issuesTab) {
+      var issueCount = state().issues ? state().issues.length : 0;
+      issuesTab.textContent = issueCount ? '问题 ' + issueCount : '问题';
+    }
     var mapDialog = $('fv4MapDialog');
     if (mapDialog) {
       setPane('fv4MapDialog', view.mapDialog || '');
