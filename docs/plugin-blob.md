@@ -494,6 +494,14 @@ for line in sys.stdin:
 - `max_bytes` 控制响应上限（默认 1 MiB，上限 32 MiB）；二进制被截断直接报错，不发布半个 blob；
 - `head` 没有 body，即使 `Content-Type` 是图片也不会创建空 blob。
 
+请求头（四个非流式能力都接受 `headers`）：
+
+- 值是字符串对象，名字按 RFC 7230 token 校验，值里禁止 CR/LF；`host`、`content-length`、
+  `transfer-encoding`、`connection`、`upgrade`、`te` 由客户端管理，给了直接报错；
+- `Authorization` / `Cookie` / `Accept` 这些正常发出去；`content-type` 也可以写在 `headers` 里，
+  此时不能再给 `content_type` 参数（两者只能给一个）；
+- `url.sse` / `url.ws` 目前还不接 `headers`。
+
 上传：
 
 - `url.post` / `url.put` 的 `body_blob` 只接 `$blob` id；宿主按 id 自己解析 path，**不读调用方传的 path/size**，`content_type` 默认 `application/octet-stream`；

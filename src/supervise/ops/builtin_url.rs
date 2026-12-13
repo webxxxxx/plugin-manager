@@ -47,6 +47,7 @@ pub(crate) fn dispatch(
         _ => {}
     }
     let mut url = super::builtin_stream::http::http_target(arguments)?;
+    let (headers, header_content_type) = request_headers(arguments)?;
     let (mut method, mut payload, mut content_type) = match capability {
         "get" => ("GET", Payload::None, None),
         "head" => ("HEAD", Payload::None, None),
@@ -60,6 +61,21 @@ pub(crate) fn dispatch(
         }
         _ => return Err(failure(format!("url has no capability {capability}"))),
     };
+    // `request_payload` 会给 POST/PUT 一个 `text/plain` 的缺省，所以这里按
+    // **调用方有没有显式给 content_type** 判断冲突，而不是看 `content_type` 是否为空。
+    let explicit_content_type = arguments
+        .get("content_type")
+        .and_then(Value::as_str)
+        .is_some();
+    match (explicit_content_type, header_content_type) {
+        (true, Some(_)) => {
+            return Err(failure(
+                "content_type 与 headers['content-type'] 只能给一个",
+            ))
+        }
+        (false, Some(from_header)) => content_type = Some(from_header),
+        _ => {}
+    }
     let max_bytes = response_limit(arguments);
 
     let requested = arguments
@@ -96,6 +112,7 @@ pub(crate) fn dispatch(
             method,
             &payload,
             content_type.as_deref(),
+            &headers,
             remaining,
             max_bytes,
         )?;
@@ -303,6 +320,81 @@ fn multipart_payload(
     ))
 }
 
+/// 调用方能给的请求头：普通 HTTP 头（含 Authorization / Cookie），但帧头与
+/// `Content-Type` 由调用方用 `content_type` 表达，`headers` 里的同名值另外处理。
+const FORBIDDEN_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "te",
+];
+
+/// 解析 `headers`：对象、值为字符串、名字是 RFC 7230 token、值里不能有换行。
+/// 返回 (要发的头, headers 里的 content-type)。
+fn request_headers(arguments: &Value) -> Result<(Vec<(String, String)>, Option<String>), Failure> {
+    let Some(value) = arguments.get("headers") else {
+        return Ok((Vec::new(), None));
+    };
+    if value.is_null() {
+        return Ok((Vec::new(), None));
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| failure("headers must be an object of string values"))?;
+    let mut headers = Vec::with_capacity(object.len());
+    let mut content_type = None;
+    for (name, value) in object {
+        let name = name.trim();
+        if !valid_header_name(name) {
+            return Err(failure(format!("invalid header name {name:?}")));
+        }
+        let lower = name.to_ascii_lowercase();
+        if FORBIDDEN_HEADERS.contains(&lower.as_str()) {
+            return Err(failure(format!(
+                "header {name:?} is managed by the request; remove it"
+            )));
+        }
+        let text = value
+            .as_str()
+            .ok_or_else(|| failure(format!("headers.{name} must be a string")))?;
+        if text.contains(['\r', '\n']) {
+            return Err(failure(format!("headers.{name} must not contain newlines")));
+        }
+        if lower == "content-type" {
+            content_type = Some(text.trim().to_string());
+            continue;
+        }
+        headers.push((name.to_string(), text.to_string()));
+    }
+    Ok((headers, content_type))
+}
+
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
 fn header_token(value: &str) -> Result<String, Failure> {
     if value.is_empty() || value.chars().any(|unit| matches!(unit, '\r' | '\n' | '"')) {
         return Err(failure(
@@ -420,6 +512,7 @@ fn execute(
     method: &str,
     payload: &Payload,
     content_type: Option<&str>,
+    headers: &[(String, String)],
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<HttpResponse, Failure> {
@@ -445,6 +538,11 @@ fn execute(
         }
         _ => return Err(failure(format!("unsupported method {method}"))),
     };
+    // 调用方给的头放在最后：非 `x-` 开头的同名头会被 ureq 替换，
+    // 所以 Authorization 这类可以盖掉默认值，而 X- 开头的会追加。
+    let request = headers
+        .iter()
+        .fold(request, |request, (name, value)| request.set(name, value));
     let outcome = match payload {
         Payload::None => request.call(),
         Payload::Text(text) => request.send_string(text),
@@ -785,6 +883,120 @@ ok",
         handle.join().expect("server");
         assert_eq!(value["body"], "");
         assert!(value.get("blob").is_none(), "{value}");
+    }
+
+    #[test]
+    fn headers_are_sent_and_content_type_can_come_from_them() {
+        let (port, receiver, handle) =
+            serve_capture("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        let value = dispatch(
+            "post",
+            &json!({
+                "url": format!("http://127.0.0.1:{port}/"),
+                "body": "{}",
+                "headers": {
+                    "Authorization": "Bearer secret-token",
+                    "X-Trace": "abc",
+                    "content-type": "application/json"
+                }
+            }),
+            Duration::from_secs(5),
+            &CancelToken::default(),
+            &Limits::default(),
+            None,
+            None,
+        )
+        .expect("post with headers");
+        let request = receiver.recv().expect("request");
+        handle.join().expect("server");
+        assert_eq!(value["status"], 200);
+        let head = String::from_utf8_lossy(&request).to_ascii_lowercase();
+        assert!(
+            head.contains("authorization: bearer secret-token"),
+            "{head}"
+        );
+        assert!(head.contains("x-trace: abc"), "{head}");
+        assert!(head.contains("content-type: application/json"), "{head}");
+    }
+
+    #[test]
+    fn get_takes_headers_too() {
+        let (port, receiver, handle) =
+            serve_capture("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        dispatch(
+            "get",
+            &json!({
+                "url": format!("http://127.0.0.1:{port}/"),
+                "headers": {"Accept": "application/json", "Cookie": "a=1"}
+            }),
+            Duration::from_secs(5),
+            &CancelToken::default(),
+            &Limits::default(),
+            None,
+            None,
+        )
+        .expect("get with headers");
+        let request = receiver.recv().expect("request");
+        handle.join().expect("server");
+        let head = String::from_utf8_lossy(&request).to_ascii_lowercase();
+        assert!(head.contains("accept: application/json"), "{head}");
+        assert!(head.contains("cookie: a=1"), "{head}");
+    }
+
+    #[test]
+    fn a_content_type_argument_and_header_conflict() {
+        let error =
+            request_headers(&json!({"headers": {"content-type": "text/plain"}})).expect("headers");
+        assert_eq!(error.1.as_deref(), Some("text/plain"));
+
+        let token = CancelToken::default();
+        let error = dispatch(
+            "post",
+            &json!({
+                "url": "http://127.0.0.1:1/",
+                "body": "x",
+                "content_type": "text/plain",
+                "headers": {"content-type": "application/json"}
+            }),
+            Duration::from_secs(1),
+            &token,
+            &Limits::default(),
+            None,
+            None,
+        )
+        .expect_err("conflict");
+        assert!(error.detail.contains("只能给一个"), "{}", error.detail);
+    }
+
+    #[test]
+    fn unsafe_headers_are_rejected_before_the_request() {
+        for headers in [
+            json!({"host": "evil.example"}),
+            json!({"Content-Length": "3"}),
+            json!({"Connection": "keep-alive"}),
+            json!({"X-Test": "a\r\nInjected: 1"}),
+            json!({"X-Test": 1}),
+            json!({"bad name": "x"}),
+            json!("not an object"),
+        ] {
+            let error = dispatch(
+                "get",
+                &json!({"url": "http://127.0.0.1:1/", "headers": headers}),
+                Duration::from_secs(1),
+                &CancelToken::default(),
+                &Limits::default(),
+                None,
+                None,
+            )
+            .expect_err("unsafe headers");
+            assert!(
+                error.detail.contains("header")
+                    || error.detail.contains("headers")
+                    || error.detail.contains("managed"),
+                "{}",
+                error.detail
+            );
+        }
     }
 
     #[test]

@@ -315,6 +315,11 @@ fn http_read_input() -> Value {
         "type": "object",
         "properties": {
             "url": {"type": "string"},
+            "headers": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "额外请求头（Authorization / Cookie / Accept 等）；Host、Content-Length 这些帧头由客户端管"
+            },
             "timeout_ms": {"type": "integer"},
             "max_bytes": {"type": "integer"}
         },
@@ -359,6 +364,11 @@ fn http_write_input() -> Value {
                 "required": ["files"]
             },
             "content_type": {"type": "string"},
+            "headers": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "额外请求头（Authorization / Cookie / Accept 等）；Content-Type 用 content_type 或 headers 里的 content-type，二选一"
+            },
             "timeout_ms": {"type": "integer"},
             "max_bytes": {"type": "integer"}
         },
