@@ -665,6 +665,17 @@ pub const CONF_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "app_component_isolation",
+        label: "复合组件逐应用隔离",
+        group: Group::Security,
+        kind: Kind::Bool,
+        default: "off",
+        doc: "复合应用包的子插件实例默认按「安装身份 + 配置指纹」共享：配置相同的多个主插件共用同一实例/进程。开启后即使配置相同，每个主插件也各起独立实例/进程（ADR-0067）。",
+        recommend: "默认 off；只有两个应用即使配置相同也不能共享进程时才开。改动需要重启。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "close_action",
         label: "关窗行为",
         group: Group::Desktop,

@@ -7,6 +7,7 @@ pub mod builtin_script;
 pub mod builtin_stream;
 #[cfg(feature = "flow")]
 pub mod builtin_url;
+pub mod component;
 pub mod factory;
 pub mod hook;
 pub mod hook_lane;

@@ -11,6 +11,7 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "bind",
     "allow_insecure_install",
     "vendor_login",
+    "app_component_isolation",
     "config_dir",
     "data_dir",
     "plugins_dir",

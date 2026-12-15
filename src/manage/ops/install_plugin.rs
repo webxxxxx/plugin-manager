@@ -115,6 +115,8 @@ pub fn install_staged(
         Problem::Internal.error(format!("create {}: {}", plugin_dir.display(), error))
     })?;
 
+    let marker_manifest = staged.manifest.clone();
+    let marker_sha = staged.archive_sha256.clone();
     let result = match strategy {
         Strategy::KeepOld => install_keep_old_staged(
             limits,
@@ -135,6 +137,13 @@ pub fn install_staged(
             hooks,
         ),
     };
+    if let (Ok(service), Some(sha)) = (&result, marker_sha.as_deref()) {
+        crate::manage::ops::component::write_install_marker(
+            &plugin_dir.join(&service.version),
+            &marker_manifest,
+            sha,
+        )?;
+    }
     record_location(paths, Domain::Plugin, &id, &plugin_dir, result.is_ok());
     result
 }
@@ -416,6 +425,14 @@ pub fn install_package(
         }
         service
     });
+    if let (Ok(service), Some(sha)) = (&result, package.archive_sha256.as_deref()) {
+        crate::manage::ops::component::write_install_marker(
+            &plugin_dir.join(&service.version),
+            &package.manifest,
+            sha,
+        )
+        .map_err(InstallFailure::Refused)?;
+    }
     // A core package has no start/stop surface (ADR-0050), so a fresh install
     // is enabled: the host must start it for flows and the console to use its
     // 能力。工具型包按同一个开关理由启用；受监督插件保留历史的
@@ -700,6 +717,7 @@ mod tests {
                 data: exec,
                 mode: 0o755,
             }],
+            archive_sha256: None,
         }
     }
 

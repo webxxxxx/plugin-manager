@@ -63,6 +63,10 @@ pub(crate) struct Supervisor {
     /// `concurrent: false` 的串行队列。daemon 的 `tools/call` 和 flow 引擎共用它，
     /// 所以同一个包不管从哪个面调用都只有一个上限。
     hook_lanes: std::collections::HashMap<String, Arc<crate::supervise::ops::hook_lane::HookLane>>,
+    /// 复合应用包的组件运行时（#952）。
+    pub(crate) components: crate::supervise::ops::component::ComponentRuntime,
+    /// 通知总线的发布入口；组件实例要把通知同时投递给它的每个 `<app>:<dep>` 作用域。
+    pub(crate) notifier: Notifier,
 }
 
 impl Supervisor {
@@ -80,7 +84,7 @@ impl Supervisor {
             config.clone(),
             wake.clone(),
             raw_hub,
-            notifier,
+            notifier.clone(),
             bridge_tx.clone(),
         );
         let mut slots = BTreeMap::new();
@@ -111,7 +115,7 @@ impl Supervisor {
                 )),
             ),
         );
-        Supervisor {
+        let mut supervisor = Supervisor {
             config,
             registry,
             slots,
@@ -133,7 +137,11 @@ impl Supervisor {
             reactor: None,
             factory,
             stats,
-        }
+            components: crate::supervise::ops::component::ComponentRuntime::default(),
+            notifier,
+        };
+        supervisor.load_components_initial();
+        supervisor
     }
 
     /// 包离开注册表时丢掉它的 lane。在飞调用持有 `Arc`，正常完成；之后重装会用
@@ -174,16 +182,19 @@ impl Supervisor {
     }
 
     pub(crate) fn is_running(&self, id: &str) -> bool {
-        self.slots
-            .get(id)
-            .map(|slot| !matches!(slot.machine.state, State::Stopped | State::Failed))
-            .unwrap_or(false)
+        if let Some(slot) = self.slots.get(id) {
+            return !matches!(slot.machine.state, State::Stopped | State::Failed);
+        }
+        self.components.app_instances.contains_key(id) && self.component_app_running(id)
     }
 
     /// Clear one plugin's log files: the service log (through the live writer
     /// when the plugin is running) plus the hooks log, which has no persistent
     /// writer because it exists only for the duration of one hook run.
     pub(crate) fn clear_logs(&mut self, id: &str) -> std::io::Result<usize> {
+        if self.components.app_instances.contains_key(id) {
+            return self.clear_component_logs(id);
+        }
         let rotations = self.config.limits.log_rotations;
         let logs_dir = self.config.paths.logs_dir.clone();
         let mut removed = match self.slots.get_mut(id) {
@@ -366,7 +377,7 @@ impl Supervisor {
             let Some(id) = name.strip_suffix(".json") else {
                 continue;
             };
-            if self.registry.get(id).is_none() {
+            if self.registry.get(id).is_none() && !self.components.instances.contains_key(id) {
                 // A definition deleted while the daemon was down: take its
                 // process group down too (validated by pid + starttime), then
                 // forget the record.
@@ -487,6 +498,7 @@ impl Supervisor {
             }
         }
         if eligible.is_empty() {
+            self.start_components(clock);
             log::note_slow("start_enabled", started);
             return;
         }
@@ -494,6 +506,7 @@ impl Supervisor {
             Ok(layers) => layers,
             Err(error) => {
                 error!("start enabled: {}", error);
+                self.start_components(clock);
                 log::note_slow("start_enabled", started);
                 return;
             }
@@ -504,6 +517,7 @@ impl Supervisor {
                 error!("start enabled: {}", error);
             }
         }
+        self.start_components(clock);
         log::note_slow("start_enabled", started);
     }
 
@@ -513,7 +527,9 @@ impl Supervisor {
     /// reconciles by blocking on start / stop.
     pub(crate) fn tick(&mut self, now: Now) {
         let started = Instant::now();
+        self.maybe_refresh_components(now.mono_ms);
         self.pump(now);
+        self.cleanup_retiring_components();
         log::note_slow("pump", started);
         if self.rescan_interval_ms > 0 && now.mono_ms >= self.next_rescan_ms {
             self.next_rescan_ms = now.mono_ms.saturating_add(self.rescan_interval_ms);
@@ -633,6 +649,9 @@ impl Supervisor {
     pub(crate) fn status_for(&self, service: &Service, now: Now) -> Status {
         if service.id == RESERVED_ID {
             return Status::builtin(service);
+        }
+        if crate::supervise::ops::component::is_component_app(service) {
+            return self.component_app_status(service, now);
         }
         match self.slots.get(&service.id) {
             Some(slot) => Status::live(service, &slot.machine.live(), now),

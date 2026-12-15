@@ -229,7 +229,7 @@ fn builds_a_canonical_signed_package_from_a_directory() {
     assert_eq!(manifest.version, "1.2.3");
     assert_eq!(manifest.desc, "demo plugin");
     assert_eq!(manifest.platform, crate::platform::target());
-    assert_eq!(manifest.exec.path, exec_path);
+    assert_eq!(manifest.exec.as_ref().expect("exec").path, exec_path);
     assert_eq!(manifest.config.as_deref(), Some("config/config"));
     assert_eq!(manifest.ui.as_ref().map(|ui| ui.kind.as_str()), Some("web"));
     assert_eq!(manifest.files.len(), 3);
@@ -279,7 +279,7 @@ fn generates_a_minimal_manifest_and_detects_the_only_executable() {
     assert_eq!(manifest.name, "renamed");
     assert_eq!(manifest.version, "0.1.0");
     assert_eq!(manifest.desc, "minimal");
-    assert_eq!(manifest.exec.path, exec_path);
+    assert_eq!(manifest.exec.as_ref().expect("exec").path, exec_path);
     assert_eq!(manifest.files.len(), 3);
     assert!(manifest.config.is_none());
     assert!(manifest.ui.is_none());
@@ -436,8 +436,14 @@ fn overrides_author_fields_and_recomputes_files_from_a_manifest() {
     assert_eq!(manifest.version, "2.0.0");
     assert_eq!(manifest.desc, "fresh desc");
     assert_eq!(manifest.platform, crate::platform::target());
-    assert_eq!(manifest.exec.args, vec!["--stdio".to_string()]);
-    assert_eq!(manifest.exec.ready.as_deref(), Some("notify"));
+    assert_eq!(
+        manifest.exec.as_ref().expect("exec").args,
+        vec!["--stdio".to_string()]
+    );
+    assert_eq!(
+        manifest.exec.as_ref().expect("exec").ready.as_deref(),
+        Some("notify")
+    );
     assert_eq!(manifest.capabilities.len(), 1);
     assert_eq!(manifest.files.len(), 3);
     assert!(manifest.files.iter().all(|file| file.path != "stale"));
@@ -882,14 +888,17 @@ fn from_core_emits_lifecycle() {
     let manifest = package::parse_manifest(&entries[0].data).expect("manifest");
 
     assert_eq!(manifest.schema, 1);
-    assert_eq!(manifest.exec.ready.as_deref(), Some("exec"));
+    assert_eq!(
+        manifest.exec.as_ref().expect("exec").ready.as_deref(),
+        Some("exec")
+    );
     assert_eq!(
         manifest.interpreter.as_ref().expect("interpreter").name,
         if cfg!(windows) { "cmd" } else { "sh" }
     );
     // The declared start action is the process: it moves into exec.args and
     // the lifecycle keeps only the actions around it (#323).
-    assert_eq!(manifest.exec.args, ["start"]);
+    assert_eq!(manifest.exec.as_ref().expect("exec").args, ["start"]);
     let lifecycle = manifest.lifecycle.as_ref().expect("lifecycle");
     assert!(lifecycle.start.is_none());
     assert_eq!(lifecycle.stop.as_ref().expect("stop").args, ["stop"]);
@@ -923,7 +932,10 @@ fn detects_a_script_without_an_exec_bit_when_an_interpreter_is_declared() {
     let entries = entries(&fs::read(&out).expect("read"));
     let manifest = package::parse_manifest(&entries[0].data).expect("manifest");
 
-    assert_eq!(manifest.exec.path, "payload/bin/service.py");
+    assert_eq!(
+        manifest.exec.as_ref().expect("exec").path,
+        "payload/bin/service.py"
+    );
     assert_eq!(manifest.schema, 1);
     assert!(manifest.lifecycle.is_none());
     assert_eq!(

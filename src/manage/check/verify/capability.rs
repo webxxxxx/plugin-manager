@@ -129,7 +129,13 @@ pub(crate) fn check_capability_delivery(manifest: &Manifest) -> Result<(), Probl
 }
 
 fn no_channel(manifest: &Manifest) -> bool {
-    matches!(manifest.exec.ready.as_deref(), Some("exec") | Some("port"))
+    matches!(
+        manifest
+            .exec
+            .as_ref()
+            .and_then(|exec| exec.ready.as_deref()),
+        Some("exec") | Some("port")
+    )
 }
 
 #[cfg(test)]

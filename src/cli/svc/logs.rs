@@ -36,6 +36,14 @@ pub(super) fn show_logs(
         };
     }
     let id = id.expect("parse_logs requires an id unless --all is set");
+    if !follow {
+        if let Ok(Some(merged)) =
+            crate::manage::ops::component::tail_app_logs(config, id, lines, level)
+        {
+            print!("{}", merged);
+            return EXIT_OK;
+        }
+    }
     let path = log::log_file(&config.paths.logs_dir, id);
     let tail = match log::tail_log(&config.paths.logs_dir, Some(id), lines, level) {
         Ok(tail) => tail,

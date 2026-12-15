@@ -401,6 +401,7 @@ pub(super) fn effective(
         "mcp_streaming" => json!(settings.mcp_streaming.unwrap_or(false)),
         "allow_insecure_install" => json!(settings.allow_insecure_install),
         "vendor_login" => json!(settings.vendor_login),
+        "app_component_isolation" => json!(settings.app_component_isolation),
         "manual_install_root" => json!(settings.manual_install_root.unwrap_or(true)),
         "auth_passwd" => json!(settings.auth_passwd.is_some()),
         "config_dir" => json!(paths.config_dir.to_string_lossy()),

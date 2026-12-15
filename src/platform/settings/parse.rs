@@ -123,6 +123,15 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                     format!("line {}: invalid vendor_login {:?}", index + 1, value)
                 })?;
             }
+            "app_component_isolation" => {
+                settings.app_component_isolation = parse_bool(value).ok_or_else(|| {
+                    format!(
+                        "line {}: invalid app_component_isolation {:?}",
+                        index + 1,
+                        value
+                    )
+                })?;
+            }
             "config_dir" => settings.config_dir = Some(resolve(base, value)),
             "data_dir" => settings.data_dir = Some(resolve(base, value)),
             "static_root" => settings.static_root = Some(resolve(base, value)),

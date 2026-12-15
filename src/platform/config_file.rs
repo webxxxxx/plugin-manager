@@ -194,6 +194,9 @@ pub fn generated(settings: &Settings) -> String {
          # Everything else derives from them; those names are not keys.\n\
          bind = 127.0.0.1:8787\n\
          allow_insecure_install = false\n\
+         # 复合应用的子插件实例默认按「安装身份 + 配置指纹」共享；设为 true 时\n\
+         # 即使配置相同也每个主插件各起独立实例/进程（ADR-0067）。重启生效。\n\
+         # app_component_isolation = false\n\
          config_dir = {config_dir}\n\
          data_dir = {data_dir}\n\
          logs_dir = {logs_dir}\n\
@@ -504,6 +507,7 @@ mod tests {
             ..Settings::default()
         };
         let text = generated(&settings);
+        assert!(text.contains("# app_component_isolation = false"), "{text}");
         assert!(
             text.contains(&format!("config_dir = {}\n", config.display())),
             "{text}"

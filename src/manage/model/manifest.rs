@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::kernel::registry::{Kind, Mode};
+use crate::manage::model::component::ComponentRef;
 use crate::platform::compat::CompatSpec;
 
 /// Whether a `.spk` must carry a valid manifest signature.
@@ -74,7 +75,13 @@ pub struct Manifest {
     pub license: Option<String>,
     pub platform: String,
     pub protocol: u32,
-    pub exec: Exec,
+    /// 单插件包的受监督进程；复合应用包不要求单一 `exec`，子插件由宿主组件
+    /// 运行时（#952）按 `components[]` 直接装载与监督（ADR-0067）。
+    #[serde(default)]
+    pub exec: Option<Exec>,
+    /// 复合应用包的子插件依赖锁（ADR-0067 / ADR-0068）。空列表是普通单插件。
+    #[serde(default)]
+    pub components: Vec<ComponentRef>,
     /// 执行模式（#624）：`service`（默认，被监督）与 `tool`（每次调用一个短命
     /// 进程，复用 #342 的 hook 投递契约）。
     ///
@@ -156,6 +163,11 @@ impl Manifest {
     /// `["service", "tool"]` 仍是服务，只是能力多了一条一次性投递路径。
     pub fn declares_tool(&self) -> bool {
         self.modes.contains(&Mode::Tool)
+    }
+
+    /// 复合应用包：外层 manifest 声明了组件依赖，不要求单一 `exec`（ADR-0067）。
+    pub fn is_composite(&self) -> bool {
+        !self.components.is_empty()
     }
 }
 
@@ -428,6 +440,8 @@ pub struct Package {
     pub manifest_bytes: Vec<u8>,
     pub signature_bytes: Vec<u8>,
     pub files: Vec<FileData>,
+    /// 原始 `.spk` 字节的 sha256；流式安装与文件校验都会带上。
+    pub archive_sha256: Option<String>,
 }
 
 /// What `signature.json` says about the package itself. Trust is a separate

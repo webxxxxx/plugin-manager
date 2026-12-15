@@ -39,7 +39,34 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ProblemError> {
     check_attribution(&m)?;
     check_category(&m)?;
     check_modes(&m)?;
+    if !m.is_composite() && m.exec.is_none() {
+        return Err(Problem::Invalid.error(
+            "manifest is missing exec.path; a single plugin needs one, a composite app declares components[]",
+        ));
+    }
+    check_components(&m)?;
     Ok(m)
+}
+
+/// 复合包的组件引用锁（#952/#954 共用）；单插件清单的 components 为空。
+fn check_components(manifest: &Manifest) -> Result<(), ProblemError> {
+    let mut seen = BTreeSet::new();
+    for reference in &manifest.components {
+        let identity = crate::manage::model::component::ComponentIdentity::from_ref(reference);
+        identity.validate().map_err(|error| {
+            Problem::Invalid.error(format!("components[{}]: {}", reference.id, error.detail()))
+        })?;
+        if !seen.insert(reference.id.as_str()) {
+            return Err(Problem::Invalid.error(format!("duplicate component id: {}", reference.id)));
+        }
+        if reference.platform != manifest.platform {
+            return Err(Problem::UnsupportedPlatform.error(format!(
+                "component {} is for {}, app is for {}",
+                reference.id, reference.platform, manifest.platform
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// 展示分类（#513）：形态只由 `kernel::category` 判，插件清单与服务/flow 定义
@@ -361,10 +388,14 @@ fn check_compat(manifest: &Manifest) -> Result<(), ProblemError> {
 }
 
 fn check_ready(manifest: &Manifest) -> Result<Ready, ProblemError> {
+    let Some(exec) = manifest.exec.as_ref() else {
+        // 复合应用包没有单一 exec；子插件各自在自己的清单里声明 ready。
+        return Ok(Ready::Exec);
+    };
     crate::kernel::registry::ready_from(
-        manifest.exec.ready.as_deref(),
-        manifest.exec.port,
-        manifest.exec.probe_addr.as_deref(),
+        exec.ready.as_deref(),
+        exec.port,
+        exec.probe_addr.as_deref(),
     )
     .map_err(|error| Problem::Invalid.error(error.to_string()))
 }
@@ -559,16 +590,17 @@ fn check_hook_executable(name: &str, path: &str, mode: u32) -> Result<(), Proble
 }
 
 pub(crate) fn check_manifest_paths(manifest: &Manifest) -> Result<(), ProblemError> {
-    check_path(&manifest.exec.path)?;
-    if !manifest
-        .files
-        .iter()
-        .any(|file| file.path == manifest.exec.path)
-    {
-        return Err(Problem::Invalid.error(format!(
-            "exec.path is not in files[]: {}",
-            manifest.exec.path
-        )));
+    if let Some(exec) = manifest.exec.as_ref() {
+        check_path(&exec.path)?;
+        if !manifest.files.iter().any(|file| file.path == exec.path) {
+            return Err(
+                Problem::Invalid.error(format!("exec.path is not in files[]: {}", exec.path))
+            );
+        }
+    } else if !manifest.is_composite() {
+        return Err(
+            Problem::Invalid.error("manifest is missing exec.path; a single plugin needs one")
+        );
     }
     if let Some(config) = &manifest.config {
         check_path(config)?;
@@ -870,7 +902,12 @@ mod tests {
                 );
             }
             let mut files = vec![FileEntry {
-                path: manifest.exec.path.clone(),
+                path: manifest
+                    .exec
+                    .as_ref()
+                    .expect("sample plugin has exec")
+                    .path
+                    .clone(),
                 size: 1,
                 sha256: "00".into(),
                 mode: 0o755,

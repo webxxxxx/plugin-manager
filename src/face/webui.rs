@@ -62,11 +62,20 @@ pub fn bridge_request(plugin: &str, body: &[u8]) -> Bridge {
             ))
         }
     };
-    let prefix = format!("{}.", plugin);
-    let name = if name.starts_with(&prefix) {
-        name.to_string()
+    let name = if let Some((_, _)) = crate::manage::parse_ui_scope(plugin) {
+        match crate::manage::scoped_bridge_name(plugin, name) {
+            Some(name) => name,
+            None => {
+                return Bridge::Reject(rpc::err(id, -32602, "invalid capability name"));
+            }
+        }
     } else {
-        format!("{}{}", prefix, name)
+        let prefix = format!("{}.", plugin);
+        if name.starts_with(&prefix) {
+            name.to_string()
+        } else {
+            format!("{}{}", prefix, name)
+        }
     };
     Bridge::Forward {
         id,

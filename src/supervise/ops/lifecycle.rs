@@ -28,6 +28,8 @@ pub(crate) struct StopPlan {
     pub(crate) id: String,
     pub(crate) deadline: u64,
     pub(crate) done: bool,
+    /// 复合应用条目要一起停的组件实例槽。
+    pub(crate) component_ids: Vec<String>,
 }
 
 impl Supervisor {
@@ -66,6 +68,9 @@ impl Supervisor {
                 deadline: 0,
                 pending: Vec::new(),
             });
+        }
+        if let Some(plan) = self.component_start_plan(id, clock)? {
+            return Ok(plan);
         }
         // A tool-only package is callable but has no supervised slot: there is
         // nothing to start, so the refusal names that fact instead of pretending
@@ -162,7 +167,11 @@ impl Supervisor {
         Ok(plan)
     }
 
-    fn start_plan_next(&mut self, plan: &mut StartPlan, clock: &Clock) -> Result<(), ProblemError> {
+    pub(crate) fn start_plan_next(
+        &mut self,
+        plan: &mut StartPlan,
+        clock: &Clock,
+    ) -> Result<(), ProblemError> {
         if plan.next >= plan.layers.len() {
             return Ok(());
         }
@@ -412,13 +421,18 @@ impl Supervisor {
     /// How long the start actions of these services may take before their
     /// process windows even open.
     pub(super) fn start_action_budget<'a>(&self, ids: impl Iterator<Item = &'a str>) -> u64 {
-        start_action_budget(ids.filter_map(|id| self.registry.get(id)))
+        ids.map(|id| {
+            start_action_budget(self.registry.get(id).into_iter())
+                .max(self.component_start_budget(id))
+        })
+        .max()
+        .unwrap_or(0)
     }
 
     /// How long the stop action of this service may take after its process is
     /// gone.
-    fn stop_action_budget(&self, id: &str) -> u64 {
-        stop_action_budget(self.registry.get(id))
+    pub(crate) fn stop_action_budget(&self, id: &str) -> u64 {
+        stop_action_budget(self.registry.get(id)).max(self.component_stop_budget(id))
     }
 
     /// 异步 stop 的起点：请求停止并算出窗口；等待交给 advance。
@@ -438,7 +452,11 @@ impl Supervisor {
                 id: id.to_string(),
                 deadline: 0,
                 done: true,
+                component_ids: Vec::new(),
             });
+        }
+        if let Some(plan) = self.component_stop_plan(id, clock) {
+            return Ok(plan);
         }
         // Same refusal as start: a tool-only package never had a process to
         // stop, and reporting `UnknownService` would misname a loaded package.
@@ -477,6 +495,7 @@ impl Supervisor {
             id: id.to_string(),
             deadline,
             done,
+            component_ids: Vec::new(),
         })
     }
 
@@ -488,24 +507,37 @@ impl Supervisor {
     ) -> Result<Option<Status>, ProblemError> {
         if !plan.done {
             self.pump(clock.now());
-            match self.slots[&plan.id].machine.state {
-                State::Stopped => plan.done = true,
-                State::Failed => {
-                    return Err(ProblemError::new(
-                        Problem::Internal,
-                        format!("service {} did not stop", plan.id),
-                    ))
-                }
-                _ => {}
-            }
-            if !plan.done {
-                if clock.now().mono_ms >= plan.deadline {
+            if !plan.component_ids.is_empty() {
+                if self.component_stop_settled(&plan.component_ids) {
+                    plan.done = true;
+                } else if clock.now().mono_ms >= plan.deadline {
                     return Err(ProblemError::new(
                         Problem::Timeout,
                         format!("stop timed out: {}", plan.id),
                     ));
+                } else {
+                    return Ok(None);
                 }
-                return Ok(None);
+            } else {
+                match self.slots[&plan.id].machine.state {
+                    State::Stopped => plan.done = true,
+                    State::Failed => {
+                        return Err(ProblemError::new(
+                            Problem::Internal,
+                            format!("service {} did not stop", plan.id),
+                        ))
+                    }
+                    _ => {}
+                }
+                if !plan.done {
+                    if clock.now().mono_ms >= plan.deadline {
+                        return Err(ProblemError::new(
+                            Problem::Timeout,
+                            format!("stop timed out: {}", plan.id),
+                        ));
+                    }
+                    return Ok(None);
+                }
             }
         }
         let status = self.status_for_id(&plan.id, clock.now()).ok_or_else(|| {
@@ -615,13 +647,23 @@ impl Supervisor {
 /// door, but if one is ever there, logging it and forcing everything down in
 /// one layer beats the old silent `unwrap_or_else(|_| vec![ids])`.
 fn shutdown_layers(registry: &Registry, ids: Vec<String>) -> (Vec<Vec<String>>, bool) {
-    match registry.start_layers(&ids) {
-        Ok(layers) => (layers, false),
-        Err(error) => {
-            warn!("shutdown: {}; stopping every service in one layer", error);
-            (vec![ids], true)
+    let (known, component): (Vec<String>, Vec<String>) =
+        ids.into_iter().partition(|id| registry.get(id).is_some());
+    let (mut layers, forced) = if known.is_empty() {
+        (Vec::new(), false)
+    } else {
+        match registry.start_layers(&known) {
+            Ok(layers) => (layers, false),
+            Err(error) => {
+                warn!("shutdown: {}; stopping every service in one layer", error);
+                (vec![known], true)
+            }
         }
+    };
+    if !component.is_empty() {
+        layers.push(component);
     }
+    (layers, forced)
 }
 
 /// The longest combined start + started action budget among these services, or

@@ -224,6 +224,10 @@ pub struct Settings {
     /// /vendor-login` mints a session from the device's :80 web root instead of
     /// `auth_passwd`. Off by default (ADR-0032).
     pub vendor_login: bool,
+    /// 复合应用包组件隔离（ADR-0067）：默认 `false` 时安装身份 + 配置指纹相同的
+    /// 实例/进程在多个主插件之间共享；`true` 时即使配置相同也按主插件各起独立
+    /// 实例/进程。需要重启生效。
+    pub app_component_isolation: bool,
     /// Ask which plugin root a package goes to (#299). Off means the host picks
     /// the smallest root with room, which is what it did before the switch
     /// existed. Unset counts as on: the console offers the choice.
@@ -409,7 +413,7 @@ mod tests {
     #[test]
     fn parses_all_keys_and_resolves_relative_paths() {
         let settings = parse(
-            "\u{feff}# svcd runtime\nbind = 0.0.0.0:8787\nallow_insecure_install = on\nconfig_dir = /srv/svcd\ndata_dir = state\nlogs_dir = logs\nstatic_root = public\ninstall_dir = /etc/sr/svcd\nauth_passwd = pbkdf2-sha256$10000$c2FsdA$aGFzaA\nplugins_dir = plugins\nservices_dir = /var/lib/svcd/services.d\ntemp_dir = /var/tmp/svcd\ntemp_retention_secs = 3600\ntemp_cleanup_interval_secs = 60\nstats_interval_secs = 120\nrescan_interval_ms = 250\nboot_scan_wait_ms = 0\n",
+            "\u{feff}# svcd runtime\nbind = 0.0.0.0:8787\nallow_insecure_install = on\napp_component_isolation = on\nconfig_dir = /srv/svcd\ndata_dir = state\nlogs_dir = logs\nstatic_root = public\ninstall_dir = /etc/sr/svcd\nauth_passwd = pbkdf2-sha256$10000$c2FsdA$aGFzaA\nplugins_dir = plugins\nservices_dir = /var/lib/svcd/services.d\ntemp_dir = /var/tmp/svcd\ntemp_retention_secs = 3600\ntemp_cleanup_interval_secs = 60\nstats_interval_secs = 120\nrescan_interval_ms = 250\nboot_scan_wait_ms = 0\n",
             Path::new("/etc/svcd"),
         )
         .expect("parse");
@@ -418,6 +422,7 @@ mod tests {
             Some("0.0.0.0:8787".parse::<SocketAddr>().expect("bind"))
         );
         assert!(settings.allow_insecure_install);
+        assert!(settings.app_component_isolation);
         assert_eq!(settings.config_dir, Some(PathBuf::from("/srv/svcd")));
         assert_eq!(settings.data_dir, Some(PathBuf::from("/etc/svcd/state")));
         assert_eq!(settings.logs_dir, Some(PathBuf::from("/etc/svcd/logs")));

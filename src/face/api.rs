@@ -33,6 +33,7 @@ use super::reply::{
 use super::routes::{self, Endpoint};
 
 mod call;
+mod component;
 mod config;
 mod disk;
 mod dispatch;
@@ -185,6 +186,11 @@ api_routes! {
     GET    "/api/v1/logs/{id}"                => logs,
     DELETE "/api/v1/logs/{id}"                => logs_clear,
     POST   "/api/v1/plugins/{id}/ui-token"    => plugin_ui_token,
+    GET    "/api/v1/apps/{app}/components"    => app_components,
+    GET    "/api/v1/apps/{app}/components/{dep}/config" => app_component_config_get,
+    PUT    "/api/v1/apps/{app}/components/{dep}/config" => app_component_config_put,
+    POST   "/api/v1/apps/{app}/components/{dep}/ui-token" => app_component_ui_token,
+    GET    "/api/v1/apps/{app}/components/{dep}/logs" => app_component_logs,
 }
 
 api_quiet_routes! {

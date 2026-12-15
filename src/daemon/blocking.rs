@@ -153,6 +153,15 @@ impl Job {
                     LogBase::Svcd => service.as_deref(),
                     LogBase::Flow => Some("flows"),
                 };
+                if base == LogBase::Svcd {
+                    if let Some(service_id) = file_base {
+                        if let Ok(Some(text)) = crate::manage::ops::component::tail_app_logs(
+                            &config, service_id, lines, level,
+                        ) {
+                            return rpc::ok(id, json!({ "text": text }));
+                        }
+                    }
+                }
                 match log::tail_log(&config.paths.logs_dir, file_base, lines, level) {
                     Ok(text) => rpc::ok(id, json!({ "text": text })),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

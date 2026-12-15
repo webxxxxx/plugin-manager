@@ -99,6 +99,20 @@ pub fn scan(
             }
         };
         let enabled = directory.join("enabled").exists();
+        if manifest.is_composite() {
+            match crate::manage::ops::component::app_service(
+                paths,
+                limits,
+                &version_dir,
+                &manifest,
+                enabled,
+                &mut warnings,
+            ) {
+                Ok(service) => services.push(service),
+                Err(error) => warnings.push(format!("{}: {}", id, error)),
+            }
+            continue;
+        }
         let interpreter = match resolve_interpreter(&manifest, interpreter::lookup) {
             Ok(interpreter) => interpreter,
             Err(error) => {
@@ -228,15 +242,21 @@ pub(crate) fn service_from_manifest(
             crate::platform::target()
         )));
     }
-    crate::kernel::layout::check_path(&manifest.exec.path)?;
-    let exec_path = version_dir.join(&manifest.exec.path);
+    let exec = manifest.exec.as_ref().ok_or_else(|| {
+        Problem::Invalid.error(format!(
+            "plugin {} has no exec; a composite app is loaded through its components[]",
+            id
+        ))
+    })?;
+    crate::kernel::layout::check_path(&exec.path)?;
+    let exec_path = version_dir.join(&exec.path);
     if !exec_path.is_file() {
         return Err(Problem::Invalid.error(format!("exec is missing: {}", exec_path.display())));
     }
     let ready = crate::kernel::registry::ready_from(
-        manifest.exec.ready.as_deref(),
-        manifest.exec.port,
-        manifest.exec.probe_addr.as_deref(),
+        exec.ready.as_deref(),
+        exec.port,
+        exec.probe_addr.as_deref(),
     )
     .map_err(|error| Problem::Invalid.error(error.to_string()))?;
     // 装载期解析成运行时的两个位（#624）：载体与默认 hook 都只读这一份值。
@@ -388,8 +408,8 @@ pub(crate) fn service_from_manifest(
         exec: Some(Exec {
             modes,
             path: exec_path.to_string_lossy().to_string(),
-            args: manifest.exec.args.clone(),
-            env: manifest.exec.env.clone(),
+            args: exec.args.clone(),
+            env: exec.env.clone(),
             ready,
             interpreter: if exec_is_script {
                 interpreter.cloned()
@@ -433,7 +453,7 @@ fn capability_hook(
         return None;
     }
     Some(package::Hook {
-        path: manifest.exec.path.clone(),
+        path: manifest.exec.as_ref()?.path.clone(),
         args: vec![capability.name.clone()],
         env: Default::default(),
         timeout: None,
