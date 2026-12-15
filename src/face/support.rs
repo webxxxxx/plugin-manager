@@ -70,11 +70,13 @@ pub(crate) const REQUEST_ID_HEADER: &str = "X-Request-Id";
 #[derive(Debug)]
 pub struct RpcFailure {
     pub status: u16,
-    pub code: &'static str,
+    pub code: String,
     pub message: String,
     /// The daemon's call number for this request (`error.data.call`). A timeout
     /// or a disconnect has none: the request never reached the daemon's counter.
     pub call: Option<CallId>,
+    /// 结构化字段路径（`error.data.path`），缺省不写。
+    pub path: Option<String>,
 }
 
 impl RpcFailure {
@@ -82,9 +84,10 @@ impl RpcFailure {
     fn unnamed(status: u16, code: &'static str, message: impl Into<String>) -> RpcFailure {
         RpcFailure {
             status,
-            code,
+            code: code.to_string(),
             message: message.into(),
             call: None,
+            path: None,
         }
     }
 
@@ -97,7 +100,13 @@ impl RpcFailure {
             Some(call) => vec![(REQUEST_ID_HEADER.to_string(), call.to_string())],
             None => Vec::new(),
         };
-        http::json_error_with_headers(self.status, self.code, &self.message, &headers)
+        http::json_error_with_path_and_headers(
+            self.status,
+            &self.code,
+            &self.message,
+            self.path.as_deref(),
+            &headers,
+        )
     }
 }
 
@@ -154,19 +163,30 @@ pub fn rpc_response(
 fn project_response(response: rpc::Response) -> Result<Value, RpcFailure> {
     if let Some(error) = response.error {
         let status = status_for_rpc_error(&error);
-        // The daemon names the request in `error.data.call`; the body stays
-        // `{code, message}` so the number travels in a response header (#346).
-        let call = error
-            .data
-            .as_ref()
+        // daemon 在 `error.data.call` 里带请求号；body 保持 `{code, message}`
+        // 形状，请求号走响应头（#346）。flow 控制动作可能额外带机读 `code` 与
+        // 字段 `path`；状态码仍由类别决定。
+        let data = error.data.as_ref();
+        let call = data
             .and_then(|data| data.get("call"))
             .and_then(Value::as_u64)
             .map(CallId::from_raw);
+        let code = data
+            .and_then(|data| data.get("code"))
+            .and_then(Value::as_str)
+            .filter(|code| !code.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| code_for(status).to_string());
+        let path = data
+            .and_then(|data| data.get("path"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
         return Err(RpcFailure {
             status,
-            code: code_for(status),
+            code,
             message: error.message,
             call,
+            path,
         });
     }
     response
@@ -569,9 +589,10 @@ mod tests {
     fn a_named_failure_renders_the_call_in_the_request_id_header() {
         let bytes = RpcFailure {
             status: 500,
-            code: "internal",
+            code: "internal".into(),
             message: "boom".into(),
             call: Some(CallId::from_raw(7)),
+            path: None,
         }
         .http_error();
         let text = String::from_utf8(bytes).expect("utf8").to_ascii_lowercase();
@@ -582,9 +603,10 @@ mod tests {
     fn an_unnamed_failure_renders_no_request_id_header() {
         let bytes = RpcFailure {
             status: 500,
-            code: "internal",
+            code: "internal".into(),
             message: "boom".into(),
             call: None,
+            path: None,
         }
         .http_error();
         let text = String::from_utf8(bytes).expect("utf8").to_ascii_lowercase();

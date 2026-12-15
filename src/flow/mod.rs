@@ -24,4 +24,5 @@ pub mod store;
 pub mod stream;
 pub mod trigger;
 pub mod validate;
+pub mod wait;
 pub mod worker;

@@ -41,14 +41,30 @@ pub(crate) fn cap_log(mut text: String, log_max_bytes: u64) -> String {
 }
 
 pub(crate) fn error_response(status: u16, code: &str, message: &str) -> Response {
-    Response::json(
-        status,
-        &json!({ "error": { "code": code, "message": message } }),
-    )
+    error_response_with_path(status, code, message, None)
+}
+
+/// 结构化错误信封：`error.path` 只在有字段定位时出现。
+pub(crate) fn error_response_with_path(
+    status: u16,
+    code: &str,
+    message: &str,
+    path: Option<&str>,
+) -> Response {
+    let mut body = json!({ "error": { "code": code, "message": message } });
+    if let Some(path) = path {
+        body["error"]["path"] = json!(path);
+    }
+    Response::json(status, &body)
 }
 
 pub(crate) fn rpc_error(failure: support::RpcFailure) -> Response {
-    let response = error_response(failure.status, failure.code, &failure.message);
+    let response = error_response_with_path(
+        failure.status,
+        &failure.code,
+        &failure.message,
+        failure.path.as_deref(),
+    );
     match failure.call {
         // The body shape stays `{code, message}` (#346); the number that names
         // this request in `svcd.log` travels in the header instead.
@@ -61,7 +77,15 @@ pub(crate) fn rpc_error(failure: support::RpcFailure) -> Response {
 /// where the operation failed decides the status (#151).
 pub(crate) fn problem_error_response(error: &ProblemError) -> Response {
     let status = support::status_for_problem_error(error);
-    error_response(status, support::code_for(status), error.detail())
+    error_response_with_path(
+        status,
+        error
+            .code
+            .as_deref()
+            .unwrap_or_else(|| support::code_for(status)),
+        error.detail(),
+        error.path.as_deref(),
+    )
 }
 
 pub(crate) fn method_not_allowed(allow: &str) -> Response {
@@ -224,9 +248,10 @@ mod tests {
     fn named(call: Option<CallId>) -> Response {
         rpc_error(support::RpcFailure {
             status: 500,
-            code: "internal",
+            code: "internal".into(),
             message: "boom".into(),
             call,
+            path: None,
         })
     }
 

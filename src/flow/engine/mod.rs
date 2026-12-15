@@ -49,6 +49,7 @@ use super::provider::{CallContext, CallError, Retry};
 use super::run::{ChildRef, NodeState, PauseReason, RunError, RunStatus, RunView};
 use super::runlog::{LogError, RunLog};
 use super::stream::StreamSink;
+use super::wait;
 
 mod error;
 mod execute;
@@ -446,10 +447,9 @@ pub fn submit<R: CapabilityRouter>(
     values: Value,
 ) -> Result<RunView, EngineError> {
     let view = log.view().clone();
-    if view.closed_waits.contains(wait_id) {
+    if wait::check(&view, wait::Action::Submit, wait_id).map_err(EngineError::Rejected)? {
         return Ok(view);
     }
-    require_wait(&view, PauseReason::WaitInput, wait_id)?;
     if let Some(child_run) = view.child_run.clone() {
         let child_wait = view
             .child_wait_id
@@ -518,10 +518,9 @@ pub fn approve<R: CapabilityRouter>(
     wait_id: &str,
 ) -> Result<RunView, EngineError> {
     let view = log.view().clone();
-    if view.closed_waits.contains(wait_id) {
+    if wait::check(&view, wait::Action::Approve, wait_id).map_err(EngineError::Rejected)? {
         return Ok(view);
     }
-    require_wait(&view, PauseReason::Gate, wait_id)?;
     if let Some(child_run) = view.child_run.clone() {
         let child_wait = view
             .child_wait_id
@@ -554,10 +553,9 @@ pub fn signal<R: CapabilityRouter>(
     payload: Option<Value>,
 ) -> Result<RunView, EngineError> {
     let view = log.view().clone();
-    if view.closed_waits.contains(wait_id) {
+    if wait::check(&view, wait::Action::Signal, wait_id).map_err(EngineError::Rejected)? {
         return Ok(view);
     }
-    require_wait(&view, PauseReason::Wait, wait_id)?;
     if let Some(child_run) = view.child_run.clone() {
         let child_wait = view
             .child_wait_id
@@ -762,19 +760,6 @@ pub fn cancel(
     log.commit()?;
     retention::prune_terminal(log, epoch_ms)?;
     Ok(log.view().clone())
-}
-
-fn require_wait(view: &RunView, reason: PauseReason, wait_id: &str) -> Result<(), EngineError> {
-    if view.status != RunStatus::Paused || view.pause_reason != Some(reason) {
-        return Err(EngineError::Rejected(RunError {
-            class: "not_paused".into(),
-            detail: format!("run 不在 {reason:?} 暂停（当前 {:?}）", view.pause_reason),
-        }));
-    }
-    if view.wait_id.as_deref() != Some(wait_id) {
-        return Err(stale_wait(wait_id, "不是当前暂停令牌"));
-    }
-    Ok(())
 }
 
 fn stale_wait(wait_id: &str, detail: &str) -> EngineError {

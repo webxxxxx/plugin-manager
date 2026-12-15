@@ -238,6 +238,10 @@ fn flow_v4_methods_parse() {
             if flow == "digest" && version == "1.0.0" && bindings["svc.version@1"]["provider"] == "svc"
     ));
     assert!(matches!(
+        flow_command("flow.runs.start", json!({"flow": "fixed"})),
+        FlowCommand::RunsStart { bindings, .. } if bindings.is_null()
+    ));
+    assert!(matches!(
         flow_command("flow.runs.list", json!({"flow": "digest", "limit": 5})),
         FlowCommand::RunsList { flow: Some(flow), limit: Some(5) } if flow == "digest"
     ));
@@ -310,6 +314,10 @@ fn flow_v4_methods_parse() {
         FlowCommand::RunInput { id } if id == "r-1"
     ));
     assert!(matches!(
+        flow_command("flow.runs.definition", json!({"id": "r-1"})),
+        FlowCommand::RunDefinition { id } if id == "r-1"
+    ));
+    assert!(matches!(
         flow_command("flow.runs.clear", json!({"flow": "digest"})),
         FlowCommand::RunsClear { flow: Some(flow) } if flow == "digest"
     ));
@@ -333,11 +341,7 @@ fn flow_v4_methods_parse() {
         ("flow.def.delete", json!({}), "requires id"),
         ("flow.def.validate", json!({}), "requires definition"),
         ("flow.def.arm", json!({"id": "digest"}), "requires armed"),
-        (
-            "flow.runs.start",
-            json!({"flow": "digest"}),
-            "requires bindings",
-        ),
+        ("flow.runs.start", json!({}), "requires flow"),
         ("flow.runs.get", json!({}), "requires id"),
         (
             "flow.runs.submit",
@@ -366,6 +370,7 @@ fn flow_v4_methods_parse() {
         ("flow.runs.compact", json!({}), "requires id"),
         ("flow.runs.delete", json!({}), "requires id"),
         ("flow.runs.input", json!({}), "requires id"),
+        ("flow.runs.definition", json!({}), "requires id"),
         (
             "flow.runs.list",
             json!({"limit": 0}),

@@ -12,6 +12,13 @@
 
 use super::*;
 
+#[cfg(feature = "flow")]
+mod wire;
+#[cfg(feature = "flow")]
+use self::wire::{
+    bad_request, bad_request_field, flow_rpc, flow_rpc_accepted, flow_rpc_wait, json_object,
+};
+
 pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/flows", "flow_list", false),
     // 编排日志是 v4 运行时写的 `flows.log`；tail 与清空复用平台日志的写法。
@@ -61,6 +68,12 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}", "flow_run", false),
     routes::ApiRouteDef::api("DELETE", "/api/v1/runs/{id}", "flow_run_delete", false),
     routes::ApiRouteDef::api("GET", "/api/v1/runs/{id}/input", "flow_run_input", false),
+    routes::ApiRouteDef::api(
+        "GET",
+        "/api/v1/runs/{id}/definition",
+        "flow_run_definition",
+        false,
+    ),
     // 完整输出按需读回（#840）：视图只带 500 字符预览，完整文本走这里；
     // 大输出仍回去 /blobs/{digest}（复用现有静态文件服务）。
     routes::ApiRouteDef::api(
@@ -144,6 +157,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     (
         "flow_run_input",
         HandlerKind::Response(ApiFace::flow_run_input),
+    ),
+    (
+        "flow_run_definition",
+        HandlerKind::Response(ApiFace::flow_run_definition),
     ),
     ("flow_run_blob", HandlerKind::Stream(ApiFace::flow_run_blob)),
     (
@@ -332,8 +349,9 @@ impl ApiFace {
         )
     }
 
-    /// `POST /api/v1/runs`：`{flow, version?, input?, bindings, trigger?}`。
-    /// `bindings` 必填（`uses → provider`），daemon 只解析不猜默认。
+    /// `POST /api/v1/runs`：`{flow, version?, input?, bindings?, trigger?}`。
+    /// 普通 flow 的 `bindings` 必填（`uses → provider`），固定 bindings 的
+    /// 应用 flow 可以省略；daemon 只解析不猜默认。
     pub(super) fn flow_run_start(&self, call: &ApiCall<'_>) -> Response {
         let body = match json_object(call.body()) {
             Ok(body) => body,
@@ -345,13 +363,13 @@ impl ApiFace {
         if flow.is_empty() {
             return bad_request("flow must be a non-empty id");
         }
-        let Some(bindings) = body.get("bindings") else {
-            return bad_request("bindings is required: uses -> provider");
-        };
-        if !bindings.is_object() {
-            return bad_request("bindings must be a JSON object");
+        let mut params = json!({ "flow": flow });
+        if let Some(bindings) = body.get("bindings") {
+            if !bindings.is_object() {
+                return bad_request_field("bindings must be a JSON object", "/bindings");
+            }
+            params["bindings"] = bindings.clone();
         }
-        let mut params = json!({ "flow": flow, "bindings": bindings });
         if let Some(version) = body.get("version") {
             params["version"] = version.clone();
         }
@@ -401,6 +419,17 @@ impl ApiFace {
             self,
             call,
             "flow.runs.input",
+            json!({ "id": call.param("id") }),
+        )
+    }
+
+    /// `GET /api/v1/runs/{id}/definition`：起跑时冻结的文档快照与 revision
+    /// （#953）。宿主当前 flow 更新/删除后快照不变。
+    pub(super) fn flow_run_definition(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(
+            self,
+            call,
+            "flow.runs.definition",
             json!({ "id": call.param("id") }),
         )
     }
@@ -541,22 +570,23 @@ impl ApiFace {
     }
 
     /// `POST /api/v1/runs/{id}/submit`：`{wait_id, values}`。暂停的 run 收到
-    /// 提交后在 run 线程上继续；重复提交由 journal 的 `closed_waits` 去重。
+    /// 提交后在 run 线程上继续；非法值同步回 400 + `{code, path, message}`，
+    /// 重复 `wait_id` 幂等回 200 + 当前 RunView。
     pub(super) fn flow_submit(&self, call: &ApiCall<'_>) -> Response {
         let body = match json_object(call.body()) {
             Ok(body) => body,
             Err(response) => return response,
         };
         let Some(wait_id) = body.get("wait_id").and_then(Value::as_str) else {
-            return bad_request("wait_id is required");
+            return bad_request_field("wait_id is required", "/wait_id");
         };
         let Some(values) = body.get("values") else {
-            return bad_request("values is required");
+            return bad_request_field("values is required", "/values");
         };
         if !values.is_object() {
-            return bad_request("values must be a JSON object");
+            return bad_request_field("values must be a JSON object", "/values");
         }
-        flow_rpc_accepted(
+        flow_rpc_wait(
             self,
             call,
             "flow.runs.submit",
@@ -571,9 +601,9 @@ impl ApiFace {
             Err(response) => return response,
         };
         let Some(wait_id) = body.get("wait_id").and_then(Value::as_str) else {
-            return bad_request("wait_id is required");
+            return bad_request_field("wait_id is required", "/wait_id");
         };
-        flow_rpc_accepted(
+        flow_rpc_wait(
             self,
             call,
             "flow.runs.approve",
@@ -582,16 +612,16 @@ impl ApiFace {
     }
 
     /// `POST /api/v1/runs/{id}/signal`：`{wait_id, payload?}`，给一个 `wait` 节点
-    /// 投递信号；payload 原样进事件，不解释。
+    /// 投递信号；声明了显式 `form.schema` 时同步校验 payload。
     pub(super) fn flow_signal(&self, call: &ApiCall<'_>) -> Response {
         let body = match json_object(call.body()) {
             Ok(body) => body,
             Err(response) => return response,
         };
         let Some(wait_id) = body.get("wait_id").and_then(Value::as_str) else {
-            return bad_request("wait_id is required");
+            return bad_request_field("wait_id is required", "/wait_id");
         };
-        flow_rpc_accepted(
+        flow_rpc_wait(
             self,
             call,
             "flow.runs.signal",
@@ -647,39 +677,4 @@ impl ApiFace {
             json!({"id": call.param("id"), "node": node}),
         )
     }
-}
-
-/// One control round trip, rendered the same way the other management routes
-/// render theirs: 200 + the daemon's result, or the daemon's error status.
-#[cfg(feature = "flow")]
-fn flow_rpc(face: &ApiFace, call: &ApiCall<'_>, method: &str, params: Value) -> Response {
-    match face.rpc(call.budget(), method, params) {
-        Ok(value) => Response::json(200, &value),
-        Err(response) => response,
-    }
-}
-
-/// 起 run / 投递控制动作是异步的：202 表示「已接受」，结果看 run 投影。
-#[cfg(feature = "flow")]
-fn flow_rpc_accepted(face: &ApiFace, call: &ApiCall<'_>, method: &str, params: Value) -> Response {
-    match face.rpc(call.budget(), method, params) {
-        Ok(value) => Response::json(202, &value),
-        Err(response) => response,
-    }
-}
-
-#[cfg(feature = "flow")]
-fn json_object(body: &[u8]) -> Result<Value, Response> {
-    let value: Value =
-        serde_json::from_slice(body).map_err(|_| bad_request("the body must be a JSON object"))?;
-    if value.is_object() {
-        Ok(value)
-    } else {
-        Err(bad_request("the body must be a JSON object"))
-    }
-}
-
-#[cfg(feature = "flow")]
-fn bad_request(message: &str) -> Response {
-    error_response(400, "bad_request", message)
 }

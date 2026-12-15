@@ -560,7 +560,22 @@ pub fn json_error_with_headers(
     message: &str,
     headers: &[(String, String)],
 ) -> Vec<u8> {
-    let body = json!({ "error": { "code": code, "message": message } });
+    json_error_with_path_and_headers(status, code, message, None, headers)
+}
+
+/// 同 `json_error_with_headers`，可选把结构化字段路径放进 `error.path`
+/// （例如人工暂停提交的表单字段错误）；`None` 时线上形状不变。
+pub fn json_error_with_path_and_headers(
+    status: u16,
+    code: &str,
+    message: &str,
+    path: Option<&str>,
+    headers: &[(String, String)],
+) -> Vec<u8> {
+    let mut body = json!({ "error": { "code": code, "message": message } });
+    if let Some(path) = path {
+        body["error"]["path"] = json!(path);
+    }
     response_with_headers(
         status,
         "application/json",

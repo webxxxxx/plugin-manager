@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::Serialize;
 use serde_json::Value;
 
+mod bindings;
 mod form_schema;
 mod legacy;
 mod mapping;
@@ -89,6 +90,7 @@ pub fn validate(doc: &FlowDoc, capabilities: &dyn CapabilityCatalog) -> Vec<Issu
         issues.push(Issue::new("/version", "flow.version", "version 不能为空"));
     }
     validate_contract(doc, &mut issues);
+    bindings::validate_bindings(doc, &mut issues);
 
     let mut total = 0usize;
     let mut max_depth = 0u32;

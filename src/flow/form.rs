@@ -193,32 +193,57 @@ fn check_type(kind: &Value, path: &str) -> Result<(), SchemaError> {
     }
 }
 
+/// 一次提交值不满足共享表单子集时的结构化错误：`path` 是相对提交值根的
+/// JSON Pointer（根错误为空串），`message` 是给人看的字段级说明。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputError {
+    pub path: String,
+    pub message: String,
+}
+
+impl InputError {
+    fn at(path: impl Into<String>, message: impl Into<String>) -> InputError {
+        InputError {
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+
+    /// 旧 `RunError.detail` 的文本形式：非根错误带路径前缀。
+    pub fn detail(&self) -> String {
+        if self.path.is_empty() {
+            self.message.clone()
+        } else {
+            format!("{} {}", self.path, self.message)
+        }
+    }
+}
+
+/// 用子集校验一次提交；失败返回字段路径与消息。
+pub fn check_input(schema: &Value, value: &Value) -> Result<(), InputError> {
+    check_at(schema, value, "")
+}
+
 /// 用子集校验一次提交；失败返回 `invalid_input` 与字段路径。
 pub fn check(schema: &Value, value: &Value) -> Result<(), RunError> {
-    check_at(schema, value, "").map_err(|detail| RunError {
+    check_input(schema, value).map_err(|error| RunError {
         class: "invalid_input".into(),
-        detail,
+        detail: error.detail(),
     })
 }
 
-fn check_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
+fn check_at(schema: &Value, value: &Value, path: &str) -> Result<(), InputError> {
     let Some(map) = schema.as_object() else {
-        return Err(format!("{path} 的表单 schema 不是对象"));
+        return Err(InputError::at(path, "表单 schema 不是对象"));
     };
-    let at = if path.is_empty() {
-        "/".to_string()
-    } else {
-        path.to_string()
-    };
-
     if let Some(expected) = map.get("const") {
         if value != expected {
-            return Err(format!("{at} 必须等于 {expected}"));
+            return Err(InputError::at(path, format!("必须等于 {expected}")));
         }
     }
     if let Some(Value::Array(options)) = map.get("enum") {
         if !options.iter().any(|option| option == value) {
-            return Err(format!("{at} 不在允许的取值里"));
+            return Err(InputError::at(path, "不在允许的取值里"));
         }
     }
     if let Some(kind) = map.get("type") {
@@ -231,7 +256,7 @@ fn check_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
             _ => false,
         };
         if !matched {
-            return Err(format!("{at} 的类型必须是 {kind}"));
+            return Err(InputError::at(path, format!("类型必须是 {kind}")));
         }
     }
 
@@ -247,21 +272,21 @@ fn check_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
         if map.get("additionalProperties") == Some(&Value::Bool(false)) {
             for name in entries.keys() {
                 if !properties.is_some_and(|object| object.contains_key(name)) {
-                    return Err(format!("{path}/{name} 不认识"));
+                    return Err(InputError::at(format!("{path}/{name}"), "不认识"));
                 }
             }
         }
     }
     if let Some(required) = map.get("required") {
         let Some(entries) = value.as_object() else {
-            return Err(format!("{at} 必须是对象"));
+            return Err(InputError::at(path, "必须是对象"));
         };
         for name in required.as_array().into_iter().flatten() {
             let Some(name) = name.as_str() else {
                 continue;
             };
             if !entries.contains_key(name) {
-                return Err(format!("{path}/{name} 必填"));
+                return Err(InputError::at(format!("{path}/{name}"), "必填"));
             }
         }
     }
@@ -272,14 +297,18 @@ fn check_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
     }
     if let Value::String(text) = value {
         let length = text.chars().count() as u64;
-        if let Some(min) = count_limit(map.get("minLength"), &format!("{path}/minLength"))? {
+        let min = count_limit(map.get("minLength"))
+            .map_err(|message| InputError::at(format!("{path}/minLength"), message))?;
+        if let Some(min) = min {
             if length < min {
-                return Err(format!("{at} 长度不能小于 {min}"));
+                return Err(InputError::at(path, format!("长度不能小于 {min}")));
             }
         }
-        if let Some(max) = count_limit(map.get("maxLength"), &format!("{path}/maxLength"))? {
+        let max = count_limit(map.get("maxLength"))
+            .map_err(|message| InputError::at(format!("{path}/maxLength"), message))?;
+        if let Some(max) = max {
             if length > max {
-                return Err(format!("{at} 长度不能大于 {max}"));
+                return Err(InputError::at(path, format!("长度不能大于 {max}")));
             }
         }
     }
@@ -287,33 +316,41 @@ fn check_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
         let Some(number_value) = value.as_f64() else {
             return Ok(());
         };
-        if let Some(min) = value_limit(map.get("minimum"), &format!("{path}/minimum"))? {
+        let min = value_limit(map.get("minimum"))
+            .map_err(|message| InputError::at(format!("{path}/minimum"), message))?;
+        if let Some(min) = min {
             if number_value < min {
-                return Err(format!("{at} 不能小于 {min}"));
+                return Err(InputError::at(path, format!("不能小于 {min}")));
             }
         }
-        if let Some(max) = value_limit(map.get("maximum"), &format!("{path}/maximum"))? {
+        let max = value_limit(map.get("maximum"))
+            .map_err(|message| InputError::at(format!("{path}/maximum"), message))?;
+        if let Some(max) = max {
             if number_value > max {
-                return Err(format!("{at} 不能大于 {max}"));
+                return Err(InputError::at(path, format!("不能大于 {max}")));
             }
         }
     }
     if let Value::Array(values) = value {
         let length = values.len() as u64;
-        if let Some(min) = count_limit(map.get("minItems"), &format!("{path}/minItems"))? {
+        let min = count_limit(map.get("minItems"))
+            .map_err(|message| InputError::at(format!("{path}/minItems"), message))?;
+        if let Some(min) = min {
             if length < min {
-                return Err(format!("{at} 至少需要 {min} 项"));
+                return Err(InputError::at(path, format!("至少需要 {min} 项")));
             }
         }
-        if let Some(max) = count_limit(map.get("maxItems"), &format!("{path}/maxItems"))? {
+        let max = count_limit(map.get("maxItems"))
+            .map_err(|message| InputError::at(format!("{path}/maxItems"), message))?;
+        if let Some(max) = max {
             if length > max {
-                return Err(format!("{at} 最多 {max} 项"));
+                return Err(InputError::at(path, format!("最多 {max} 项")));
             }
         }
     }
     // 没写 type 但有 properties/required 的对象形态也校验。
     if map.contains_key("properties") && !value.is_object() && !map.contains_key("type") {
-        return Err(format!("{at} 必须是对象"));
+        return Err(InputError::at(path, "必须是对象"));
     }
     Ok(())
 }
@@ -333,25 +370,19 @@ fn type_matches(name: &str, value: &Value) -> bool {
     }
 }
 
-fn count_limit(limit: Option<&Value>, path: &str) -> Result<Option<u64>, String> {
+fn count_limit(limit: Option<&Value>) -> Result<Option<u64>, &'static str> {
     let Some(limit) = limit else {
         return Ok(None);
     };
-    limit
-        .as_u64()
-        .map(Some)
-        .ok_or_else(|| format!("{path} 必须是非负整数"))
+    limit.as_u64().map(Some).ok_or("必须是非负整数")
 }
 
 /// 数值范围接受任意 JSON 数字。
-fn value_limit(limit: Option<&Value>, path: &str) -> Result<Option<f64>, String> {
+fn value_limit(limit: Option<&Value>) -> Result<Option<f64>, &'static str> {
     let Some(limit) = limit else {
         return Ok(None);
     };
-    limit
-        .as_f64()
-        .map(Some)
-        .ok_or_else(|| format!("{path} 必须是数字"))
+    limit.as_f64().map(Some).ok_or("必须是数字")
 }
 
 #[cfg(test)]
@@ -388,9 +419,29 @@ mod tests {
         let error = check(&schema(), &json!({"note": "hi"})).expect_err("required");
         assert_eq!(error.class, "invalid_input");
         assert!(error.detail.contains("/ok"), "{}", error.detail);
+        let structured = check_input(&schema(), &json!({"note": "hi"})).expect_err("required");
+        assert_eq!(structured.path, "/ok");
+        assert_eq!(structured.message, "必填");
 
         let error = check(&schema(), &json!({"ok": true, "surprise": 1})).expect_err("extra");
         assert!(error.detail.contains("/surprise"), "{}", error.detail);
+        let structured =
+            check_input(&schema(), &json!({"ok": true, "surprise": 1})).expect_err("extra");
+        assert_eq!(structured.path, "/surprise");
+    }
+
+    #[test]
+    fn structured_input_errors_point_at_the_nested_field() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"tags": {"type": "array", "items": {"type": "integer"}}}
+        });
+        let error = check_input(&schema, &json!({"tags": [1, "two"]})).expect_err("item type");
+        assert_eq!(error.path, "/tags/1");
+        let root = check_input(&json!({"type": "object"}), &json!("not an object"))
+            .expect_err("root type");
+        assert_eq!(root.path, "");
+        assert!(root.message.contains("类型"), "{}", root.message);
     }
 
     #[test]

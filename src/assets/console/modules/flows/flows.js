@@ -3,8 +3,9 @@
 //   GET  /api/v1/flows                         定义清单（含 valid/issues/triggers）
 //   GET  /api/v1/flows/{id}/definition         打开编辑器用的原始文档
 //   PUT  /api/v1/flows/{id}/definition         编辑器保存画布
+//   GET  /api/v1/runs/{id}/definition          run 的起跑文档快照（不再读当前定义）
 //   PUT  /api/v1/flows/{id}/armed              触发器开关（停用后定时触发器不开火）
-//   POST /api/v1/runs                          起 run（bindings 必填）
+//   POST /api/v1/runs                          起 run（普通 flow 的 bindings 必填）
 //   GET  /api/v1/runs?flow=&limit=             运行列表
 //   DELETE /api/v1/runs                        清空已结束的运行记录
 //   POST /api/v1/runs/{id}/{pause,continue}    暂停 / 恢复（只对手动暂停的 run 恢复）
@@ -583,12 +584,11 @@ function triggerFlowNow(flow, trigger, button) {
     const definition = record.definition !== undefined ? record.definition : record;
     // bindings 与「立即触发」共用同一套推导：唯一 provider 预填，多个就拒绝并
     // 提示先手动起 run 选（trigger 动作不替用户挑 provider）。
-    const bindings = gatherBindings(definition, result[1]);
     const body = {
       flow: flow.id,
-      bindings: bindings,
       trigger: { id: trigger.id, kind: trigger.kind }
     };
+    if (!hasFixedBindings(definition)) body.bindings = gatherBindings(definition, result[1]);
     const version = definition.version || flow.version;
     if (version) body.version = version;
     return flowPost('/api/v1/runs', body);
@@ -1257,6 +1257,8 @@ async function flowPost(path, body, method, extraHeaders) {
       const error = new Error(refusal.message);
       error.status = response.status;
       error.data = refusal.data;
+      error.code = refusal.code;
+      error.path = refusal.path;
       throw error;
     }
     return response.json();
@@ -1470,14 +1472,14 @@ function openRunGraphDetail() {
 
 function loadRunGraphDefinition() {
   const state = RUN_GRAPH;
-  if (!state || !state.flow) {
+  if (!state || !state.id) {
     if (state) {
-      state.error = '这条运行没有流 id，读不到定义';
+      state.error = '这条运行没有 id，读不到起跑文档快照';
       renderRunGraph();
     }
     return;
   }
-  api('/api/v1/flows/' + encodeURIComponent(state.flow) + '/definition').then(function (record) {
+  api('/api/v1/runs/' + encodeURIComponent(state.id) + '/definition').then(function (record) {
     if (!RUN_GRAPH || RUN_GRAPH !== state) return;
     state.definition = record && record.definition !== undefined ? record.definition : record;
     state.error = '';
@@ -1488,7 +1490,7 @@ function loadRunGraphDefinition() {
   }).catch(function (error) {
     if (!RUN_GRAPH || RUN_GRAPH !== state) return;
     if (String(error.message) === '需要登录') return;
-    state.error = '定义读取失败：' + error.message;
+    state.error = '起跑文档快照读取失败：' + error.message;
     renderRunGraph();
   });
 }
@@ -2526,6 +2528,7 @@ function openRunDialog(flowId) {
   dialog.body.appendChild(paramsBox);
   dialog.body.appendChild(flowEl('p', 'flow-section-title', '绑定（bindings）'));
   dialog.body.appendChild(bindingsBox);
+
   dialog.body.appendChild(warn);
   dialog.body.appendChild(error);
 
@@ -2561,8 +2564,13 @@ function loadStartContext(ui) {
     if (ui.dialog.body.isConnected === false) return;
     const record = result[0] || {};
     const definition = record.definition !== undefined ? record.definition : record;
+    ui.definition = definition;
     renderParamFields(ui.paramsBox, definition && definition.contract && definition.contract.params);
-    renderBindingRows(ui.bindingsBox, usesList(definition), result[1]);
+    if (hasFixedBindings(definition)) {
+      ui.bindingsBox.appendChild(flowEl('p', 'flow-hint', 'bindings 已随定义固定，起 run 时不再指定。'));
+    } else {
+      renderBindingRows(ui.bindingsBox, usesList(definition), result[1]);
+    }
     ui.submit.disabled = false;
     if (record.valid === false) {
       ui.warn.textContent = '这份定义当前无效，执行会被控制面拒绝；先打开编辑器修好再试。';
@@ -2766,6 +2774,10 @@ function renderBindingRows(container, uses, targets) {
 // 「立即触发」没有「执行一次」表单可点：bindings 从文档的 uses 推导。
 // 唯一 provider 直接预填；多个或没有 provider 都拒绝——provider 是 run 的
 // 属性，控制台不替用户猜，提示先手动执行一次再选。没有外部调用时传 {}。
+function hasFixedBindings(doc) {
+  return !!(doc && doc.bindings && typeof doc.bindings === 'object' && !Array.isArray(doc.bindings));
+}
+
 function docBindings(doc, targets) {
   const uses = usesList(doc);
   if (!uses.length) return {};
@@ -2822,6 +2834,7 @@ function submitRun(ui) {
   let input;
   let params;
   let bindings;
+  const fixed = hasFixedBindings(ui.definition);
   try {
     const raw = ui.inputArea.value.trim();
     input = raw ? JSON.parse(raw) : undefined;
@@ -2831,12 +2844,13 @@ function submitRun(ui) {
   }
   try {
     params = gatherParams(ui.paramsBox);
-    bindings = gatherBindings(ui.bindingsBox);
+    if (!fixed) bindings = gatherBindings(ui.bindingsBox);
   } catch (error) {
     showDialogError(ui.error, error.message);
     return;
   }
   const body = { flow: flow.id, bindings: bindings };
+  if (fixed) delete body.bindings;
   if (flow.version) body.version = flow.version;
   if (input !== undefined) body.input = input;
   if (Object.keys(params).length) body.params = params;
@@ -2900,17 +2914,17 @@ function openRunDetail(runId) {
 
 // 运行详情只算一次节点序：定义拿不到就退回事件顺序（#865），但把原因显式
 // 带到界面上，不再静默吞掉（#875）。
-function loadRunOrder(state, flowId) {
-  if (!state || state.nodeOrder || !flowId) return;
+function loadRunOrder(state) {
+  if (!state || state.nodeOrder || !state.id) return;
   state.nodeOrder = [];
-  api('/api/v1/flows/' + encodeURIComponent(flowId) + '/definition').then(function (record) {
+  api('/api/v1/runs/' + encodeURIComponent(state.id) + '/definition').then(function (record) {
     const definition = record && record.definition !== undefined ? record.definition : record;
     state.nodeOrder = graphOrder(definition);
     state.orderError = '';
     if (RUN_DIALOG === state && state.run) renderRunDetail(state.run);
   }).catch(function (error) {
     state.nodeOrder = [];
-    state.orderError = (error && error.message) || '定义读取失败';
+    state.orderError = (error && error.message) || '起跑文档快照读取失败';
     if (RUN_DIALOG === state && state.run) renderRunDetail(state.run);
   });
 }
@@ -2927,7 +2941,7 @@ function refreshRunDialog() {
     state.run = run;
     if (!unchanged) {
       mergeRunIntoList(run);
-      loadRunOrder(state, run.flow);
+      loadRunOrder(state);
       renderRunDetail(run);
     } else {
       // 没有新事件时只刷新运行中节点的耗时文字，不能重建表单（#910）。
@@ -3289,7 +3303,8 @@ function closeRunContinue() {
 
 function controlFailed(prefix, error) {
   if (String(error.message) === '需要登录') return;
-  runError(prefix + '：' + error.message);
+  const detail = error.path ? error.path + '：' + error.message : error.message;
+  runError(prefix + '：' + detail);
   refreshRunDialog();
   refreshRunGraph();
 }
@@ -4145,7 +4160,7 @@ function handleRunFrame(state, frame) {
     if (target === RUN_DIALOG) {
       RUN_DIALOG.run = parsed;
       mergeRunIntoList(parsed);
-      loadRunOrder(RUN_DIALOG, parsed.flow);
+      loadRunOrder(RUN_DIALOG);
       renderRunDetail(parsed);
     } else {
       RUN_GRAPH.run = parsed;

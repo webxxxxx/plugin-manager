@@ -326,7 +326,14 @@ pub(super) fn status_response(
 /// One management error -> one JSON-RPC frame. Funnelling every dispatch arm
 /// through here keeps the `data.kind` and the code together.
 pub(super) fn problem_response(id: Option<Value>, code: i32, error: ProblemError) -> rpc::Response {
-    rpc::err_data(id, code, error.detail(), error.problem.error_data())
+    let mut data = error.problem.error_data();
+    if let Some(custom) = &error.code {
+        data["code"] = json!(custom);
+    }
+    if let Some(path) = &error.path {
+        data["path"] = json!(path);
+    }
+    rpc::err_data(id, code, error.detail(), data)
 }
 
 /// Put the request's call number into the structured error payload.

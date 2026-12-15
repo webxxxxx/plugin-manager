@@ -1,0 +1,317 @@
+{
+  "description": "操作员暂停只停新派发、在飞调用收尾；继续不重跑已完成节点。",
+  "flows": [
+    {
+      "contract": {},
+      "graph": {
+        "edges": [
+          {
+            "from": "slow",
+            "to": "done"
+          }
+        ],
+        "nodes": [
+          {
+            "id": "slow",
+            "kind": "task",
+            "uses": "slow@1"
+          },
+          {
+            "id": "done",
+            "kind": "value",
+            "out": {
+              "ok": {
+                "$from": "/nodes/slow/out"
+              }
+            }
+          }
+        ]
+      },
+      "id": "fixture.manual-pause",
+      "interface": {},
+      "ir": "flow/2.0",
+      "version": "1.0.0"
+    }
+  ],
+  "name": "manual-pause-continue",
+  "runs": {
+    "run-1": {
+      "events": [
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {
+              "slow@1": {
+                "provider": "demo"
+              }
+            },
+            "flow": "fixture.manual-pause",
+            "params": {},
+            "version": "1.0.0"
+          },
+          "run_id": "run-1",
+          "seq": 1,
+          "type": "run.queued",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {
+              "slow@1": {
+                "effect": "write",
+                "idempotent": false,
+                "provider": "demo",
+                "stream": false,
+                "version": "1.0.0"
+              }
+            }
+          },
+          "run_id": "run-1",
+          "seq": 2,
+          "type": "run.bound",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1",
+          "seq": 3,
+          "type": "run.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "admission": {
+              "admitted": true,
+              "edges": {},
+              "mode": "all"
+            },
+            "attempt": 1,
+            "input": {},
+            "node": "slow"
+          },
+          "run_id": "run-1",
+          "seq": 4,
+          "type": "node.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "attempt": 1,
+            "cached": false,
+            "node": "slow",
+            "output": "pong"
+          },
+          "run_id": "run-1",
+          "seq": 5,
+          "type": "node.succeeded",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "node": "done",
+            "reason": "manual"
+          },
+          "run_id": "run-1",
+          "seq": 6,
+          "type": "run.paused",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1",
+          "seq": 7,
+          "type": "run.resumed",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "admission": {
+              "admitted": true,
+              "edges": {
+                "slow->done": {
+                  "armed": true,
+                  "on_match": true,
+                  "when_match": true
+                }
+              },
+              "mode": "all"
+            },
+            "attempt": 1,
+            "node": "done"
+          },
+          "run_id": "run-1",
+          "seq": 8,
+          "type": "node.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "attempt": 1,
+            "cached": false,
+            "node": "done",
+            "output": {
+              "ok": "pong"
+            }
+          },
+          "run_id": "run-1",
+          "seq": 9,
+          "type": "node.succeeded",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "output": {
+              "ok": "pong"
+            }
+          },
+          "run_id": "run-1",
+          "seq": 10,
+          "type": "run.succeeded",
+          "v": 1
+        }
+      ],
+      "flow": "fixture.manual-pause",
+      "views": {
+        "final": {
+          "bindings": {
+            "slow@1": {
+              "effect": "write",
+              "idempotent": false,
+              "provider": "demo",
+              "stream": false,
+              "version": "1.0.0"
+            }
+          },
+          "finished_at": "2026-12-16T00:00:00.000Z",
+          "flow": "fixture.manual-pause",
+          "last_seq": 10,
+          "nodes": {
+            "done": {
+              "attempts": 1,
+              "finished_at": "2026-12-16T00:00:00.000Z",
+              "preview": "{\"ok\":\"pong\"}",
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "succeeded"
+            },
+            "slow": {
+              "attempts": 1,
+              "finished_at": "2026-12-16T00:00:00.000Z",
+              "input": {},
+              "preview": "\"pong\"",
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "succeeded"
+            }
+          },
+          "params": {},
+          "partial": false,
+          "preview": "{\"ok\":\"pong\"}",
+          "queued_at": "2026-12-16T00:00:00.000Z",
+          "requested_bindings": {
+            "slow@1": {
+              "provider": "demo"
+            }
+          },
+          "run_id": "run-1",
+          "started_at": "2026-12-16T00:00:00.000Z",
+          "status": "succeeded",
+          "version": "1.0.0"
+        },
+        "paused": {
+          "bindings": {
+            "slow@1": {
+              "effect": "write",
+              "idempotent": false,
+              "provider": "demo",
+              "stream": false,
+              "version": "1.0.0"
+            }
+          },
+          "flow": "fixture.manual-pause",
+          "last_seq": 6,
+          "nodes": {
+            "slow": {
+              "attempts": 1,
+              "finished_at": "2026-12-16T00:00:00.000Z",
+              "input": {},
+              "preview": "\"pong\"",
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "succeeded"
+            }
+          },
+          "params": {},
+          "partial": false,
+          "pause_node": "done",
+          "pause_reason": "manual",
+          "queued_at": "2026-12-16T00:00:00.000Z",
+          "requested_bindings": {
+            "slow@1": {
+              "provider": "demo"
+            }
+          },
+          "run_id": "run-1",
+          "started_at": "2026-12-16T00:00:00.000Z",
+          "status": "paused",
+          "version": "1.0.0"
+        }
+      }
+    }
+  },
+  "sandbox": "web-event-plugin",
+  "start": {
+    "bindings": {
+      "slow@1": {
+        "provider": "demo"
+      }
+    },
+    "flow": "fixture.manual-pause"
+  },
+  "steps": [
+    {
+      "kind": "wait_node",
+      "node": "slow",
+      "state": "started"
+    },
+    {
+      "body": {},
+      "expect": {
+        "body": {
+          "accepted": true,
+          "run_id": "run-1"
+        },
+        "status": 202
+      },
+      "kind": "post",
+      "path": "/api/v1/runs/{run}/pause"
+    },
+    {
+      "kind": "wait",
+      "reason": "manual",
+      "status": "paused",
+      "view": "paused"
+    },
+    {
+      "body": {},
+      "expect": {
+        "body": {
+          "accepted": true,
+          "run_id": "run-1"
+        },
+        "status": 202
+      },
+      "kind": "post",
+      "path": "/api/v1/runs/{run}/continue"
+    },
+    {
+      "kind": "wait",
+      "status": "succeeded",
+      "view": "final"
+    }
+  ]
+}
