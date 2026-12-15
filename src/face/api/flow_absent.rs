@@ -58,6 +58,9 @@ impl ApiFace {
     pub(super) fn flow_run_input(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_run_definition(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
     pub(super) fn flow_run_blob(&self, call: &ApiCall<'_>) -> Exchange {
         Exchange::Response(absent(call))
     }

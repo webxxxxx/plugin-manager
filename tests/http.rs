@@ -61,6 +61,12 @@ mod mcp;
 mod mcp_component;
 #[path = "http/protocol.rs"]
 mod protocol;
+#[cfg(feature = "flow")]
+#[path = "http/run_contract.rs"]
+mod run_contract;
+#[cfg(feature = "flow")]
+#[path = "http/run_fixtures.rs"]
+mod run_fixtures;
 #[path = "http/schema.rs"]
 mod schema;
 #[path = "http/settings.rs"]

@@ -14,11 +14,14 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 
 - 定义存 `<data>/flows/<id>.json`，`ir` 必须是 `flow/2.0`；其余文档明确拒绝（不转换、不迁移）。
 - 顶层：`ir` / `id` / `version` / `meta` / `contract` / `interface` / `const` / `graph` /
-  `extensions` / `requires` / `layout`。
+  `extensions` / `requires` / `bindings`（可选，定义自带固定绑定）/ `layout`。
 - 节点 `kind`：`task`（`uses` 调用）、`value`（只求值 `out`）、`region`（子图 / loop）、
   `subflow`、`recursion`、`human`、`wait`、`opaque`（编辑器保留未知节点）。
 - `task.uses` 是 `<capability>@<major>`；`bindings` 在 run 起点解析成 provider 并写进
-  `run.bound`，飞行中不替换。
+  `run.bound`，飞行中不替换。应用 flow 可以把 `uses → provider` 固定写在顶层
+  `bindings` 里（加载期按 `flow.bindings` 校验必须恰好覆盖所有 `uses`）：这种 flow
+  起 run 可省略客户端 `bindings`，普通 flow 仍维持显式绑定（#953，契约见
+  [run-contract.md](run-contract.md)）。
 - `layout` 只给编辑器，不参与语义；保存定义时它计入 revision。
 
 ## 2. 加载、校验与编译
@@ -81,9 +84,13 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `journal_limit` | `flow.runs.compact <run>`（压缩 journal 后继续；`flow.runs.continue` 等价于 compact+continue） |
 | `failed`（终态） | `flow.runs.retry <run> <node>`：从顶层失败节点继续同一条 run，下游重跑，已成功节点不重跑 |
 
-`wait_id` 是一次性令牌（`<node>#<attempt>`，gate 是 `<node>#gate`）：首次提交获胜，重复提交
-幂等返回视图，过期/未知令牌报冲突。操作员暂停只停新派发，已派发调用照常收尾；继续不重跑
-已完成节点。所有暂停在 daemon 重启后保持 `paused`，仍可继续。
+`wait_id` 是一次性令牌（`<node>#<attempt>`，gate 是 `<node>#gate`）：首次提交获胜，
+已消费令牌（`closed_waits`）重复投递按幂等返回当前视图（HTTP 200），未知/不属于当前
+暂停的令牌报冲突；合法提交仍回 202 异步接受，人工表单/wait 显式 schema 校验失败在
+控制面同步回 400 + `{error:{code,path,message}}`（HTTP 与引擎共用 `flow::wait::check`
+与 `flow::form::check_input`，#953，详见 [run-contract.md](run-contract.md)）。操作员
+暂停只停新派发，已派发调用照常收尾；继续不重跑已完成节点。所有暂停在 daemon 重启后
+保持 `paused`，仍可继续。
 
 **定时等待的投影**（#861）：只有 `for.duration_ms` 的 `wait` 到点由 worker 自己接着跑，
 既没有表单要填，也没有人能「继续」它——journal 里它仍是 `paused(wait)`（重启后靠这个暂停
@@ -163,7 +170,9 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
   已释放 item seed 成 Null。GC 按 journal 的 owner 引用回收，
   snapshot/gap/未提交尾巴时宁留勿删。v1 的 per-flow/step IR `retention` 覆盖
   未恢复（v4 IR 没有该字段）。
-- 起跑时冻结 `<run>.flow.json` 文档快照：恢复用快照，不用当前 `flows/` 里同 id 的文档。
+- 起跑时冻结 `<run>.flow.json` 文档快照：恢复用快照，不用当前 `flows/` 里同 id 的文档；
+  `GET /api/v1/runs/{id}/definition`（`flow.runs.definition`）只读暴露快照与 revision，
+  宿主当前 flow 更新/外部删除后快照不变（#953）。
   **根 run 与子 run 都是先冻结快照再写 journal**（死在两者之间只留下可清扫的孤儿
   快照）；子 run 另写 `<run>.parent` 旁注，`run.queued.parent` 记父 run id。
   已有子 run 重开不覆盖快照；快照损坏按 `journal` 错误 fail closed，不回退当前定义。
@@ -222,13 +231,14 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 `flow.defs` / `flow.def` / `flow.def.put` / `flow.def.delete` / `flow.def.validate` /
 `flow.def.arm` / `flow.targets` / `flow.descriptors` / `flow.logs` / `flow.logs.clear` /
 `flow.runs.start` / `flow.runs.list` / `flow.runs.get` / `flow.runs.input` /
-`flow.runs.submit` / `flow.runs.approve` / `flow.runs.signal` / `flow.runs.recover` /
-`flow.runs.cancel` / `flow.runs.pause` / `flow.runs.continue` /
+`flow.runs.definition` / `flow.runs.submit` / `flow.runs.approve` / `flow.runs.signal` /
+`flow.runs.recover` / `flow.runs.cancel` / `flow.runs.pause` / `flow.runs.continue` /
 `flow.runs.compact` / `flow.runs.delete` / `flow.runs.clear` / `flow.runs.retry`。
 
 HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`、`/api/v1/editor/descriptors`）与 CLI
 （`flow …`）是同一层投影；MCP 工具名见 `src/wire/control/management.rs` 的
-`FLOW_TOOLS`。唯一例外是
+`FLOW_TOOLS`。run 的外部契约（起跑快照、同步校验错误、wait_id 幂等、固定 bindings、
+暂停/继续/取消与共享事件夹具）见 [run-contract.md](run-contract.md)。唯一例外是
 `GET /api/v1/runs/{id}/blobs/{digest}`：它按需读回投影里的完整输出，由 face 直接读盘、
 用 `SendFile` 流式发送，不经过控制方法，所以不受控制帧大小限制，也不整块读进内存。
 

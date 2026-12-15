@@ -22,6 +22,21 @@ WebXUI 运行界面需要按 run 的冻结定义渲染入口表单/节点信息�
 5. `paused(manual)` / 继续 / 取消的对外语义与事件视图对齐：暂停只停新派发、在飞调用收尾；继续不重跑已完成节点；取消终态且级联子 run；`paused(manual)` 与 `paused(wait_input/wait/gate)` 可区分。
 6. `wait` 的 `for.signal` 节点支持可选显式 `form.schema`（复用 human 子集），声明后校验 signal payload；未声明沿用推导的 `signal_schema`（schema 子集与校验在 #951 落地，本契约消费其校验错误）。
 
+## 实施落地（#953）
+
+- 只读快照：`GET /api/v1/runs/{id}/definition`（`flow.runs.definition` /
+  `svcd.flow_run_definition`），返回 `{run_id, flow, version, revision, definition}`；
+  `revision` 是快照文件字节的 SHA-256。
+- 错误形状：沿用 HTTP 错误信封，字段放在 `error` 内，即
+  `{ "error": { "code": "invalid_input", "path": "/ok", "message": "…" } }`；
+  输入校验失败 400，`stale_wait` / `not_paused` 409；合法提交仍 202；重复 `wait_id`
+  回 200 + 当前 RunView。判定统一在 `src/flow/wait.rs`，HTTP 与引擎共用。
+- 固定 bindings：`flow/2.0` 顶层可选 `bindings`；加载期校验必须恰好覆盖所有 `uses`
+  （`flow.bindings`），起 run 可省略客户端 bindings，非空客户端 bindings 被拒绝。
+- 共享夹具：`tests/fixtures/runs/*.json`（正常暂停、非法提交、重复 wait_id、暂停/继续、
+  取消、子 flow 暂停/级联取消、断线重放），由 `tests/http/run_fixtures.rs` 驱动真实
+  daemon 校验；字段与归一化约定见 `docs/run-contract.md`。
+
 ## Consequences
 
 - 提交接口的 4xx/幂等行为变化会影响现有调用方，需在发布说明写清；控制台/编辑器按新语义处理；

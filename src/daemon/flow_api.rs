@@ -247,12 +247,12 @@ impl Daemon {
             } => self
                 .flow
                 .submit(&id, &wait_id, values)
-                .map(|()| accepted(&id))
+                .and_then(|outcome| wait_reply(&id, outcome))
                 .map_err(|error| control_error(&id, error)),
             FlowCommand::RunApprove { id, wait_id } => self
                 .flow
                 .approve(&id, &wait_id)
-                .map(|()| accepted(&id))
+                .and_then(|outcome| wait_reply(&id, outcome))
                 .map_err(|error| control_error(&id, error)),
             FlowCommand::RunSignal {
                 id,
@@ -261,7 +261,7 @@ impl Daemon {
             } => self
                 .flow
                 .signal(&id, &wait_id, payload)
-                .map(|()| accepted(&id))
+                .and_then(|outcome| wait_reply(&id, outcome))
                 .map_err(|error| control_error(&id, error)),
             FlowCommand::RunRecover {
                 id,
@@ -308,6 +308,11 @@ impl Daemon {
                 Some(input) => Ok(input),
                 None => Err(unknown_run(&id)),
             },
+            FlowCommand::RunDefinition { id } => match self.flow.definition(&id) {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => Err(unknown_run(&id)),
+                Err(error) => Err(control_error(&id, error)),
+            },
             FlowCommand::RunsClear { flow } => {
                 serde_json::to_value(self.flow.clear_finished(flow.as_deref()))
                     .map_err(|error| ProblemError::new(Problem::Internal, error.to_string()))
@@ -336,6 +341,19 @@ impl Daemon {
 
 fn accepted(run: &str) -> Value {
     json!({ "run_id": run, "accepted": true })
+}
+
+/// 人工暂停动作的回复：新命令已接受回 `{run_id, accepted:true}`（HTTP 202），
+/// 重复 `wait_id` 直接回当前 RunView（HTTP 200）。
+fn wait_reply(run: &str, outcome: super::flow_runtime::WaitOutcome) -> Result<Value, ControlError> {
+    match outcome {
+        super::flow_runtime::WaitOutcome::Accepted => Ok(accepted(run)),
+        super::flow_runtime::WaitOutcome::Idempotent(view) => show_current(view),
+    }
+}
+
+fn show_current(view: Box<crate::flow::run::RunView>) -> Result<Value, ControlError> {
+    serde_json::to_value(&*view).map_err(|error| ControlError::Io(error.to_string()))
 }
 
 fn unknown_run(run: &str) -> ProblemError {
@@ -380,7 +398,19 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
         ControlError::NotPaused(_) => ProblemError::new(
             Problem::Conflict,
             format!("run {run} 不在暂停状态，控制动作没有意义"),
-        ),
+        )
+        .with_code("not_paused"),
+        ControlError::WaitNotPaused(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 不在对应的人工暂停状态"),
+        )
+        .with_code("not_paused")
+        .with_path("/wait_id"),
+        ControlError::InvalidInput { path, message } => {
+            ProblemError::new(Problem::Invalid, message)
+                .with_code("invalid_input")
+                .with_path(path)
+        }
         ControlError::NotFailed(_) => ProblemError::new(
             Problem::Conflict,
             format!("run {run} 不是 failed 状态，不能从失败节点重试"),
@@ -407,7 +437,9 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
         ControlError::StaleWait(_) => ProblemError::new(
             Problem::Conflict,
             format!("wait_id 已过期或不属于 run {run}"),
-        ),
+        )
+        .with_code("stale_wait")
+        .with_path("/wait_id"),
         ControlError::Busy(_) => {
             ProblemError::new(Problem::Conflict, format!("run {run} 还在运行"))
         }

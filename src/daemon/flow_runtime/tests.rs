@@ -28,7 +28,7 @@ pub(super) struct Harness {
     config: Arc<Config>,
     wake: Arc<Wake>,
     pub(super) runtime: FlowRuntime,
-    host: Supervisor,
+    pub(super) host: Supervisor,
     blocking: BoundedPool<HostTask>,
     answered: Vec<String>,
 }
@@ -209,7 +209,7 @@ pub(super) fn svcd(uses: &str) -> serde_json::Value {
 }
 
 /// 一条每秒触发的 flow；`nodes` 决定它有没有外部调用。
-fn triggered_doc(id: &str, nodes: serde_json::Value) -> serde_json::Value {
+pub(super) fn triggered_doc(id: &str, nodes: serde_json::Value) -> serde_json::Value {
     json!({
         "ir": "flow/2.0",
         "id": id,
@@ -236,7 +236,7 @@ fn interval_doc(id: &str) -> serde_json::Value {
     })
 }
 
-fn write_flow(harness: &Harness, value: &serde_json::Value) {
+pub(super) fn write_flow(harness: &Harness, value: &serde_json::Value) {
     let id = value["id"].as_str().expect("flow id");
     FlowStore::new(harness.config.paths.flows_dir.clone())
         .write(
@@ -251,7 +251,7 @@ fn write_flow(harness: &Harness, value: &serde_json::Value) {
 
 /// 声明一项能力的测试 provider；没有 exec/impl_ref，调用会在宿主侧明确失败，
 /// 但绑定解析只看契约。
-fn provider(id: &str, capability: &str, version: &str) -> Service {
+pub(super) fn provider(id: &str, capability: &str, version: &str) -> Service {
     let limits = crate::platform::limits::test_default();
     let contract = contract_for(
         id,

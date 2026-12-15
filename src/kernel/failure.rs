@@ -324,6 +324,11 @@ pub struct ProblemError {
     /// 今天只有空间拒绝带载荷，所以是具体类型；出现第二种再换成和类型。
     /// 上层照旧不得解析 `detail`；需要数字就加在这里，加在抛出处。
     pub shortfall: Option<SpaceShortfall>,
+    /// 调用方需要按机器可读错误码处理的场景（例如人工暂停提交校验失败
+    /// `invalid_input`、令牌过期 `stale_wait`）。缺省沿用 HTTP 状态映射的码。
+    pub code: Option<String>,
+    /// 结构化错误定位字段（表单字段的 JSON Pointer）；缺省不写。
+    pub path: Option<String>,
 }
 
 impl ProblemError {
@@ -332,7 +337,21 @@ impl ProblemError {
             problem,
             detail: detail.into(),
             shortfall: None,
+            code: None,
+            path: None,
         }
+    }
+
+    #[cfg(feature = "flow")]
+    pub fn with_code(mut self, code: impl Into<String>) -> ProblemError {
+        self.code = Some(code.into());
+        self
+    }
+
+    #[cfg(feature = "flow")]
+    pub fn with_path(mut self, path: impl Into<String>) -> ProblemError {
+        self.path = Some(path.into());
+        self
     }
 
     /// 附上 507 的机读载荷。投影层有它才写 `error.data`，没有就不写这个键。

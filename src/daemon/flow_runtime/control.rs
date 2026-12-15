@@ -41,6 +41,8 @@ pub enum ControlError {
     Finished(String),
     /// run 不在暂停态（还在跑或还没开始）。
     NotPaused(String),
+    /// 人工暂停动作（submit/approve/signal）的 run 不在对应暂停态。
+    WaitNotPaused(String),
     /// run 不是 failed 状态，不能从失败节点重试。
     NotFailed(String),
     /// 指定节点不是 failed 的顶层节点。
@@ -54,6 +56,11 @@ pub enum ControlError {
     ChildBound(String),
     /// `wait_id` 不对：重复提交或过期令牌。
     StaleWait(String),
+    /// 人工提交的值不满足表单 schema（字段路径 + 消息）。
+    InvalidInput {
+        path: String,
+        message: String,
+    },
     /// 运行中的 run 不能删除。
     Busy(String),
     /// 读写 journal 本身失败。
