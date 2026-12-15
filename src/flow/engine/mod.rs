@@ -33,7 +33,7 @@ use super::binding::{self, Bindings, ResolvedBinding};
 use super::compile::{compile, Plan};
 use super::doc::{
     Edge, EdgeOn, Effect, FlowDoc, Graph, HumanNode, Join, Node, OnError, OnTimeout, RecursionDecl,
-    RecursionMode, RecursionNode, RegionMode, RegionNode, SubflowNode, TaskNode, WaitFor, WaitNode,
+    RecursionMode, RecursionNode, RegionMode, RegionNode, SubflowNode, TaskNode, WaitFor,
 };
 use frame::Frame;
 
@@ -598,6 +598,8 @@ pub fn signal<R: CapabilityRouter>(
             &format!("信号名不是 {}", view.signal.clone().unwrap_or_default()),
         ));
     }
+    schema::check_signal(wait, payload.as_ref().unwrap_or(&Value::Null))
+        .map_err(EngineError::Rejected)?;
     let attempt = view_attempt(&view, &node_id);
     log.append(
         EventKind::NodeSucceeded(NodeSucceeded {
@@ -960,20 +962,6 @@ fn find_node<'a>(doc: &'a FlowDoc, id: &str) -> Option<&'a Node> {
     walk(&doc.graph, id)
 }
 
-fn human_node<'a>(doc: &'a FlowDoc, id: &str) -> Result<&'a HumanNode, EngineError> {
-    match find_node(doc, logical_node_id(id)) {
-        Some(Node::Human(human)) => Ok(human),
-        _ => Err(EngineError::Invalid(format!("节点 {id} 不是 human"))),
-    }
-}
-
-fn wait_node<'a>(doc: &'a FlowDoc, id: &str) -> Result<&'a WaitNode, EngineError> {
-    match find_node(doc, logical_node_id(id)) {
-        Some(Node::Wait(wait)) => Ok(wait),
-        _ => Err(EngineError::Invalid(format!("节点 {id} 不是 wait"))),
-    }
-}
-
 fn resolve_bindings<R: CapabilityRouter>(
     log: &RunLog,
     doc: &FlowDoc,
@@ -1037,7 +1025,8 @@ fn prepare_graph(
                 })?;
                 nodes.insert(node.id().to_string(), NodePlan::Human);
             }
-            Node::Wait(_) => {
+            Node::Wait(wait) => {
+                schema::check_wait(wait).map_err(EngineError::Rejected)?;
                 nodes.insert(node.id().to_string(), NodePlan::Wait);
             }
             Node::Region(region) => {
@@ -1165,6 +1154,7 @@ mod frame;
 mod schema;
 
 pub(crate) use schema::signal_schema;
+use schema::{human_node, wait_node};
 
 struct Engine<'a, R: CapabilityRouter> {
     log: &'a mut RunLog,
@@ -1698,14 +1688,15 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 )?;
             }
             WaitFor::Signal { signal } => {
+                let (form, signal_schema) = schema::pause_schema(doc, &id, wait);
                 self.pause(
                     PauseReason::Wait,
                     &event,
                     Some(wait_id),
-                    None,
+                    form,
                     None,
                     Some(signal.clone()),
-                    signal_schema(doc, &id),
+                    signal_schema,
                 )?;
             }
         }
@@ -3298,3 +3289,5 @@ mod map_tests;
 mod recursion_tests;
 #[cfg(test)]
 mod scheduler_tests;
+#[cfg(test)]
+mod wait_form_tests;

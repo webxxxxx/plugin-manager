@@ -1,0 +1,173 @@
+{
+  "ir": "flow/2.0",
+  "id": "fixture-flow",
+  "version": "1.0.0",
+  "meta": {
+    "title": "夹具流程",
+    "desc": "共享夹具 flow：含入口 contract.input、human 表单、wait 显式表单与未声明的 wait 推导 schema。",
+    "tags": ["fixture", "form"]
+  },
+  "contract": {
+    "input": {
+      "type": "object",
+      "title": "共享表单示例",
+      "description": "共享表单 schema 子集夹具：覆盖 type 联合、properties、required、additionalProperties、items、enum、const、minLength/maxLength、minimum/maximum、minItems/maxItems 与注解关键字。",
+      "additionalProperties": false,
+      "required": ["approved", "reason", "count"],
+      "properties": {
+        "approved": {
+          "type": "boolean",
+          "title": "批准",
+          "description": "是否批准",
+          "default": true
+        },
+        "reason": {
+          "type": "string",
+          "description": "审批理由",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "count": {
+          "type": "integer",
+          "description": "份数",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 1
+        },
+        "level": {
+          "type": ["string", "null"],
+          "enum": ["low", "high", null],
+          "default": "low"
+        },
+        "kind": {
+          "const": "approval"
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 0,
+          "maxItems": 5
+        },
+        "extra": {
+          "type": "object",
+          "properties": {
+            "note": { "type": "string", "default": "" }
+          },
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "interface": {},
+  "graph": {
+    "nodes": [
+      {
+        "id": "fetch",
+        "kind": "task",
+        "uses": "fixture.echo@1",
+        "in": {
+          "approved": { "$from": "/input/approved" },
+          "reason": { "$from": "/input/reason" },
+          "count": { "$from": "/input/count" },
+          "level": { "$from": "/input/level" },
+          "kind": { "$from": "/input/kind" },
+          "tags": { "$from": "/input/tags" },
+          "extra": { "$from": "/input/extra" }
+        }
+      },
+      {
+        "id": "ask",
+        "kind": "human",
+        "form": {
+          "schema": {
+            "type": "object",
+            "title": "共享表单示例",
+            "description": "共享表单 schema 子集夹具：覆盖 type 联合、properties、required、additionalProperties、items、enum、const、minLength/maxLength、minimum/maximum、minItems/maxItems 与注解关键字。",
+            "additionalProperties": false,
+            "required": ["approved", "reason", "count"],
+            "properties": {
+              "approved": {
+                "type": "boolean",
+                "title": "批准",
+                "description": "是否批准",
+                "default": true
+              },
+              "reason": {
+                "type": "string",
+                "description": "审批理由",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "count": {
+                "type": "integer",
+                "description": "份数",
+                "minimum": 1,
+                "maximum": 10,
+                "default": 1
+              },
+              "level": {
+                "type": ["string", "null"],
+                "enum": ["low", "high", null],
+                "default": "low"
+              },
+              "kind": {
+                "const": "approval"
+              },
+              "tags": {
+                "type": "array",
+                "items": { "type": "string" },
+                "minItems": 0,
+                "maxItems": 5
+              },
+              "extra": {
+                "type": "object",
+                "properties": {
+                  "note": { "type": "string", "default": "" }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "out": { "approved": { "$from": "/reply/approved" } }
+      },
+      {
+        "id": "confirm",
+        "kind": "wait",
+        "for": { "signal": "confirmed" },
+        "form": {
+          "schema": {
+            "type": "object",
+            "required": ["answer"],
+            "additionalProperties": false,
+            "properties": {
+              "answer": { "type": "string", "minLength": 1 },
+              "retries": { "type": "integer", "minimum": 0, "maximum": 3 }
+            }
+          }
+        }
+      },
+      {
+        "id": "derived",
+        "kind": "wait",
+        "for": { "signal": "derived" }
+      },
+      {
+        "id": "done",
+        "kind": "value",
+        "out": {
+          "topic": { "$from": "/nodes/fetch/out/topic" },
+          "approved": { "$from": "/nodes/ask/out/approved" },
+          "answer": { "$from": "/nodes/confirm/out/answer" },
+          "note": { "$from": "/nodes/derived/out/note" }
+        }
+      }
+    ],
+    "edges": [
+      { "from": "fetch", "to": "ask" },
+      { "from": "ask", "to": "confirm" },
+      { "from": "confirm", "to": "derived" },
+      { "from": "derived", "to": "done" }
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "id": "fixture",
+  "name": "夹具插件",
+  "version": "1.0.0",
+  "desc": "共享夹具插件：提供一个带 inputSchema / outputSchema 的能力。",
+  "category": "demo",
+  "capabilities": [
+    {
+      "name": "echo",
+      "desc": "回显输入",
+      "inputSchema": {
+        "type": "object",
+        "title": "共享表单示例",
+        "description": "共享表单 schema 子集夹具：覆盖 type 联合、properties、required、additionalProperties、items、enum、const、minLength/maxLength、minimum/maximum、minItems/maxItems 与注解关键字。",
+        "additionalProperties": false,
+        "required": ["approved", "reason", "count"],
+        "properties": {
+          "approved": {
+            "type": "boolean",
+            "title": "批准",
+            "description": "是否批准",
+            "default": true
+          },
+          "reason": {
+            "type": "string",
+            "description": "审批理由",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "count": {
+            "type": "integer",
+            "description": "份数",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 1
+          },
+          "level": {
+            "type": ["string", "null"],
+            "enum": ["low", "high", null],
+            "default": "low"
+          },
+          "kind": {
+            "const": "approval"
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 0,
+            "maxItems": 5
+          },
+          "extra": {
+            "type": "object",
+            "properties": {
+              "note": { "type": "string", "default": "" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "topic": { "type": "string" }
+        }
+      }
+    }
+  ]
+}

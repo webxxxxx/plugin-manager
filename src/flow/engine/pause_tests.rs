@@ -818,14 +818,33 @@ fn a_human_in_a_sequence_region_can_pause_and_resume() {
 
 #[test]
 fn an_unsupported_form_schema_is_rejected_at_the_start() {
-    let (doc, plan) = doc(
-        json!([{
-            "id": "ask",
-            "kind": "human",
-            "form": {"schema": {"type": "object", "oneOf": [{"type": "string"}]}}
-        }]),
-        json!([]),
-    );
+    // 加载期校验先拒绝：flow validate / 保存定义都 fail-closed 并带出关键字路径。
+    let issues = validate::parse(json!({
+        "ir": "flow/2.0",
+        "id": "demo",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{
+                "id": "ask",
+                "kind": "human",
+                "form": {"schema": {"type": "object", "oneOf": [{"type": "string"}]}}
+            }],
+            "edges": []
+        }
+    }))
+    .expect_err("schema subset");
+    assert!(issues.iter().any(|issue| {
+        issue.code == "flow.human.form" && issue.path == "/graph/nodes/ask/form/schema/oneOf"
+    }));
+
+    // 绕过加载期校验直接进引擎时，run 起点仍防御性拒绝（invalid_schema）。
+    let (mut document, plan) = doc(json!([human(None, None, "fail")]), json!([]));
+    let crate::flow::doc::Node::Human(human) = &mut document.graph.nodes[0] else {
+        panic!("expected human node");
+    };
+    human.form.schema = json!({"type": "object", "oneOf": [{"type": "string"}]});
     let dir = TempDir::new();
     let store = JournalStore::new(&dir.0, config());
     let mut log = run_log(&store, None);
@@ -833,7 +852,7 @@ fn an_unsupported_form_schema_is_rejected_at_the_start() {
     let mut clock = FakeClock::new(AT);
     let mut cache = CallCache::new();
     let mut env = Drive::new(&mut clock, &mut cache);
-    let error = drive(&mut log, &doc, &plan, &mut set, &mut env).expect_err("rejected");
+    let error = drive(&mut log, &document, &plan, &mut set, &mut env).expect_err("rejected");
     match error {
         EngineError::Rejected(error) => assert_eq!(error.class, "invalid_schema"),
         other => panic!("unexpected: {other:?}"),

@@ -202,7 +202,7 @@ pub struct RunPaused {
     /// 本次暂停的一次性令牌；提交/批准/信号都按它幂等。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_id: Option<String>,
-    /// human 的表单 schema（原样进事件，供控制台渲染）。
+    /// human 的表单 schema，或 wait 节点显式声明的 `form.schema`（原样进事件，供渲染）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Value>,
     /// 超时/wait 的绝对毫秒时间。
@@ -211,8 +211,8 @@ pub struct RunPaused {
     /// wait 的信号名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<String>,
-    /// wait 节点从下游引用推导出的 payload 字段 schema（#828）：只在
-    /// `reason = wait` 且下游确实引用了该节点输出时出现。
+    /// wait 节点未声明显式 `form.schema` 时，从下游引用推导出的 payload 字段
+    /// schema（#828）：只在 `reason = wait` 且下游确实引用了该节点输出时出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal_schema: Option<Value>,
     /// 暂停发生在子 run 里时，子 run 的 id；提交/信号/裁决都路由到它。

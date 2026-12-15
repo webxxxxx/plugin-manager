@@ -451,6 +451,10 @@ pub struct WaitNode {
     pub common: NodeCommon,
     #[serde(rename = "for")]
     pub wait_for: WaitFor,
+    /// 可选的显式信号表单：只有 `for.signal` 可以声明，复用 human 表单子集；
+    /// 声明后 signal payload 按它校验，未声明沿用下游引用推导的 `signal_schema`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<HumanForm>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

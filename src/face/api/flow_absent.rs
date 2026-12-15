@@ -19,6 +19,9 @@ impl ApiFace {
     pub(super) fn flow_targets(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn editor_descriptors(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
     pub(super) fn flow_validate(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }

@@ -135,9 +135,7 @@ impl Daemon {
                         &super::flow_targets::capabilities(&self.host),
                     )
                     .map_err(store_error)?;
-                if let Err(error) =
-                    config::rename(&self.config.paths.flows_dir, &from, &to)
-                {
+                if let Err(error) = config::rename(&self.config.paths.flows_dir, &from, &to) {
                     crate::platform::log::record(
                         crate::platform::log::Level::Warn,
                         &format!("flow {from} 改名后旁路配置没搬过去：{error}"),
@@ -323,6 +321,11 @@ impl Daemon {
             FlowCommand::Targets { service } => {
                 Ok(super::flow_targets::targets(&self.host, service.as_deref()))
             }
+            FlowCommand::Descriptors => Ok(super::editor_descriptors::descriptors(
+                &self.host,
+                &self.flow_store(),
+                &self.config.deployment,
+            )),
         }
     }
 

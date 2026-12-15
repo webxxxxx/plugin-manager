@@ -96,10 +96,15 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 内的节点暂不支持（事件 id 带前缀，明确拒绝）。投影把 `run.retried` 写成 `failed → running`，
 清掉 error 与 finished_at，worker 从 `pending` 节点继续。
 
-`wait` 暂停时，`run.paused` 的 `signal_schema` 由引擎从文档里所有
+`wait` 暂停时，若节点声明了显式 `form.schema`（仅 `for.signal` 支持，复用
+`human.form.schema` 子集，见 [editor-descriptor-contract.md](editor-descriptor-contract.md)），
+`run.paused` / 视图的 `form` 携带它，signal payload 按它校验，`signal_schema`
+不再推导；未声明时 `signal_schema` 由引擎从文档里所有
 `/nodes/<wait 节点>/out[/<字段>]` 引用推导（#828）：字段树是
 `{"type": "object", "properties": ...}`，控制台按它渲染 payload 表单，字段值按 JSON
-解析；没有下游引用时为空，控制台保留裸 JSON 输入。
+解析；没有下游引用时为空，控制台保留裸 JSON 输入。显式 `form.schema` 与
+`signal_schema` 两者都在加载期/run 起点按共享表单子集校验，不支持的断言关键字
+在 `flow validate` 就带路径拒绝。
 
 ## 5. 取消与子流
 

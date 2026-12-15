@@ -1,0 +1,247 @@
+{
+  "version": 1,
+  "platform": "x86_64-unknown-linux-musl",
+  "capabilities": [
+    {
+      "kind": "capability",
+      "plugin": "fixture",
+      "pluginName": "夹具插件",
+      "name": "echo",
+      "desc": "回显输入",
+      "version": "1.0.0",
+      "uses": "fixture.echo@1",
+      "address": "fixture.echo",
+      "inputSchema": {
+        "type": "object",
+        "title": "共享表单示例",
+        "description": "共享表单 schema 子集夹具：覆盖 type 联合、properties、required、additionalProperties、items、enum、const、minLength/maxLength、minimum/maximum、minItems/maxItems 与注解关键字。",
+        "additionalProperties": false,
+        "required": ["approved", "reason", "count"],
+        "properties": {
+          "approved": {
+            "type": "boolean",
+            "title": "批准",
+            "description": "是否批准",
+            "default": true
+          },
+          "reason": {
+            "type": "string",
+            "description": "审批理由",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "count": {
+            "type": "integer",
+            "description": "份数",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 1
+          },
+          "level": {
+            "type": ["string", "null"],
+            "enum": ["low", "high", null],
+            "default": "low"
+          },
+          "kind": {
+            "const": "approval"
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 0,
+            "maxItems": 5
+          },
+          "extra": {
+            "type": "object",
+            "properties": {
+              "note": { "type": "string", "default": "" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "topic": { "type": "string" }
+        }
+      },
+      "action": {
+        "function": "capability.invoke",
+        "method": "POST",
+        "path": "/api/v1/call",
+        "address": "fixture.echo"
+      },
+      "platforms": ["x86_64-unknown-linux-musl"]
+    }
+  ],
+  "flows": [
+    {
+      "kind": "flow",
+      "id": "fixture-flow",
+      "version": "1.0.0",
+      "name": "夹具流程",
+      "desc": "共享夹具 flow：含入口 contract.input、human 表单、wait 显式表单与未声明的 wait 推导 schema。",
+      "entry": {
+        "input": {
+          "type": "object",
+          "title": "共享表单示例",
+          "description": "共享表单 schema 子集夹具：覆盖 type 联合、properties、required、additionalProperties、items、enum、const、minLength/maxLength、minimum/maximum、minItems/maxItems 与注解关键字。",
+          "additionalProperties": false,
+          "required": ["approved", "reason", "count"],
+          "properties": {
+            "approved": {
+              "type": "boolean",
+              "title": "批准",
+              "description": "是否批准",
+              "default": true
+            },
+            "reason": {
+              "type": "string",
+              "description": "审批理由",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "count": {
+              "type": "integer",
+              "description": "份数",
+              "minimum": 1,
+              "maximum": 10,
+              "default": 1
+            },
+            "level": {
+              "type": ["string", "null"],
+              "enum": ["low", "high", null],
+              "default": "low"
+            },
+            "kind": {
+              "const": "approval"
+            },
+            "tags": {
+              "type": "array",
+              "items": { "type": "string" },
+              "minItems": 0,
+              "maxItems": 5
+            },
+            "extra": {
+              "type": "object",
+              "properties": {
+                "note": { "type": "string", "default": "" }
+              },
+              "additionalProperties": true
+            }
+          }
+        }
+      },
+      "forms": {
+        "human": [
+          {
+            "node": "ask",
+            "schema": {
+              "type": "object",
+              "title": "共享表单示例",
+              "description": "共享表单 schema 子集夹具：覆盖 type 联合、properties、required、additionalProperties、items、enum、const、minLength/maxLength、minimum/maximum、minItems/maxItems 与注解关键字。",
+              "additionalProperties": false,
+              "required": ["approved", "reason", "count"],
+              "properties": {
+                "approved": {
+                  "type": "boolean",
+                  "title": "批准",
+                  "description": "是否批准",
+                  "default": true
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "审批理由",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "count": {
+                  "type": "integer",
+                  "description": "份数",
+                  "minimum": 1,
+                  "maximum": 10,
+                  "default": 1
+                },
+                "level": {
+                  "type": ["string", "null"],
+                  "enum": ["low", "high", null],
+                  "default": "low"
+                },
+                "kind": {
+                  "const": "approval"
+                },
+                "tags": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "minItems": 0,
+                  "maxItems": 5
+                },
+                "extra": {
+                  "type": "object",
+                  "properties": {
+                    "note": { "type": "string", "default": "" }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        ],
+        "wait": [
+          {
+            "node": "confirm",
+            "signal": "confirmed",
+            "schema": {
+              "type": "object",
+              "required": ["answer"],
+              "additionalProperties": false,
+              "properties": {
+                "answer": { "type": "string", "minLength": 1 },
+                "retries": { "type": "integer", "minimum": 0, "maximum": 3 }
+              }
+            },
+            "derived": false
+          },
+          {
+            "node": "derived",
+            "signal": "derived",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "note": {}
+              }
+            },
+            "derived": true
+          }
+        ]
+      },
+      "action": {
+        "function": "flow.start",
+        "method": "POST",
+        "path": "/api/v1/runs",
+        "address": "fixture-flow",
+        "version": "1.0.0"
+      },
+      "bindings": [
+        {
+          "uses": "fixture.echo@1",
+          "providers": ["fixture"],
+          "default": { "provider": "fixture" }
+        }
+      ],
+      "dependencies": [
+        {
+          "kind": "capability",
+          "uses": "fixture.echo@1",
+          "service": "fixture",
+          "serviceKind": "plugin",
+          "capability": "echo",
+          "version": "1.0.0",
+          "platforms": ["x86_64-unknown-linux-musl"]
+        }
+      ],
+      "platforms": ["x86_64-unknown-linux-musl"]
+    }
+  ]
+}

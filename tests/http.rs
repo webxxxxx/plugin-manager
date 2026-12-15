@@ -2,6 +2,9 @@
 
 #[path = "http/checks.rs"]
 mod checks;
+#[cfg(feature = "flow")]
+#[path = "http/editor_contract.rs"]
+mod editor_contract;
 #[path = "http/fixtures.rs"]
 mod fixtures;
 #[cfg(feature = "flow")]

@@ -248,6 +248,7 @@ function parseOptionalJson(text) {
 // human/wait 的继续弹框：有 schema 渲染字段，否则保留 JSON textarea。
 function openContinueDialog(run, kind) {
   const isForm = kind === 'form';
+  const signalSchema = run.form || run.signal_schema;
   const dialog = openDialog({
     title: '等待数据',
     hint: run.signal ? '信号 ' + run.signal : undefined,
@@ -258,8 +259,8 @@ function openContinueDialog(run, kind) {
   let payloadArea = null;
   if (isForm) {
     body.appendChild(runFormFields(run.form));
-  } else if (run.signal_schema && run.signal_schema.properties && Object.keys(run.signal_schema.properties).length) {
-    body.appendChild(runFormFields(run.signal_schema));
+  } else if (signalSchema && signalSchema.properties && Object.keys(signalSchema.properties).length) {
+    body.appendChild(runFormFields(signalSchema));
   } else {
     const field = flowEl('label', 'flow-field');
     field.appendChild(flowEl('span', 'flow-field-name', 'payload（JSON，可留空）'));
@@ -3050,7 +3051,7 @@ function pausePanel(run) {
     actions.appendChild(button('提交', '', function () { submitRunForm(run, panel); }));
   } else if (run.pause_reason === 'wait') {
     panel.appendChild(pauseHeading('等待数据', run.signal ? '信号 ' + run.signal : undefined));
-    const schema = run.signal_schema;
+    const schema = run.form || run.signal_schema;
     if (schema && schema.properties && Object.keys(schema.properties).length) {
       // 字段由引擎从下游引用推导（#828）；值按 JSON 解析，解析不了按字符串。
       panel.appendChild(runFormFields(schema));
@@ -3384,7 +3385,7 @@ function mountSignalPreview(panel, run) {
   const refresh = function () {
     let text;
     try {
-      text = '将提交：' + JSON.stringify(signalPayloadFromForm(form, run.signal_schema));
+      text = '将提交：' + JSON.stringify(signalPayloadFromForm(form, run.form || run.signal_schema));
     } catch (error) {
       text = '将提交：' + error.message;
     }
@@ -3408,7 +3409,7 @@ function postSignal(run, payload) {
 function signalRunForm(run, panel) {
   let payload;
   try {
-    payload = signalPayloadFromForm(panel && panel.querySelector ? panel.querySelector('.run-form') || panel : panel, run.signal_schema);
+    payload = signalPayloadFromForm(panel && panel.querySelector ? panel.querySelector('.run-form') || panel : panel, run.form || run.signal_schema);
   } catch (error) {
     runError(error.message);
     return;
