@@ -13,12 +13,10 @@ impl Supervisor {
     /// Run the optional status hook. This is only called when the caller asks
     /// for a probe (`svc status`), not by `svc list` or the HTTP projections.
     pub(crate) fn probe_status(&mut self, id: &str, status: &mut Status) {
-        let is_component_app = self.registry.get(id).is_some_and(|service| {
-            service
-                .impl_ref
-                .as_ref()
-                .is_some_and(|reference| reference.tag == "component")
-        });
+        let is_component_app = self
+            .registry
+            .get(id)
+            .is_some_and(crate::supervise::ops::component::is_component_app);
         if is_component_app {
             let slot_ids = self
                 .components

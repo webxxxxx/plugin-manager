@@ -440,6 +440,8 @@ pub struct Package {
     pub manifest_bytes: Vec<u8>,
     pub signature_bytes: Vec<u8>,
     pub files: Vec<FileData>,
+    /// 原始 `.spk` 字节的 sha256；流式安装与文件校验都会带上。
+    pub archive_sha256: Option<String>,
 }
 
 /// What `signature.json` says about the package itself. Trust is a separate

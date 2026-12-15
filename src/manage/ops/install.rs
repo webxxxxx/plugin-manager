@@ -65,6 +65,8 @@ pub struct StagedPackage {
     pub manifest: Manifest,
     pub signature_verified: bool,
     pub root: std::path::PathBuf,
+    /// 流式收到的原始 `.spk` 字节 sha256；从暂存树读回时为 None。
+    pub archive_sha256: Option<String>,
 }
 
 /// A package installer driven by body chunks instead of a blocking reader.
@@ -77,6 +79,7 @@ pub struct StagingInstaller {
     tar: TarFeed,
     sink: SpkSink,
     finished: bool,
+    hasher: Sha256,
 }
 
 impl StagingInstaller {
@@ -95,12 +98,14 @@ impl StagingInstaller {
             tar: TarFeed::new(max_bytes),
             sink: SpkSink::new(paths, allow_insecure, requested_root),
             finished: false,
+            hasher: Sha256::new(),
         }
     }
 
     /// Feed the next body chunk. The bytes may end anywhere: inside a tar
     /// header, an entry body or its padding.
     pub fn feed(&mut self, data: &[u8]) -> Result<(), ProblemError> {
+        self.hasher.update(data);
         self.tar.feed(data, &mut self.sink)
     }
 
@@ -111,7 +116,8 @@ impl StagingInstaller {
             return Err(Problem::Internal.error("package already finished"));
         }
         self.tar.finish()?;
-        let staged = self.sink.finish()?;
+        let mut staged = self.sink.finish()?;
+        staged.archive_sha256 = Some(hex_bytes(&self.hasher.clone().finalize()));
         self.finished = true;
         Ok(staged)
     }
@@ -321,6 +327,7 @@ impl SpkSink {
             manifest,
             signature_verified: self.signature_verified,
             root: self.staging.clone(),
+            archive_sha256: None,
         })
     }
 }
@@ -578,6 +585,7 @@ pub fn load_staged(
         manifest,
         signature_verified,
         root: root.to_path_buf(),
+        archive_sha256: None,
     })
 }
 
@@ -628,6 +636,7 @@ pub fn package_from_staged(staged: &StagedPackage) -> Result<Package, ProblemErr
         manifest_bytes,
         signature_bytes,
         files,
+        archive_sha256: staged.archive_sha256.clone(),
     })
 }
 

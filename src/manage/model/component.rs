@@ -130,60 +130,6 @@ pub fn instance_config(instance_dir: &Path) -> PathBuf {
     instance_dir.join("config")
 }
 
-/// 主插件对某个子插件的私有配置目录：`<app_dir>/components/<dep>/config`。
-pub fn app_component_config_path(paths: &Paths, app_id: &str, dep_id: &str) -> Option<PathBuf> {
-    let app_dir = crate::manage::model::layout::package_dir(paths, app_id)?;
-    Some(app_dir.join("components").join(dep_id).join("config"))
-}
-
-/// 主插件对子插件的配置；没有保存过时返回组件自带的配置模板（若有）。
-pub fn effective_app_component_config(
-    paths: &Paths,
-    app_id: &str,
-    dep_id: &str,
-    component_install_dir: &Path,
-    manifest: &crate::manage::model::manifest::Manifest,
-) -> Vec<u8> {
-    if let Some(path) = app_component_config_path(paths, app_id, dep_id) {
-        if let Ok(data) = std::fs::read(&path) {
-            return data;
-        }
-    }
-    let template = manifest.config.as_deref().unwrap_or("config/config");
-    std::fs::read(component_install_dir.join(template)).unwrap_or_default()
-}
-
-/// 原子写入主插件对子插件的配置；返回写入的字节。
-pub fn write_app_component_config(
-    paths: &Paths,
-    app_id: &str,
-    dep_id: &str,
-    data: &[u8],
-) -> Result<(), ProblemError> {
-    if data.len() > 1024 * 1024 {
-        return Err(Problem::TooLarge.error("config exceeds 1 MiB"));
-    }
-    let path = app_component_config_path(paths, app_id, dep_id)
-        .ok_or_else(|| Problem::UnknownPlugin.error(format!("unknown app plugin: {}", app_id)))?;
-    let directory = path.parent().expect("config path has a parent");
-    std::fs::create_dir_all(directory).map_err(|error| {
-        Problem::Internal.error(format!("create {}: {}", directory.display(), error))
-    })?;
-    let temporary = directory.join(format!("config.tmp.{}", std::process::id()));
-    std::fs::write(&temporary, data).map_err(|error| {
-        Problem::Internal.error(format!("write {}: {}", temporary.display(), error))
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o640));
-    }
-    std::fs::rename(&temporary, &path).map_err(|error| {
-        Problem::Internal.error(format!("replace {}: {}", path.display(), error))
-    })?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

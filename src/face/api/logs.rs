@@ -7,38 +7,46 @@
 
 use super::*;
 
+fn parse_log_query(query: &str) -> Result<(usize, Option<Level>), Response> {
+    let lines = match support::query_value(query, "lines") {
+        None => 200,
+        Some(value) => match value.parse::<usize>() {
+            Ok(lines) if lines <= log::MAX_TAIL_LINES => lines,
+            _ => {
+                return Err(error_response(
+                    400,
+                    "bad_request",
+                    &format!(
+                        "lines must be an integer between 0 and {}",
+                        log::MAX_TAIL_LINES
+                    ),
+                ))
+            }
+        },
+    };
+    let level = match support::query_value(query, "level") {
+        None => None,
+        Some(value) => match Level::parse(&value) {
+            Some(level) => Some(level),
+            None => {
+                return Err(error_response(
+                    400,
+                    "bad_request",
+                    "level must be one of error, warn, info, debug, trace",
+                ))
+            }
+        },
+    };
+    Ok((lines, level))
+}
+
 impl ApiFace {
     /// Parse the `lines` / `level` query and tail one log file. The plugin and
     /// daemon routes share it, so the two surfaces cannot drift.
     pub(super) fn tail_log_rpc(&self, base: &str, query: &str) -> Response {
-        let lines = match support::query_value(query, "lines") {
-            None => 200,
-            Some(value) => match value.parse::<usize>() {
-                Ok(lines) if lines <= log::MAX_TAIL_LINES => lines,
-                _ => {
-                    return error_response(
-                        400,
-                        "bad_request",
-                        &format!(
-                            "lines must be an integer between 0 and {}",
-                            log::MAX_TAIL_LINES
-                        ),
-                    )
-                }
-            },
-        };
-        let level = match support::query_value(query, "level") {
-            None => None,
-            Some(value) => match Level::parse(&value) {
-                Some(level) => Some(level),
-                None => {
-                    return error_response(
-                        400,
-                        "bad_request",
-                        "level must be one of error, warn, info, debug, trace",
-                    )
-                }
-            },
+        let (lines, level) = match parse_log_query(query) {
+            Ok(values) => values,
+            Err(response) => return response,
         };
         match log::tail_log(&self.config.paths.logs_dir, Some(base), lines, level) {
             Ok(text) => Response::new(
@@ -57,7 +65,31 @@ impl ApiFace {
         if let Err(response) = self.require_plugin(budget, id) {
             return response;
         }
+        if let Some(response) = self.merged_component_logs(id, query) {
+            return response;
+        }
         self.tail_log_rpc(id, query)
+    }
+
+    /// 复合应用条目：先读合并后的组件实例日志；没有组件日志再回退应用自身文件。
+    pub(super) fn merged_component_logs(&self, id: &str, query: &str) -> Option<Response> {
+        let (lines, level) = match parse_log_query(query) {
+            Ok(values) => values,
+            Err(response) => return Some(response),
+        };
+        match crate::manage::ops::component::tail_app_logs(&self.config, id, lines, level) {
+            Ok(Some(text)) => Some(Response::new(
+                200,
+                "text/plain; charset=utf-8",
+                cap_log(text, self.config.limits.log_max_bytes).into_bytes(),
+            )),
+            Ok(None) => None,
+            Err(cause) => Some(error_response(
+                500,
+                "internal",
+                &format!("cannot read log: {}", cause),
+            )),
+        }
     }
 
     fn daemon_logs_rpc(&self, query: &str) -> Response {

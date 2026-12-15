@@ -6,15 +6,11 @@
 
 use super::*;
 
-use crate::manage::model::layout::{current_version_at, package_dir};
+use crate::manage::model::layout::package_dir;
 use crate::server::auth::lan;
 
-struct ComponentTarget {
-    effective: Vec<u8>,
-}
-
 impl ApiFace {
-    fn component_target(&self, app: &str, dep: &str) -> Result<ComponentTarget, Response> {
+    fn component_effective(&self, app: &str, dep: &str) -> Result<Vec<u8>, Response> {
         if !crate::kernel::registry::valid_id(app) || !crate::kernel::registry::valid_id(dep) {
             return Err(error_response(
                 400,
@@ -22,43 +18,13 @@ impl ApiFace {
                 "invalid app or component id",
             ));
         }
-        let paths = &self.config.paths;
-        let app_dir = package_dir(paths, app)
-            .ok_or_else(|| error_response(404, "not_found", &format!("unknown app: {}", app)))?;
-        let version = current_version_at(&app_dir)
-            .ok_or_else(|| error_response(404, "not_found", &format!("unknown app: {}", app)))?;
-        let version_dir = app_dir.join(version);
-        let manifest_bytes = std::fs::read(version_dir.join("manifest.json")).map_err(|error| {
-            error_response(500, "internal", &format!("read manifest: {}", error))
-        })?;
-        let manifest = crate::manage::parse_manifest(&manifest_bytes)
-            .map_err(|error| problem_error_response(&error))?;
-        let reference = manifest
-            .components
-            .iter()
-            .find(|reference| reference.id == dep)
-            .ok_or_else(|| {
-                error_response(
-                    404,
-                    "not_found",
-                    &format!("{} does not depend on component {}", app, dep),
-                )
-            })?;
-        let install = crate::manage::resolve_component(paths, reference, Some(&version_dir))
-            .map_err(|error| problem_error_response(&error))?;
-        let config_path =
-            crate::manage::model::component::app_component_config_path(paths, app, dep)
-                .ok_or_else(|| {
-                    error_response(404, "not_found", &format!("unknown app: {}", app))
-                })?;
-        let template_path = install
-            .manifest
-            .config
-            .as_deref()
-            .unwrap_or("config/config");
-        let effective = std::fs::read(&config_path)
-            .unwrap_or_else(|_| std::fs::read(install.dir.join(template_path)).unwrap_or_default());
-        Ok(ComponentTarget { effective })
+        crate::manage::ops::component::app_component_effective_config(&self.config.paths, app, dep)
+            .map_err(|error| match error.problem {
+                crate::kernel::failure::Problem::UnknownPlugin => {
+                    error_response(404, "not_found", error.detail())
+                }
+                _ => problem_error_response(&error),
+            })
     }
 
     pub(super) fn app_components(&self, call: &ApiCall<'_>) -> Response {
@@ -75,21 +41,21 @@ impl ApiFace {
     pub(super) fn app_component_config_get(&self, call: &ApiCall<'_>) -> Response {
         let app = call.param("app");
         let dep = call.param("dep");
-        let target = match self.component_target(&app, &dep) {
-            Ok(target) => target,
+        let effective = match self.component_effective(&app, &dep) {
+            Ok(effective) => effective,
             Err(response) => return response,
         };
-        Response::new(200, "text/plain; charset=utf-8", target.effective)
+        Response::new(200, "text/plain; charset=utf-8", effective)
     }
 
     pub(super) fn app_component_config_put(&self, call: &ApiCall<'_>) -> Response {
         let app = call.param("app");
         let dep = call.param("dep");
-        if let Err(response) = self.component_target(&app, &dep).map(|_| ()) {
+        if let Err(response) = self.component_effective(&app, &dep).map(|_| ()) {
             return response;
         }
         let body = call.body();
-        if let Err(error) = crate::manage::model::component::write_app_component_config(
+        if let Err(error) = crate::manage::ops::component::write_app_component_config(
             &self.config.paths,
             &app,
             &dep,
@@ -103,7 +69,7 @@ impl ApiFace {
     pub(super) fn app_component_ui_token(&self, call: &ApiCall<'_>) -> Response {
         let app = call.param("app");
         let dep = call.param("dep");
-        if let Err(response) = self.component_target(&app, &dep).map(|_| ()) {
+        if let Err(response) = self.component_effective(&app, &dep).map(|_| ()) {
             return response;
         }
         if crate::manage::component_web_assets(&self.config.paths, &app, &dep).is_none() {

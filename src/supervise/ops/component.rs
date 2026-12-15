@@ -189,40 +189,6 @@ fn inject_config_env(service: &mut Service, config: &Path) {
     }
 }
 
-fn write_instance_config(
-    path: &Path,
-    bytes: &[u8],
-) -> Result<(), crate::kernel::failure::ProblemError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            crate::kernel::failure::Problem::Internal.error(format!(
-                "create {}: {}",
-                parent.display(),
-                error
-            ))
-        })?;
-    }
-    if fs::read(path).ok().as_deref() == Some(bytes) {
-        return Ok(());
-    }
-    let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&temporary, bytes).map_err(|error| {
-        crate::kernel::failure::Problem::Internal.error(format!(
-            "write {}: {}",
-            temporary.display(),
-            error
-        ))
-    })?;
-    fs::rename(&temporary, path).map_err(|error| {
-        crate::kernel::failure::Problem::Internal.error(format!(
-            "replace {}: {}",
-            path.display(),
-            error
-        ))
-    })?;
-    Ok(())
-}
-
 struct DesiredComponents {
     catalog: ComponentCatalog,
     instances: BTreeMap<String, InstanceMeta>,
@@ -247,7 +213,7 @@ fn desired_instances(config: &Config) -> DesiredComponents {
             errors.insert(app.id.clone(), app.errors.clone());
         }
         for binding in &app.bindings {
-            let config_bytes = store::effective_app_component_config(
+            let config_bytes = catalog::effective_app_component_config(
                 paths,
                 &app.id,
                 &binding.dep_id,
@@ -263,7 +229,7 @@ fn desired_instances(config: &Config) -> DesiredComponents {
                 isolation_app,
             );
             let config_path = store::instance_config(&dir);
-            if let Err(error) = write_instance_config(&config_path, &config_bytes) {
+            if let Err(error) = catalog::write_component_config(&config_path, &config_bytes) {
                 warnings.push(format!(
                     "component instance {}: {}",
                     binding.dep_id,
@@ -607,7 +573,18 @@ impl Supervisor {
         if !self.is_component_app_service(id) {
             return None;
         }
-        let ids = self.component_app_slot_ids(id);
+        let shared: BTreeSet<String> = self
+            .components
+            .bindings
+            .iter()
+            .filter(|((app, _), _)| app != id)
+            .map(|(_, slot_id)| slot_id.clone())
+            .collect();
+        let ids: Vec<String> = self
+            .component_app_slot_ids(id)
+            .into_iter()
+            .filter(|slot_id| !shared.contains(slot_id))
+            .collect();
         let now = clock.now();
         for slot_id in &ids {
             if let Some(slot) = self.slots.get_mut(slot_id) {
@@ -672,6 +649,19 @@ impl Supervisor {
 
 #[cfg(test)]
 mod tests {
+    use super::is_component_app;
+
+    #[test]
+    fn component_app_tag_is_recognised() {
+        let mut service = crate::kernel::fixtures::test_service();
+        assert!(!is_component_app(&service));
+        service.impl_ref = Some(crate::kernel::contract::ImplRef {
+            tag: "component".into(),
+            binding: serde_json::json!({"app": "demo"}),
+        });
+        assert!(is_component_app(&service));
+    }
+
     #[test]
     fn scoped_bridge_names_are_namespaced_once() {
         assert_eq!(

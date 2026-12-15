@@ -133,7 +133,7 @@ pub(crate) fn call(
     }
 
     if let Some(spec) = service.impl_ref.as_ref() {
-        if spec.tag == "component" {
+        if crate::supervise::ops::component::is_component_app(service) {
             return host.component_call(service, invocation, events, done);
         }
         let mut instance = match host.launchers.launch(service.contract.clone(), spec) {

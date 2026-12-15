@@ -650,11 +650,7 @@ impl Supervisor {
         if service.id == RESERVED_ID {
             return Status::builtin(service);
         }
-        if service
-            .impl_ref
-            .as_ref()
-            .is_some_and(|reference| reference.tag == "component")
-        {
+        if crate::supervise::ops::component::is_component_app(service) {
             return self.component_app_status(service, now);
         }
         match self.slots.get(&service.id) {

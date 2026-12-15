@@ -187,7 +187,6 @@ fn write_app(sandbox: &Sandbox, app: &str, components: &[(&str, &str, &str, &str
         serde_json::to_vec(&manifest).expect("app manifest"),
     )
     .expect("write app manifest");
-    fs::write(dir.join("app-version"), b"").expect("unused");
     fs::write(
         sandbox.data.join("plugins").join(app).join("current"),
         "1.0.0\n",
@@ -536,6 +535,13 @@ fn shared_config_uses_one_instance_and_changes_follow_the_config_fingerprint() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+
+    // 停止 app-a 不能停掉仍被 app-b 引用的共享实例。
+    let stop_a = request(&address, "POST", "/api/v1/services/app-a/stop", "", b"");
+    assert_eq!(stop_a.status, 200, "{:?}", stop_a.body);
+    std::thread::sleep(Duration::from_millis(150));
+    let still_b = call_capability(&address, "app-b.svc-dep.echo", json!({"message": "alive"}));
+    assert_eq!(still_b.status, 200, "{:?}", still_b.body);
 }
 
 #[test]
@@ -875,7 +881,7 @@ fn install_bad_timeout_component(sandbox: &Sandbox, sha: &str) {
 }
 
 fn install_crash_component(sandbox: &Sandbox, sha: &str) {
-    let (name, data) = if cfg!(windows) {
+    let (_, data) = if cfg!(windows) {
         (
             "payload/bin/crash.ps1",
             br#"$null = [Console]::In.ReadLine()
@@ -911,7 +917,6 @@ exit 1
         m,
         &[(exec_path.as_str(), data)],
     );
-    let _ = name;
 }
 
 fn install_caller_component(sandbox: &Sandbox, sha: &str) {
@@ -1079,6 +1084,22 @@ fn component_logs_and_svcd_call_proxy_work() {
         assert!(Instant::now() < deadline, "component log never appeared");
         std::thread::sleep(Duration::from_millis(50));
     }
+
+    // 应用服务条目的日志接口与 CLI 也合并组件实例日志。
+    let app_logs = raw_request(&address, "GET", "/api/v1/logs/demoapp", "", b"");
+    assert_eq!(app_logs.status, 200, "app log route");
+    assert!(
+        String::from_utf8_lossy(&app_logs.body).contains("startup-log"),
+        "{}",
+        String::from_utf8_lossy(&app_logs.body)
+    );
+    let cli_logs = sandbox.run_svc(&["logs", "demoapp"]);
+    assert_eq!(cli_logs.status.code(), Some(0), "{:?}", cli_logs.stderr);
+    assert!(
+        String::from_utf8_lossy(&cli_logs.stdout).contains("startup-log"),
+        "{}",
+        String::from_utf8_lossy(&cli_logs.stdout)
+    );
 
     let core = call_capability(&address, "proxyapp.caller-dep.core", json!({}));
     assert_eq!(core.status, 200, "{:?}", core.body);

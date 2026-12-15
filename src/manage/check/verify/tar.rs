@@ -160,6 +160,7 @@ pub(super) fn verify_bytes_mode(
             manifest_bytes,
             signature_bytes,
             files,
+            archive_sha256: Some(crate::manage::model::hex::hex_sha256(bytes)),
         },
         signature,
     ))

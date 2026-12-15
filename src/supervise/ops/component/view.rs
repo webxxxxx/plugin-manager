@@ -164,18 +164,3 @@ impl Supervisor {
         Ok(removed)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn is_component_app_matches_only_the_component_tag() {
-        use crate::supervise::ops::component::is_component_app;
-        let mut service = crate::kernel::fixtures::test_service();
-        assert!(!is_component_app(&service));
-        service.impl_ref = Some(crate::kernel::contract::ImplRef {
-            tag: "component".into(),
-            binding: serde_json::json!({"app": "demo"}),
-        });
-        assert!(is_component_app(&service));
-    }
-}

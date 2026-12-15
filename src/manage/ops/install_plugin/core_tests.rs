@@ -82,6 +82,7 @@ fn core_package(id: &str, version: &str, hook: bool) -> Package {
             .into_iter()
             .map(|(path, data, mode)| FileData { path, data, mode })
             .collect(),
+        archive_sha256: None,
     }
 }
 

@@ -39,10 +39,9 @@ bind = 127.0.0.1:8787
 # admin session; leave it off unless the vendor UI is the device's perimeter.
 # vendor_login = false
 
-# Composite app component isolation (ADR-0067). Default false: child plugin
-# instances are shared by "install identity + config fingerprint", so two apps
-# with identical dependency config run one process. Set true to give every app
-# its own instance even when the config is identical. Requires a restart.
+# 复合应用包的组件隔离（ADR-0067）。默认 false：子插件实例按「安装身份 + 配置指纹」
+# 共享，两个应用依赖相同配置时只运行一个进程；设为 true 时即使配置相同，每个应用
+# 也各起自己的实例/进程。需要重启生效。
 # app_component_isolation = false
 
 # Desktop close-window behaviour, shared by the main window and every plugin
