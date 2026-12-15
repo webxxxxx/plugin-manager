@@ -18,6 +18,8 @@ use crate::manage::model::hex::hex_bytes;
 use crate::manage::model::manifest::{FileData, FileEntry, Manifest, Package};
 use crate::manage::model::ustar::{StreamEntry, TarFeed, TarSink};
 
+mod archive_hash;
+
 impl Package {
     pub fn write_to(&self, root: &Path) -> Result<(), ProblemError> {
         fs::create_dir_all(root).map_err(|error| {
@@ -117,7 +119,9 @@ impl StagingInstaller {
         }
         self.tar.finish()?;
         let mut staged = self.sink.finish()?;
-        staged.archive_sha256 = Some(hex_bytes(&self.hasher.clone().finalize()));
+        let hash = hex_bytes(&self.hasher.clone().finalize());
+        staged.archive_sha256 = Some(hash.clone());
+        archive_hash::write_staged_hash(&staged.root, &hash)?;
         self.finished = true;
         Ok(staged)
     }
@@ -543,6 +547,7 @@ pub fn load_staged(
     validate_manifest(&manifest)?;
     check_platform(&manifest)?;
     let _declared = validate_declared_files(&manifest)?;
+    let archive_sha256 = archive_hash::take_staged_hash(root)?;
 
     let signature_path = root.join("signature.json");
     let signature_bytes = match fs::read(&signature_path) {
@@ -585,7 +590,7 @@ pub fn load_staged(
         manifest,
         signature_verified,
         root: root.to_path_buf(),
-        archive_sha256: None,
+        archive_sha256,
     })
 }
 
@@ -725,6 +730,31 @@ mod tests {
     /// A routed core is read back from staging before it commits; the read
     /// re-checks `files[]`, so a tree that changed after it was verified is
     /// refused instead of installed (ADR-0050 revision).
+    #[test]
+    fn load_staged_preserves_the_archive_hash_across_the_rpc_boundary() {
+        let key = setup();
+        let bytes = package(&key);
+        let root = TempDir::new();
+        let staged = install_bytes(&bytes, root.path()).expect("staged");
+        assert_eq!(
+            staged.archive_sha256.as_deref(),
+            Some(crate::manage::model::hex::hex_sha256(&bytes).as_str())
+        );
+        let sidecar = staged
+            .root
+            .join(crate::manage::model::manifest::STAGED_ARCHIVE_SHA256);
+        assert!(
+            sidecar.is_file(),
+            "staging sidecar must exist for the daemon"
+        );
+        let reloaded = load_staged(&staged.root, false, trust_dir()).expect("load staged");
+        assert_eq!(reloaded.archive_sha256, staged.archive_sha256);
+        assert!(
+            !sidecar.exists(),
+            "the sidecar must not enter the installed tree"
+        );
+    }
+
     #[test]
     fn reading_a_staged_tree_back_refuses_a_changed_file() {
         let key = setup();

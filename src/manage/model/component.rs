@@ -13,6 +13,9 @@ use crate::kernel::registry::valid_id;
 use crate::manage::model::hex::hex_sha256;
 use crate::platform::paths::Paths;
 
+/// 安装版本目录里的身份标记文件名；包载荷不得声明这个路径。
+pub const IDENTITY_MARKER: &str = "component-identity.json";
+
 /// 复合包 manifest 里的一个子插件依赖锁。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ComponentRef {

@@ -108,7 +108,7 @@ pub(crate) fn static_assets(
         }
         return Err(unknown_ui());
     };
-    valid_token(lan, ui)?;
+    valid_token(paths, lan, ui)?;
     Ok(assets)
 }
 
@@ -124,15 +124,34 @@ pub(crate) fn valid_ui(
         web_assets_for(paths, ui.id).ok_or_else(unknown_ui)?;
         return Ok(());
     }
-    if plugin::parse_ui_scope(ui.id).is_none() && !crate::kernel::registry::valid_id(ui.id) {
+    if plugin::parse_ui_scope(ui.id).is_some() || !crate::kernel::registry::valid_id(ui.id) {
         return Err(unknown_ui());
     }
     Ok(())
 }
 
-/// The token half of both admissions.
-pub(crate) fn valid_token(lan: &Arc<Mutex<Lan>>, ui: &UiPath<'_>) -> Result<(), Vec<u8>> {
-    if crate::server::auth::admission::plugin_token_valid(lan, ui.token, ui.id) {
+/// The token half of both admissions. Scoped component tokens are also bound
+/// to the current installation identity + config fingerprint, so switching the
+/// app's component config/version invalidates the old page's token.
+pub(crate) fn valid_token(
+    paths: &Paths,
+    lan: &Arc<Mutex<Lan>>,
+    ui: &UiPath<'_>,
+) -> Result<(), Vec<u8>> {
+    let ok = if let Some((app, dep)) = plugin::parse_ui_scope(ui.id) {
+        let binding = crate::manage::ops::component::component_scope_binding(paths, app, dep);
+        binding.is_some_and(|binding| {
+            crate::server::auth::admission::plugin_token_valid_for(
+                lan,
+                ui.token,
+                ui.id,
+                Some(&binding),
+            )
+        })
+    } else {
+        crate::server::auth::admission::plugin_token_valid(lan, ui.token, ui.id)
+    };
+    if ok {
         Ok(())
     } else {
         Err(http::json_error(

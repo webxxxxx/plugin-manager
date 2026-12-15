@@ -1502,3 +1502,38 @@ fn importing_a_core_package_is_refused() {
     assert!(message.contains("system component package"), "{message}");
     assert!(!sandbox.data.join("cores").join("mcp").exists());
 }
+
+#[test]
+fn http_streamed_install_writes_the_component_identity_marker() {
+    use sha2::{Digest, Sha256};
+
+    let mut sandbox = Sandbox::new();
+    let package = signed_demo_package(&sandbox, 46);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    let version_dir = plugin_dir(&sandbox, "demo").join("1.0.0");
+    let marker: Value = serde_json::from_slice(
+        &fs::read(version_dir.join("component-identity.json")).expect("identity marker"),
+    )
+    .expect("marker json");
+    assert_eq!(marker["id"], "demo");
+    assert_eq!(marker["version"], "1.0.0");
+    assert_eq!(marker["platform"], super::support::target());
+    assert_eq!(
+        marker["sha256"],
+        format!("{:x}", Sha256::digest(&package)),
+        "marker must carry the uploaded .spk sha256"
+    );
+    assert!(
+        !version_dir.join(".svcd-package-sha256").exists(),
+        "the staging hash sidecar must not enter the installed tree"
+    );
+}

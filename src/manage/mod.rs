@@ -22,6 +22,7 @@ pub use model::manifest::*;
 pub use model::ustar::*;
 #[cfg(feature = "http")]
 pub use ops::component::component_web_assets;
+#[cfg(feature = "http")]
 pub use ops::component::{parse_ui_scope, scoped_bridge_name, ui_scope};
 #[cfg(feature = "http")]
 pub(crate) use ops::config::config_lock;
