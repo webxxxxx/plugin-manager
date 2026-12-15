@@ -19,6 +19,13 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::api("DELETE", "/api/v1/flows/logs", "flow_logs_clear", false),
     // 编辑器要的能力目录：读 registry，不是 v1 的 flow 定义。
     routes::ApiRouteDef::api("GET", "/api/v1/flows/targets", "flow_targets", false),
+    // 只读拖入描述符（#951）：插件能力 + 有效 flow 一次取全。
+    routes::ApiRouteDef::api(
+        "GET",
+        "/api/v1/editor/descriptors",
+        "editor_descriptors",
+        false,
+    ),
     routes::ApiRouteDef::json("POST", "/api/v1/flows/validate", "flow_validate"),
     routes::ApiRouteDef::api(
         "GET",
@@ -94,6 +101,10 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
         HandlerKind::Response(ApiFace::flow_logs_clear),
     ),
     ("flow_targets", HandlerKind::Response(ApiFace::flow_targets)),
+    (
+        "editor_descriptors",
+        HandlerKind::Response(ApiFace::editor_descriptors),
+    ),
     (
         "flow_validate",
         HandlerKind::Response(ApiFace::flow_validate),
@@ -181,6 +192,12 @@ impl ApiFace {
             params["service"] = json!(service);
         }
         flow_rpc(self, call, "flow.targets", params)
+    }
+
+    /// `GET /api/v1/editor/descriptors`：只读拖入描述符（#951），契约与共享
+    /// 夹具见 `docs/editor-descriptor-contract.md`。
+    pub(super) fn editor_descriptors(&self, call: &ApiCall<'_>) -> Response {
+        flow_rpc(self, call, "flow.descriptors", json!({}))
     }
 
     /// `POST /api/v1/flows/validate`：只校验不落盘。body 是定义本身；

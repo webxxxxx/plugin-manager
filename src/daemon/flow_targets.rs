@@ -25,13 +25,9 @@ pub(in crate::daemon) fn targets(host: &Supervisor, only: Option<&str>) -> Value
     targets_of(&host.registry, only, Some(&host.config.paths.cores_dir))
 }
 
-/// `version` 的主版本号；解析不了时按 1 处理（编辑器只拿它拼 uses）。
-fn major_of(version: &str) -> u64 {
-    version
-        .split('.')
-        .next()
-        .and_then(|part| part.parse().ok())
-        .unwrap_or(1)
+/// `version` 的主版本号；解析不了返回 `None`（编辑器只拿它拼 uses）。
+pub(super) fn major_of(version: &str) -> Option<u64> {
+    version.split('.').next()?.parse().ok()
 }
 
 /// 校验用的能力目录快照（#873）：与 [`targets`] 同一份投影，只是只留 schema。
@@ -50,7 +46,7 @@ pub(in crate::daemon) fn capabilities(host: &Supervisor) -> crate::flow::catalog
             format!(
                 "{}.{capability}@{}",
                 management::SERVICE,
-                major_of(env!("CARGO_PKG_VERSION"))
+                major_of(env!("CARGO_PKG_VERSION")).unwrap_or(1)
             ),
             CapabilitySchema {
                 input: serde_json::from_str(tool.input_schema).ok(),
@@ -65,7 +61,7 @@ pub(in crate::daemon) fn capabilities(host: &Supervisor) -> crate::flow::catalog
                     "{}.{}@{}",
                     service.id,
                     capability.name.as_str(),
-                    major_of(&service.version)
+                    major_of(&service.version).unwrap_or(1)
                 ),
                 CapabilitySchema {
                     input: capability.input_schema.clone(),
@@ -89,7 +85,7 @@ fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<&Path>) -> 
                 "service": management::SERVICE,
                 "capability": capability,
                 "version": env!("CARGO_PKG_VERSION"),
-                "major": major_of(env!("CARGO_PKG_VERSION")),
+                "major": major_of(env!("CARGO_PKG_VERSION")).unwrap_or(1),
                 "desc": tool.description,
                 "effect": tool.effect.as_str(),
                 "idempotent": tool.idempotent,
@@ -130,7 +126,7 @@ fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<&Path>) -> 
                 "capability": capability.name.as_str(),
                 // v4 编辑器按 `<service>.<capability>@<major>` 生成 uses。
                 "version": &service.version,
-                "major": major_of(&service.version),
+                "major": major_of(&service.version).unwrap_or(1),
                 "desc": capability.desc,
                 "effect": effect_str(capability.effect),
                 "idempotent": capability.idempotent,

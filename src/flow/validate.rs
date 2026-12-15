@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::Serialize;
 use serde_json::Value;
 
+mod form_schema;
 mod legacy;
 mod mapping;
 
@@ -15,9 +16,7 @@ use legacy::legacy;
 
 use super::catalog::CapabilityCatalog;
 
-use super::doc::{
-    Edge, EdgeOn, FlowDoc, Graph, HumanNode, Join, Node, RegionMode, TaskNode, WaitFor,
-};
+use super::doc::{Edge, EdgeOn, FlowDoc, Graph, Join, Node, RegionMode, TaskNode};
 use super::stream::StreamPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -709,20 +708,8 @@ fn validate_node(
                 );
             }
         }
-        Node::Human(human) => validate_human(human, &node_path, issues),
-        Node::Wait(wait) => match wait.wait_for {
-            WaitFor::Duration { duration_ms: 0 } => issues.push(Issue::new(
-                format!("{node_path}/for/duration_ms"),
-                "flow.wait.duration",
-                "duration_ms 必须大于 0",
-            )),
-            WaitFor::Signal { ref signal } if signal.trim().is_empty() => issues.push(Issue::new(
-                format!("{node_path}/for/signal"),
-                "flow.wait.signal",
-                "signal 不能为空",
-            )),
-            _ => {}
-        },
+        Node::Human(human) => form_schema::validate_human(human, &node_path, issues),
+        Node::Wait(wait) => form_schema::validate_wait(wait, &node_path, issues),
         Node::Opaque(opaque) => {
             if opaque.origin.format.trim().is_empty() || opaque.origin.kind.trim().is_empty() {
                 issues.push(Issue::new(
@@ -796,23 +783,6 @@ fn validate_task(task: &TaskNode, path: &str, issues: &mut Vec<Issue>) {
                 "attempts 至少为 1",
             ));
         }
-    }
-}
-
-fn validate_human(human: &HumanNode, path: &str, issues: &mut Vec<Issue>) {
-    if !human.form.schema.is_object() {
-        issues.push(Issue::new(
-            format!("{path}/form/schema"),
-            "flow.human.form",
-            "form.schema 必须是 JSON Schema 对象",
-        ));
-    }
-    if human.timeout_secs == Some(0) {
-        issues.push(Issue::new(
-            format!("{path}/timeout_secs"),
-            "flow.human.timeout",
-            "timeout_secs 必须大于 0",
-        ));
     }
 }
 

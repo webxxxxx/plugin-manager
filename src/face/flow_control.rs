@@ -123,6 +123,8 @@ pub(crate) enum FlowCommand {
     Targets {
         service: Option<String>,
     },
+    /// 只读拖入描述符：插件能力 + 有效 flow（#951）。
+    Descriptors,
 }
 
 /// Parse one `flow.*` request.
@@ -139,6 +141,7 @@ pub(crate) fn parse(
         "flow.targets" => Ok(v4(FlowCommand::Targets {
             service: optional_string(params, "service"),
         })),
+        "flow.descriptors" => Ok(v4(FlowCommand::Descriptors)),
         "flow.logs" => {
             let (lines, level) = log_tail(id, params)?;
             Ok(Command::FlowLogs { lines, level })
