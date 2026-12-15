@@ -236,7 +236,12 @@ pub fn validate_script_payload(
     if manifest.interpreter.is_none() {
         return Ok(());
     }
-    let mut executables = vec![manifest.exec.path.as_str()];
+    let mut executables: Vec<&str> = manifest
+        .exec
+        .as_ref()
+        .map(|exec| exec.path.as_str())
+        .into_iter()
+        .collect();
     if let Some(lifecycle) = &manifest.lifecycle {
         for hook in [&lifecycle.start, &lifecycle.stop, &lifecycle.status]
             .into_iter()

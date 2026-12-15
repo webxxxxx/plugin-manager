@@ -81,6 +81,9 @@ fn unknown_ui() -> Vec<u8> {
 /// `web_assets`; the slashless redirect, the static faces and the realtime
 /// admission all ask this question here.
 pub(crate) fn web_assets_for(paths: &Paths, id: &str) -> Option<plugin::WebAssets> {
+    if let Some((app, dep)) = plugin::parse_ui_scope(id) {
+        return plugin::component_web_assets(paths, app, dep);
+    }
     if !crate::kernel::registry::valid_id(id) {
         return None;
     }
@@ -96,7 +99,7 @@ pub(crate) fn static_assets(
     ui: &UiPath<'_>,
 ) -> Result<plugin::WebAssets, Vec<u8>> {
     let Some(assets) = web_assets_for(paths, ui.id) else {
-        if crate::kernel::registry::valid_id(ui.id) {
+        if crate::kernel::registry::valid_id(ui.id) || plugin::parse_ui_scope(ui.id).is_some() {
             return Err(http::json_error(
                 404,
                 "not_found",
@@ -121,7 +124,7 @@ pub(crate) fn valid_ui(
         web_assets_for(paths, ui.id).ok_or_else(unknown_ui)?;
         return Ok(());
     }
-    if !crate::kernel::registry::valid_id(ui.id) {
+    if plugin::parse_ui_scope(ui.id).is_none() && !crate::kernel::registry::valid_id(ui.id) {
         return Err(unknown_ui());
     }
     Ok(())

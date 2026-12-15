@@ -133,6 +133,9 @@ pub(crate) fn call(
     }
 
     if let Some(spec) = service.impl_ref.as_ref() {
+        if spec.tag == "component" {
+            return host.component_call(service, invocation, events, done);
+        }
         let mut instance = match host.launchers.launch(service.contract.clone(), spec) {
             Ok(instance) => instance,
             Err(error) => return Outcome::BuiltinFailed(error.into_failure()),

@@ -453,7 +453,12 @@ impl TarSink for SpkSink {
 /// that already landed in the staging directory. Only the small script/hook
 /// files are read; binaries are classified from their first bytes.
 pub fn validate_staged_payload(manifest: &Manifest, root: &Path) -> Result<(), ProblemError> {
-    let mut executables = vec![manifest.exec.path.as_str()];
+    let mut executables: Vec<&str> = manifest
+        .exec
+        .as_ref()
+        .map(|exec| exec.path.as_str())
+        .into_iter()
+        .collect();
     if let Some(lifecycle) = &manifest.lifecycle {
         for hook in [
             &lifecycle.start,

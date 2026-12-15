@@ -184,7 +184,11 @@ impl Daemon {
 
         // The carrier is known before the call, so one sink can carry its
         // projection; the slot path also keeps the caller's progress channel.
-        let project = if service.impl_ref.is_some() {
+        let project = if service
+            .impl_ref
+            .as_ref()
+            .is_some_and(|reference| reference.tag == "builtin")
+        {
             mcp_tools::project_builtin_outcome
         } else {
             mcp_tools::project_slot_outcome

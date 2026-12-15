@@ -195,6 +195,23 @@ impl Daemon {
                 candidate,
             }
             .run(id),
+            control::Command::Components { service } => {
+                if self.host.registry.get(&service).is_none() {
+                    problem_response(
+                        id,
+                        -32001,
+                        Problem::UnknownService.error(format!("unknown service: {}", service)),
+                    )
+                } else {
+                    rpc::ok(
+                        id,
+                        json!({
+                            "app": service,
+                            "components": self.host.component_rows(&service, now),
+                        }),
+                    )
+                }
+            }
             control::Command::Export {
                 service,
                 config_only,

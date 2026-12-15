@@ -260,7 +260,11 @@ pub(super) fn call(
     };
     let invocation = Invocation::new(name, input, timeout).with_caller(Caller::Flow(flow));
     // 插件 slot 的回复是 MCP tools/call 结果，不是能力值；launcher 已经回值。
-    let slot_reply = target.impl_ref.is_none();
+    // 复合应用包的能力也在组件实例槽里执行，同样按 slot 回复投影。
+    let slot_reply = target
+        .impl_ref
+        .as_ref()
+        .is_none_or(|reference| reference.tag == "component");
     let immediate = reply.clone();
     let done: ReplySink = Box::new(move |outcome| {
         let message = match outcome {

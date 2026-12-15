@@ -39,6 +39,12 @@ bind = 127.0.0.1:8787
 # admin session; leave it off unless the vendor UI is the device's perimeter.
 # vendor_login = false
 
+# Composite app component isolation (ADR-0067). Default false: child plugin
+# instances are shared by "install identity + config fingerprint", so two apps
+# with identical dependency config run one process. Set true to give every app
+# its own instance even when the config is identical. Requires a restart.
+# app_component_isolation = false
+
 # Desktop close-window behaviour, shared by the main window and every plugin
 # window: tray/1 closes the window and keeps its tray entry; hide/2 closes the
 # window and removes that entry; quit/3 closes the window and ends the process

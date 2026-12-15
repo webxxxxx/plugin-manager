@@ -38,6 +38,8 @@ mod auth;
 mod backup_rules;
 #[path = "http/call.rs"]
 mod call;
+#[path = "http/component.rs"]
+mod component;
 #[path = "http/config.rs"]
 mod config;
 #[path = "http/control.rs"]

@@ -108,7 +108,7 @@ fn settings_get_reports_values_sources_and_metadata() {
     let desktop = if cfg!(feature = "gui") { 1 } else { 0 };
     assert_eq!(
         keys.len(),
-        64 + optional + desktop,
+        70 + optional + desktop,
         "the screen shows every documented key its build can apply"
     );
     assert_eq!(

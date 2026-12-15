@@ -100,6 +100,10 @@ pub enum Command {
         service: String,
         candidate: ConfigSource,
     },
+    /// 查询一个复合应用载入的组件实例与绑定状态。
+    Components {
+        service: String,
+    },
     /// Write a plugin's `.spkb` backup (or its config text) to `out`.
     Export {
         service: String,
@@ -254,6 +258,9 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
         "plugin.config.write" => Command::ConfigWrite {
             service: required_service(id.clone(), params)?,
             candidate: config_candidate(id.clone(), params)?,
+        },
+        "app.components" => Command::Components {
+            service: required_string(id.clone(), params, "app", "app.components requires app")?,
         },
         "plugin.export" => Command::Export {
             service: required_service(id.clone(), params)?,
