@@ -354,6 +354,15 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         idempotent: true,
     },
     ManagementTool {
+        name: "svcd.flow_descriptors",
+        description: "一次返回编辑器可拖入的只读描述符：插件能力与有效 flow 的 schema、动作地址、bindings、依赖闭包与平台支持。",
+        input_schema: r#"{"type":"object","properties":{}}"#,
+        method: "flow.descriptors",
+        tier: Endpoint::User,
+        effect: ToolEffect::Read,
+        idempotent: true,
+    },
+    ManagementTool {
         name: "svcd.flow_logs",
         description: "读取 v4 运行时写的 flows.log：run 起点、暂停/继续/取消/恢复被接受、触发器开火与被跳过、恢复跳过；可按级别过滤。",
         input_schema: r#"{"type":"object","properties":{"lines":{"type":"integer","minimum":0,"maximum":2000},"level":{"type":"string","enum":["error","warn","info","debug","trace"]}}}"#,

@@ -8,6 +8,7 @@
 ## 1. 只读描述符接口
 
 `GET /api/v1/editor/descriptors`（无请求体，和 `/api/v1` 其余管理路由同一准入）。
+背后的只读控制方法是 User 档的 `flow.descriptors`（MCP 工具 `svcd.flow_descriptors`）。
 一次返回当前 daemon 可拖入的插件能力与 flow：
 
 - **插件能力**：来自 registry 里的 `Kind::Plugin` 服务，每项能力一行（不含
@@ -183,8 +184,9 @@
 - `minLength` / `maxLength`；
 - `minimum` / `maximum`。
 
-支持的注解关键字（允许出现、不参与校验）：`title`、`description`、`default`、
-`examples`、`$comment`、`deprecated`、`readOnly`、`writeOnly`、`format`。
+支持的注解关键字（允许出现、不参与校验）：`title`、`description`、`default`；
+既有实现一直放行的其它 JSON Schema 注解 `examples`、`$comment`、`deprecated`、
+`readOnly`、`writeOnly`、`format` 也保持允许。
 
 不支持的断言关键字（`oneOf` / `anyOf` / `allOf` / `not` / `$ref` / `pattern` 等）
 在服务端 fail-closed：`flow validate`、保存定义与 run 起点都会拒绝，并给出定位
@@ -210,7 +212,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| [`tests/fixtures/editor/form-schema.json`](../tests/fixtures/editor/form-schema.json) | 共享表单 schema 子集夹具：覆盖全部支持的断言与注解关键字 |
+| [`tests/fixtures/editor/form-schema.json`](../tests/fixtures/editor/form-schema.json) | 共享表单 schema 子集夹具：覆盖全部支持的断言关键字与 `title`/`description`/`default` 注解 |
 | [`tests/fixtures/editor/plugin.json`](../tests/fixtures/editor/plugin.json) | 夹具插件元数据：能力 `echo` 的 `inputSchema` 就是上面这份表单夹具，带 `outputSchema` |
 | [`tests/fixtures/editor/flow.json`](../tests/fixtures/editor/flow.json) | 含入口 `contract.input`、human 表单（同一份表单夹具）、wait 显式表单与未声明 wait 的 flow/2.0 样例 |
 | [`tests/fixtures/editor/descriptors.json`](../tests/fixtures/editor/descriptors.json) | 上面夹具插件与 flow 对应的描述符响应样例 |
@@ -218,4 +220,4 @@
 `descriptors.json` 里的 `platform` / `platforms` / 插件 `version` 是样例值
 （样例用 `x86_64-unknown-linux-musl`）；实际响应取当前宿主平台与已安装版本。
 其余字段、schema 与 flow 表单内容应与上面几份夹具逐字段一致；PM 的
-`tests/http/descriptors.rs` 用同一组夹具驱动 HTTP 契约测试。
+`tests/http/editor_contract.rs` 用同一组夹具驱动 HTTP 契约测试。

@@ -118,6 +118,11 @@ fn check_supported(schema: &Value, path: &str) -> Result<(), SchemaError> {
             ));
         }
     }
+    if let Some(options) = map.get("enum") {
+        if !options.is_array() {
+            return Err(SchemaError::at(format!("{path}/enum"), "enum 必须是数组"));
+        }
+    }
     match map.get("additionalProperties") {
         None => {}
         Some(Value::Bool(_)) => {}
@@ -230,18 +235,18 @@ fn check_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
         }
     }
 
-    if let (Some(object), Value::Object(entries)) = (map.get("properties"), value) {
-        for (name, inner) in object.as_object().into_iter().flatten() {
-            if let Some(field) = entries.get(name) {
-                check_at(inner, field, &format!("{path}/{name}"))?;
+    if let Value::Object(entries) = value {
+        let properties = map.get("properties").and_then(Value::as_object);
+        if let Some(object) = properties {
+            for (name, inner) in object {
+                if let Some(field) = entries.get(name) {
+                    check_at(inner, field, &format!("{path}/{name}"))?;
+                }
             }
         }
         if map.get("additionalProperties") == Some(&Value::Bool(false)) {
             for name in entries.keys() {
-                if !object
-                    .as_object()
-                    .is_some_and(|object| object.contains_key(name))
-                {
+                if !properties.is_some_and(|object| object.contains_key(name)) {
                     return Err(format!("{path}/{name} 不认识"));
                 }
             }
@@ -429,6 +434,19 @@ mod tests {
     }
 
     #[test]
+    fn malformed_assertions_fail_closed() {
+        let error = check_schema(&json!({"type": "object", "enum": "oops"}))
+            .expect_err("enum must be an array");
+        assert_eq!(error.path, "/enum");
+        let error = check(
+            &json!({"type": "object", "additionalProperties": false}),
+            &json!({"surprise": 1}),
+        )
+        .expect_err("additionalProperties false without properties");
+        assert!(error.detail.contains("/surprise"), "{}", error.detail);
+    }
+
+    #[test]
     fn the_shared_form_fixture_is_accepted_and_enforced() {
         let schema: Value =
             serde_json::from_str(include_str!("../../tests/fixtures/editor/form-schema.json"))
@@ -440,6 +458,8 @@ mod tests {
                 "approved": true,
                 "reason": "ok",
                 "count": 2,
+                "ratio": 0.5,
+                "nothing": null,
                 "level": null,
                 "kind": "approval",
                 "tags": ["a"],

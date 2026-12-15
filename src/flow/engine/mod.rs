@@ -1153,6 +1153,8 @@ const DEFAULT_RECURSION_MAX_DEPTH: u32 = 64;
 mod frame;
 mod schema;
 
+pub(crate) use schema::pause_schema;
+#[cfg(test)]
 pub(crate) use schema::signal_schema;
 use schema::{human_node, wait_node};
 

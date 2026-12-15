@@ -34,6 +34,14 @@
             "maximum": 10,
             "default": 1
           },
+          "ratio": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "nothing": {
+            "type": "null"
+          },
           "level": {
             "type": ["string", "null"],
             "enum": ["low", "high", null],

@@ -155,9 +155,9 @@ impl Endpoint {
             | "registry.version" | "registry.call" | "tools/call" | "svc.list" | "services"
             | "svc.status" | "svc.start" | "svc.stop" | "svc.restart" | "svc.reload"
             | "svc.logs" | "plugin.where" | "plugin.config" | "auth.status" | "flow.defs"
-            | "flow.def" | "flow.def.validate" | "flow.targets" | "flow.logs"
-            | "flow.runs.start" | "flow.runs.list" | "flow.runs.get" | "flow.runs.input"
-            | "flow.runs.submit" | "flow.runs.approve" | "flow.runs.signal"
+            | "flow.def" | "flow.def.validate" | "flow.targets" | "flow.descriptors"
+            | "flow.logs" | "flow.runs.start" | "flow.runs.list" | "flow.runs.get"
+            | "flow.runs.input" | "flow.runs.submit" | "flow.runs.approve" | "flow.runs.signal"
             | "flow.runs.recover" | "flow.runs.retry" | "flow.runs.cancel" | "flow.runs.pause"
             | "flow.runs.continue" | "flow.runs.compact" => Endpoint::User,
             _ => Endpoint::Admin,
@@ -570,6 +570,7 @@ mod tests {
             "registry.call",
             "flow.defs",
             "flow.def",
+            "flow.descriptors",
             "flow.runs.start",
             "flow.runs.list",
         ] {

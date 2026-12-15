@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::flow::binding;
 use crate::flow::catalog::Catalog;
 use crate::flow::doc::{FlowDoc, Graph, Node, WaitFor};
-use crate::flow::engine::signal_schema;
+use crate::flow::engine::pause_schema;
 use crate::flow::loader;
 use crate::flow::store::FlowStore;
 use crate::kernel::contract::CapabilityName;
@@ -19,6 +19,8 @@ use crate::kernel::registry::{Kind, Service};
 use crate::platform::profile::DeploymentCaps;
 use crate::supervise::ops::host::Supervisor;
 use crate::wire::control::management;
+
+use super::flow_targets::major_of;
 
 /// `GET /api/v1/editor/descriptors` 的完整响应；只列已注册的插件能力与通过
 /// 校验的 flow，无效 flow 仍留在 `/api/v1/flows` 的 roster 里带 issues。
@@ -135,10 +137,8 @@ fn collect_forms(doc: &FlowDoc, graph: &Graph, human: &mut Vec<Value>, wait: &mu
             Node::Wait(node) => {
                 if let WaitFor::Signal { signal } = &node.wait_for {
                     let derived = node.form.is_none();
-                    let schema = match &node.form {
-                        Some(form) => Some(form.schema.clone()),
-                        None => signal_schema(doc, &node.common.id),
-                    };
+                    let (explicit, derived_schema) = pause_schema(doc, &node.common.id, node);
+                    let schema = explicit.or(derived_schema);
                     wait.push(json!({
                         "node": node.common.id,
                         "signal": signal,
@@ -237,10 +237,6 @@ fn normalize_capability<'a>(provider: &str, capability: &'a str) -> &'a str {
         .and_then(|rest| rest.strip_prefix('.'))
         .filter(|rest| !rest.is_empty())
         .unwrap_or(capability)
-}
-
-fn major_of(version: &str) -> Option<u64> {
-    version.split('.').next()?.parse().ok()
 }
 
 fn service_kind(service: &Service) -> &'static str {
@@ -430,4 +426,28 @@ fn intersect_constraints(constraints: Vec<BTreeSet<String>>) -> Vec<String> {
         intersection.retain(|platform| next.contains(platform));
     }
     intersection.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn platforms(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn platform_constraints_intersect_or_fall_back_to_the_host() {
+        assert_eq!(
+            intersect_constraints(Vec::new()),
+            vec![crate::platform::target().to_string()]
+        );
+        let both = platforms(&["windows", "linux"]);
+        let linux = platforms(&["linux"]);
+        assert_eq!(
+            intersect_constraints(vec![both.clone(), linux.clone()]),
+            vec!["linux".to_string()]
+        );
+        assert!(intersect_constraints(vec![both, platforms(&["macos"])]).is_empty());
+    }
 }

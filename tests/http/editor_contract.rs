@@ -76,7 +76,23 @@ fn sandbox_with_fixture_flow() -> (Sandbox, String) {
 
 #[test]
 fn descriptors_match_the_shared_fixture_contract() {
-    let (_sandbox, address) = sandbox_with_fixture_flow();
+    let (sandbox, address) = sandbox_with_fixture_flow();
+    // 结构能解析、但 loader 校验失败的 flow 不能进入描述符。
+    fs::write(
+        sandbox.data.join("flows").join("broken.json"),
+        json_body(&json!({
+            "ir": "flow/2.0",
+            "id": "broken",
+            "version": "1.0.0",
+            "contract": {},
+            "interface": {},
+            "graph": {
+                "nodes": [{"id": "sub", "kind": "subflow", "flow": "ghost"}],
+                "edges": []
+            }
+        })),
+    )
+    .expect("write broken flow");
     let response = request(&address, "GET", "/api/v1/editor/descriptors", "", b"");
     assert_eq!(response.status, 200, "{}", response.body);
 
@@ -90,6 +106,108 @@ fn descriptors_match_the_shared_fixture_contract() {
         response.body, expected,
         "描述符响应必须与共享夹具逐字段一致（仅平台取当前宿主）"
     );
+}
+
+#[test]
+fn descriptors_include_subflow_and_plugin_dependency_closure() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[0x74; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fixture_plugin_package(&key),
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+
+    let (mut app_manifest, app_files) = plugin_parts("app", "1.0.0", None, false);
+    app_manifest["capabilities"] = json!([{
+        "name": "echo",
+        "desc": "另一个 echo provider",
+        "inputSchema": {"type": "object"},
+        "outputSchema": {"type": "object"}
+    }]);
+    app_manifest["dependencies"] = json!(["fixture"]);
+    let app_package = signed_package(&key, app_manifest, &app_files);
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &app_package,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+
+    let child = json!({
+        "ir": "flow/2.0",
+        "id": "child-flow",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {"nodes": [{"id": "v", "kind": "value", "out": {"ok": true}}], "edges": []}
+    });
+    let parent = json!({
+        "ir": "flow/2.0",
+        "id": "parent-flow",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [
+                {"id": "call", "kind": "task", "uses": "echo@1"},
+                {"id": "sub", "kind": "subflow", "flow": "child-flow", "version": "1.0.0"}
+            ],
+            "edges": [{"from": "call", "to": "sub"}]
+        }
+    });
+    for (id, flow) in [("child-flow", &child), ("parent-flow", &parent)] {
+        let put = request(
+            &address,
+            "PUT",
+            &format!("/api/v1/flows/{id}/definition"),
+            "application/json",
+            &json_body(flow),
+        );
+        assert_eq!(put.status, 200, "{}", put.body);
+    }
+
+    let response = request(&address, "GET", "/api/v1/editor/descriptors", "", b"");
+    assert_eq!(response.status, 200, "{}", response.body);
+    let parent = response.body["flows"]
+        .as_array()
+        .expect("flows")
+        .iter()
+        .find(|flow| flow["id"] == "parent-flow")
+        .expect("parent-flow descriptor");
+
+    assert_eq!(
+        parent["bindings"],
+        json!([{
+            "uses": "echo@1",
+            "providers": ["app", "fixture"],
+            "default": Value::Null
+        }]),
+        "{parent}"
+    );
+    let deps = parent["dependencies"].as_array().expect("dependencies");
+    let has_dep = |kind: &str, field: &str, expected: &str| {
+        deps.iter().any(|dep| {
+            dep["kind"] == kind && dep[field] == expected && dep["platforms"] == json!([target()])
+        })
+    };
+    assert!(has_dep("capability", "service", "fixture"), "{deps:?}");
+    assert!(has_dep("capability", "service", "app"), "{deps:?}");
+    assert!(has_dep("plugin", "id", "fixture"), "{deps:?}");
+    assert!(has_dep("flow", "id", "child-flow"), "{deps:?}");
+    assert_eq!(parent["platforms"], json!([target()]), "{parent}");
 }
 
 #[test]
