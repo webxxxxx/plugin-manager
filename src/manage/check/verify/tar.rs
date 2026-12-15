@@ -324,8 +324,15 @@ pub(crate) fn validate_declared_files(
     let mut declared = BTreeMap::new();
     for entry in &manifest.files {
         check_path(&entry.path)?;
-        if entry.path == "manifest.json" || entry.path == "signature.json" {
-            return Err(Problem::Invalid.error("manifest.json/signature.json cannot be in files[]"));
+        if entry.path == "manifest.json"
+            || entry.path == "signature.json"
+            || entry.path == crate::manage::model::component::IDENTITY_MARKER
+            || entry.path == crate::manage::model::manifest::STAGED_ARCHIVE_SHA256
+        {
+            return Err(Problem::Invalid.error(format!(
+                "reserved file name cannot be in files[]: {}",
+                entry.path
+            )));
         }
         if declared.insert(entry.path.clone(), entry.clone()).is_some() {
             return Err(Problem::Invalid.error(format!("duplicate files[] entry: {}", entry.path)));

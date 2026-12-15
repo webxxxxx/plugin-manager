@@ -122,7 +122,7 @@ fn admit(
             "raw transport is disabled",
         ));
     }
-    valid_token(lan, ui)?;
+    valid_token(&context.paths, lan, ui)?;
     same_origin(&request.headers)?;
     if let Some(message) = policy.cookie_origin {
         cookie_origin(request.principal, &request.headers, message)?;

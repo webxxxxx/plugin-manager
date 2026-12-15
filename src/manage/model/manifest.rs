@@ -9,6 +9,9 @@ use crate::kernel::registry::{Kind, Mode};
 use crate::manage::model::component::ComponentRef;
 use crate::platform::compat::CompatSpec;
 
+/// 上传暂存树里携带原始 `.spk` sha256 的旁路元数据文件名；不进入安装树。
+pub const STAGED_ARCHIVE_SHA256: &str = ".svcd-package-sha256";
+
 /// Whether a `.spk` must carry a valid manifest signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureCheck {

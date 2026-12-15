@@ -117,6 +117,11 @@ pub fn install_staged(
 
     let marker_manifest = staged.manifest.clone();
     let marker_sha = staged.archive_sha256.clone();
+    let _ = fs::remove_file(
+        staged
+            .root
+            .join(crate::manage::model::manifest::STAGED_ARCHIVE_SHA256),
+    );
     let result = match strategy {
         Strategy::KeepOld => install_keep_old_staged(
             limits,
@@ -137,6 +142,7 @@ pub fn install_staged(
             hooks,
         ),
     };
+    record_location(paths, Domain::Plugin, &id, &plugin_dir, result.is_ok());
     if let (Ok(service), Some(sha)) = (&result, marker_sha.as_deref()) {
         crate::manage::ops::component::write_install_marker(
             &plugin_dir.join(&service.version),
@@ -144,7 +150,6 @@ pub fn install_staged(
             sha,
         )?;
     }
-    record_location(paths, Domain::Plugin, &id, &plugin_dir, result.is_ok());
     result
 }
 
@@ -425,6 +430,7 @@ pub fn install_package(
         }
         service
     });
+    record_location(paths, domain, &id, &plugin_dir, result.is_ok());
     if let (Ok(service), Some(sha)) = (&result, package.archive_sha256.as_deref()) {
         crate::manage::ops::component::write_install_marker(
             &plugin_dir.join(&service.version),
@@ -447,7 +453,6 @@ pub fn install_package(
             ));
         }
     }
-    record_location(paths, domain, &id, &plugin_dir, result.is_ok());
     result
 }
 
@@ -731,6 +736,42 @@ mod tests {
         let full = InstallFailure::OutOfSpace(Problem::Internal.error("not enough space"));
         assert!(matches!(full, InstallFailure::OutOfSpace(_)));
         assert_eq!(full.into_problem().problem, Problem::Internal);
+    }
+
+    #[test]
+    fn install_package_writes_the_identity_marker_with_the_archive_hash() {
+        let root = crate::platform::test_support::temp_dir().join(format!(
+            "svcd-plugin-marker-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let paths = Paths::under(&root);
+        let mut package = layout_package("marker-demo", "1.0.0");
+        let sha = "ab".repeat(32);
+        package.archive_sha256 = Some(sha.clone());
+        install_package(
+            &paths,
+            &crate::platform::limits::test_default(),
+            &package,
+            Strategy::Replace,
+            false,
+            None,
+            None,
+            Domain::Plugin,
+            &mut NoHooks,
+        )
+        .expect("install");
+        let marker = paths
+            .default_plugin_root()
+            .join("marker-demo/1.0.0/component-identity.json");
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&marker).expect("marker")).expect("marker json");
+        assert_eq!(value["id"], "marker-demo");
+        assert_eq!(value["sha256"], sha);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

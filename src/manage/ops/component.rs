@@ -2,6 +2,8 @@
 //!
 //! 这里只读盘、只构造纯值；进程与实例由 `supervise` 的组件运行时监督。
 
+mod payload;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -12,10 +14,9 @@ use crate::kernel::contract::{CapabilityName, Effect};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::{Carrier, Interpreter, Service, State};
 use crate::manage as package;
-use crate::manage::check::interpreter;
 use crate::manage::model::component::{short_hash, ComponentIdentity, ComponentRef};
 use crate::manage::model::layout::current_version_at;
-use crate::manage::ops::scan::{read_manifest, resolve_interpreter, service_from_manifest};
+use crate::manage::ops::scan::{read_manifest, service_from_manifest};
 use crate::platform::paths::Paths;
 
 /// 一份已解析的共享安装载荷。
@@ -51,224 +52,8 @@ pub struct ComponentCatalog {
     pub apps: BTreeMap<String, ComponentApp>,
 }
 
-/// 共享安装目录里存的身份标记；独立安装写入同一标记后，依赖可以直接
-/// 复用那份载荷目录而不重复安装。
-pub const IDENTITY_MARKER: &str = "component-identity.json";
-
-/// 读取一个目录里的身份标记，并校验它与给定身份一致。
-pub fn marker_matches(directory: &Path, identity: &ComponentIdentity) -> bool {
-    let Ok(bytes) = std::fs::read(directory.join(IDENTITY_MARKER)) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    value.get("id").and_then(serde_json::Value::as_str) == Some(identity.id.as_str())
-        && value.get("version").and_then(serde_json::Value::as_str)
-            == Some(identity.version.as_str())
-        && value.get("platform").and_then(serde_json::Value::as_str)
-            == Some(identity.platform.as_str())
-        && value.get("sha256").and_then(serde_json::Value::as_str) == Some(identity.sha256.as_str())
-}
-
-/// 在已安装目录写身份标记，供独立安装与依赖引用共享同一份载荷识别。
-pub fn write_install_marker(
-    version_dir: &Path,
-    manifest: &package::Manifest,
-    archive_sha256: &str,
-) -> Result<(), ProblemError> {
-    let identity = ComponentIdentity {
-        id: manifest.id().to_string(),
-        version: manifest.version.clone(),
-        platform: manifest.platform.clone(),
-        sha256: archive_sha256.to_string(),
-    };
-    identity.validate()?;
-    let value = json!({
-        "id": identity.id,
-        "version": identity.version,
-        "platform": identity.platform,
-        "sha256": identity.sha256,
-    });
-    let path = version_dir.join(IDENTITY_MARKER);
-    std::fs::write(&path, serde_json::to_vec(&value).unwrap_or_default())
-        .map_err(|error| Problem::Internal.error(format!("write {}: {}", path.display(), error)))
-}
-
-fn copy_tree(src: &Path, dst: &Path) -> Result<(), ProblemError> {
-    std::fs::create_dir_all(dst)
-        .map_err(|error| Problem::Internal.error(format!("create {}: {}", dst.display(), error)))?;
-    for entry in std::fs::read_dir(src)
-        .map_err(|error| Problem::Internal.error(format!("read {}: {}", src.display(), error)))?
-    {
-        let entry = entry.map_err(|error| {
-            Problem::Internal.error(format!("read {}: {}", src.display(), error))
-        })?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if from.is_dir() {
-            copy_tree(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to).map_err(|error| {
-                Problem::Internal.error(format!("copy {}: {}", from.display(), error))
-            })?;
-        }
-    }
-    Ok(())
-}
-
-/// 把一份已解包的组件载荷装进共享存储；同一身份只装一份。
-pub fn install_component_payload(
-    paths: &Paths,
-    identity: &ComponentIdentity,
-    source_dir: &Path,
-) -> Result<PathBuf, ProblemError> {
-    let dest = identity.install_dir(paths);
-    if dest.join("manifest.json").is_file() {
-        return Ok(dest);
-    }
-    let parent = dest.parent().ok_or_else(|| {
-        Problem::Internal.error(format!("install dir has no parent: {}", dest.display()))
-    })?;
-    std::fs::create_dir_all(parent).map_err(|error| {
-        Problem::Internal.error(format!("create {}: {}", parent.display(), error))
-    })?;
-    let staging = parent.join(format!(".staging-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
-    copy_tree(source_dir, &staging)?;
-    let manifest = read_manifest(&staging)?;
-    if manifest.id() != identity.id
-        || manifest.version != identity.version
-        || manifest.platform != identity.platform
-    {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(Problem::Invalid.error(format!(
-            "component payload {} does not match its locked identity",
-            source_dir.display()
-        )));
-    }
-    let value = json!({
-        "id": identity.id,
-        "version": identity.version,
-        "platform": identity.platform,
-        "sha256": identity.sha256,
-    });
-    std::fs::write(
-        staging.join(IDENTITY_MARKER),
-        serde_json::to_vec(&value).unwrap_or_default(),
-    )
-    .map_err(|error| Problem::Internal.error(format!("write identity marker: {}", error)))?;
-    match std::fs::rename(&staging, &dest) {
-        Ok(()) => Ok(dest),
-        Err(_) if dest.join("manifest.json").is_file() => {
-            let _ = std::fs::remove_dir_all(&staging);
-            Ok(dest)
-        }
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
-            Err(Problem::Internal.error(format!(
-                "commit component payload {}: {}",
-                dest.display(),
-                error
-            )))
-        }
-    }
-}
-
-fn load_install(
-    dir: &Path,
-    identity: &ComponentIdentity,
-) -> Result<ComponentInstall, ProblemError> {
-    let manifest = read_manifest(dir).map_err(|error| {
-        Problem::Invalid.error(format!(
-            "component {} {}: {}",
-            identity.id,
-            identity.version,
-            error.detail()
-        ))
-    })?;
-    if manifest.id() != identity.id
-        || manifest.version != identity.version
-        || manifest.platform != identity.platform
-    {
-        return Err(Problem::Invalid.error(format!(
-            "component install at {} is {} {} {}, expected {} {} {}",
-            dir.display(),
-            manifest.id(),
-            manifest.version,
-            manifest.platform,
-            identity.id,
-            identity.version,
-            identity.platform
-        )));
-    }
-    let interpreter = resolve_interpreter(&manifest, interpreter::lookup).map_err(|error| {
-        Problem::Invalid.error(format!(
-            "component {} {} interpreter: {}",
-            identity.id,
-            identity.version,
-            error.detail()
-        ))
-    })?;
-    Ok(ComponentInstall {
-        identity: identity.clone(),
-        dir: dir.to_path_buf(),
-        manifest,
-        interpreter,
-    })
-}
-
-/// 解析一个组件引用：先找共享存储；再找主插件包内的完整包载荷；最后找
-/// 带同一身份标记的独立安装版本目录（共用安装载荷）。
-pub fn resolve_component(
-    paths: &Paths,
-    reference: &ComponentRef,
-    app_version_dir: Option<&Path>,
-) -> Result<ComponentInstall, ProblemError> {
-    let identity = ComponentIdentity::from_ref(reference);
-    identity.validate()?;
-    if reference.platform != crate::platform::target() {
-        return Err(Problem::UnsupportedPlatform.error(format!(
-            "component {} is for {}, host {}",
-            reference.id,
-            reference.platform,
-            crate::platform::target()
-        )));
-    }
-    let mut tried = Vec::new();
-    let store = identity.install_dir(paths);
-    if store.join("manifest.json").is_file() {
-        return load_install(&store, &identity);
-    }
-    tried.push(store.display().to_string());
-    if let Some(app_version_dir) = app_version_dir {
-        let relative = reference
-            .path
-            .clone()
-            .unwrap_or_else(|| format!("payload/components/{}", reference.id));
-        if crate::kernel::layout::check_path(&relative).is_ok() {
-            let local = app_version_dir.join(&relative);
-            if local.join("manifest.json").is_file() {
-                load_install(&local, &identity)?;
-                let stored = install_component_payload(paths, &identity, &local)?;
-                return load_install(&stored, &identity);
-            }
-            tried.push(local.display().to_string());
-        }
-    }
-    for root in &paths.plugin_roots {
-        let standalone = root.join(&reference.id).join(&reference.version);
-        if standalone.join("manifest.json").is_file() && marker_matches(&standalone, &identity) {
-            return load_install(&standalone, &identity);
-        }
-    }
-    Err(Problem::Invalid.error(format!(
-        "component {} {} is not installed (looked in {})",
-        reference.id,
-        reference.version,
-        tried.join(", ")
-    )))
-}
+use payload::resolve_component;
+pub use payload::write_install_marker;
 
 fn build_binding(
     paths: &Paths,
@@ -502,6 +287,7 @@ pub fn write_component_config(path: &Path, data: &[u8]) -> Result<(), ProblemErr
 }
 
 /// 写主插件对某子插件的配置。
+#[cfg(feature = "http")]
 pub fn write_app_component_config(
     paths: &Paths,
     app_id: &str,
@@ -514,6 +300,7 @@ pub fn write_app_component_config(
 }
 
 /// 读取一个 app/dep 的有效配置（控制台接口用，校验同时完成）。
+#[cfg(feature = "http")]
 pub fn app_component_effective_config(
     paths: &Paths,
     app_id: &str,
@@ -576,29 +363,72 @@ pub fn app_instance_bases(
         .collect()
 }
 
-/// 合并应用组件实例的日志；没有任何组件日志时返回 None，让调用方回退到应用自身日志。
+/// 当前磁盘配置下，一个应用组件条目的日志文件（含实例主日志与生命周期钩子日志）。
+pub fn app_log_files(
+    config: &crate::platform::config::Config,
+    app_id: &str,
+) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for (_, base) in app_instance_bases(config, app_id) {
+        for name in [base.clone(), format!("{}-hooks", base)] {
+            let path = crate::platform::log::log_file(&config.paths.logs_dir, &name);
+            if path.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    let own = crate::platform::log::log_file(&config.paths.logs_dir, app_id);
+    if own.is_file() {
+        files.push(own);
+    }
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// 合并应用组件实例日志；按时间排序并保持总行数上限。没有任何日志文件时返回
+/// None，让调用方回退到应用自身日志的 404/错误语义。
 pub fn tail_app_logs(
     config: &crate::platform::config::Config,
     app_id: &str,
     lines: usize,
     level: Option<crate::platform::log::Level>,
 ) -> std::io::Result<Option<String>> {
-    let mut merged = String::new();
-    let mut found = false;
-    for (dep, base) in app_instance_bases(config, app_id) {
-        match crate::platform::log::tail_log(&config.paths.logs_dir, Some(&base), lines, level) {
-            Ok(text) => {
-                found = true;
-                merged.push_str(&format!("== {} ==\n{}\n", dep, text));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+    if app_instance_bases(config, app_id).is_empty() {
+        return Ok(None);
     }
-    Ok(found.then_some(merged))
+    let files = app_log_files(config, app_id);
+    if files.is_empty() {
+        return Ok(None);
+    }
+    crate::platform::log::merged_tail_files(&files, lines, level).map(Some)
 }
 
-/// 组件自带 UI 的静态资源入口（`payload/web/`）。
+/// 组件 UI 作用域令牌绑定的实例快照：安装身份 + 当前配置指纹。
+#[cfg(feature = "http")]
+pub fn component_scope_binding(paths: &Paths, app_id: &str, dep_id: &str) -> Option<String> {
+    let app_dir = crate::manage::model::layout::package_dir(paths, app_id)?;
+    let version = current_version_at(&app_dir)?;
+    let version_dir = app_dir.join(version);
+    let manifest = read_manifest(&version_dir).ok()?;
+    let reference = manifest
+        .components
+        .iter()
+        .find(|reference| reference.id == dep_id)?;
+    let install = resolve_component(paths, reference, Some(&version_dir)).ok()?;
+    let bytes =
+        effective_app_component_config(paths, app_id, dep_id, &install.dir, &install.manifest);
+    let fingerprint = crate::manage::model::component::config_fingerprint(&bytes);
+    Some(format!(
+        "{}:{}:{}:{}:{}",
+        install.identity.id,
+        install.identity.version,
+        install.identity.platform,
+        install.identity.sha256,
+        fingerprint
+    ))
+}
+
 #[cfg(feature = "http")]
 pub fn component_web_assets(
     paths: &Paths,
@@ -628,6 +458,7 @@ pub fn ui_scope(app_id: &str, dep_id: &str) -> String {
 
 /// 页面桥的作用域能力名：`app:dep` + 页面发来的 `<cap>` / `<dep>.<cap>` /
 /// 完整 `<app>.<dep>.<cap>` 都规范成 `<app>.<dep>.<cap>`。
+#[cfg_attr(not(feature = "http"), allow(dead_code))]
 pub fn scoped_bridge_name(scope: &str, requested: &str) -> Option<String> {
     let (app, dep) = parse_ui_scope(scope)?;
     let prefix = format!("{}.{}.", app, dep);
@@ -643,6 +474,7 @@ pub fn scoped_bridge_name(scope: &str, requested: &str) -> Option<String> {
 }
 
 /// 解析 `<app>:<dep>`；普通插件 id 没有冒号，返回 None。
+#[cfg_attr(not(feature = "http"), allow(dead_code))]
 pub fn parse_ui_scope(scope: &str) -> Option<(&str, &str)> {
     let (app, dep) = scope.split_once(':')?;
     if crate::kernel::registry::valid_id(app) && crate::kernel::registry::valid_id(dep) {

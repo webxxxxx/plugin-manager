@@ -62,6 +62,20 @@ impl<'a> Admission<'a> {
             Err(_) => false,
         }
     }
+
+    /// plugin token with an optional component scope binding snapshot.
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub(crate) fn admit_plugin_for(
+        &self,
+        token: &str,
+        plugin: &str,
+        binding: Option<&str>,
+    ) -> bool {
+        match self.lan.lock() {
+            Ok(mut state) => state.validate_plugin_token_for(token, plugin, binding),
+            Err(_) => false,
+        }
+    }
 }
 
 /// 对外面的 plugin token 检查。face 只持有共享的 LAN 状态，所以保留自由函数，
@@ -69,6 +83,16 @@ impl<'a> Admission<'a> {
 #[cfg_attr(not(feature = "http"), allow(dead_code))]
 pub(crate) fn plugin_token_valid(lan: &Mutex<Lan>, token: &str, plugin: &str) -> bool {
     Admission::new(lan).admit_plugin(token, plugin)
+}
+
+#[cfg_attr(not(feature = "http"), allow(dead_code))]
+pub(crate) fn plugin_token_valid_for(
+    lan: &Mutex<Lan>,
+    token: &str,
+    plugin: &str,
+    binding: Option<&str>,
+) -> bool {
+    Admission::new(lan).admit_plugin_for(token, plugin, binding)
 }
 
 #[cfg(test)]
@@ -141,6 +165,26 @@ mod tests {
         // The free function the face uses answers the same way.
         assert!(super::plugin_token_valid(&lan, &token, "alpha"));
         assert!(!super::plugin_token_valid(&lan, &token, "beta"));
+    }
+
+    #[test]
+    fn a_scoped_plugin_token_is_bound_to_its_snapshot() {
+        let lan = lan(false);
+        let token = lan
+            .lock()
+            .expect("lan")
+            .issue_plugin_token_for("app:dep", Some("identity:config".into()));
+        let admission = Admission::new(&lan);
+        assert!(admission.admit_plugin_for(&token, "app:dep", Some("identity:config")));
+        assert!(!admission.admit_plugin_for(&token, "app:dep", Some("identity:other")));
+        assert!(!admission.admit_plugin_for(&token, "app:dep", None));
+        assert!(!admission.admit_plugin(&token, "app:dep"));
+        assert!(super::plugin_token_valid_for(
+            &lan,
+            &token,
+            "app:dep",
+            Some("identity:config")
+        ));
     }
 
     #[test]

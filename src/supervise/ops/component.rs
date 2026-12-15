@@ -382,8 +382,9 @@ impl Supervisor {
         self.components.app_instances = app_instances;
         self.components.errors = errors;
         self.components.fingerprint = fingerprint;
-        let aliases_ids: Vec<String> = self.components.desired.iter().cloned().collect();
-        for id in aliases_ids {
+        let mut notifier_ids: Vec<String> = self.components.desired.iter().cloned().collect();
+        notifier_ids.extend(self.components.retiring.iter().cloned());
+        for id in notifier_ids {
             if self.slots.contains_key(&id) {
                 self.install_component_notifier(&id);
             }

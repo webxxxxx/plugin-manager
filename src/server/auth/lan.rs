@@ -42,6 +42,8 @@ pub enum AuthKind {
 
 struct PluginToken {
     plugin: String,
+    /// 复合组件作用域的实例绑定快照（安装身份 + 配置指纹）；普通插件为 None。
+    binding: Option<String>,
     expires: Instant,
 }
 
@@ -179,6 +181,13 @@ impl Lan {
     /// plugin URL; it is not a cookie, so another plugin cannot be handed it
     /// by the browser just because the request URL belongs to that plugin.
     pub fn issue_plugin_token(&mut self, plugin: &str) -> String {
+        self.issue_plugin_token_for(plugin, None)
+    }
+
+    /// Mint a plugin token bound to a specific scope snapshot. A comp-scope
+    /// token becomes invalid when the component identity or config fingerprint
+    /// changes, so an old page cannot keep driving a new instance.
+    pub fn issue_plugin_token_for(&mut self, plugin: &str, binding: Option<String>) -> String {
         let now = Instant::now();
         self.plugin_tokens.retain(|_, token| token.expires > now);
         if self.plugin_tokens.len() >= MAX_PLUGIN_TOKENS {
@@ -196,6 +205,7 @@ impl Lan {
             token.clone(),
             PluginToken {
                 plugin: plugin.to_string(),
+                binding,
                 expires: now + PLUGIN_TOKEN_TTL,
             },
         );
@@ -204,10 +214,22 @@ impl Lan {
 
     /// A token is valid only for the plugin it was minted for.
     pub fn validate_plugin_token(&mut self, token: &str, plugin: &str) -> bool {
+        self.validate_plugin_token_for(token, plugin, None)
+    }
+
+    /// A token is valid only for the plugin/scope and binding it was minted
+    /// for. `binding == None` matches ordinary plugin tokens (and scoped tokens
+    /// are minted with `Some`).
+    pub fn validate_plugin_token_for(
+        &mut self,
+        token: &str,
+        plugin: &str,
+        binding: Option<&str>,
+    ) -> bool {
         let Some(entry) = self.plugin_tokens.get(token) else {
             return false;
         };
-        if entry.plugin != plugin {
+        if entry.plugin != plugin || entry.binding.as_deref() != binding {
             return false;
         }
         if entry.expires <= Instant::now() {

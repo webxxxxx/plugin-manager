@@ -80,8 +80,13 @@ impl ApiFace {
             );
         }
         let scope = crate::manage::ui_scope(&app, &dep);
+        let Some(binding) =
+            crate::manage::ops::component::component_scope_binding(&self.config.paths, &app, &dep)
+        else {
+            return error_response(404, "not_found", "component is not resolvable");
+        };
         let token = match self.lan.lock() {
-            Ok(mut state) => state.issue_plugin_token(&scope),
+            Ok(mut state) => state.issue_plugin_token_for(&scope, Some(binding)),
             Err(_) => return error_response(500, "internal", "auth state unavailable"),
         };
         Response::json(

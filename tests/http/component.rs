@@ -155,6 +155,17 @@ fn install_component(
     for (path, data) in files {
         write_exec(&dir.join(path), data);
     }
+    fs::write(
+        dir.join("component-identity.json"),
+        serde_json::to_vec(&json!({
+            "id": id,
+            "version": version,
+            "platform": super::support::target(),
+            "sha256": sha,
+        }))
+        .expect("identity"),
+    )
+    .expect("write identity");
     dir
 }
 
@@ -791,6 +802,68 @@ fn component_ui_is_scoped_to_the_app_and_component_bridge() {
     let (_ws, ws_status, head) = ws_handshake(&address, &format!("{url}ws"), &[]);
     assert_eq!(ws_status, 101, "{head}");
 
+    // 作用域 id 不提供协议 3 raw 入口（组件 UI 只承诺 rpc/events/ws）。
+    let raw_scope = raw_request(&address, "GET", &format!("{url}raw"), "", b"");
+    assert_eq!(raw_scope.status, 404, "scoped raw must stay closed");
+
+    // 配置指纹切换后旧作用域 token 失效，新 token 打开的是新实例。
+    let put = request(
+        &address,
+        "PUT",
+        "/api/v1/apps/uiapp/components/svc-dep/config",
+        "text/plain",
+        b"ui-config-2\n",
+    );
+    assert_eq!(put.status, 200, "{:?}", put.body);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let echoed = call_capability(&address, "uiapp.svc-dep.echo", json!({"message": "cfg"}));
+        if echoed.body.to_string().contains("config=ui-config-2") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "component did not switch config");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let stale = raw_request(&address, "GET", &url, "", b"");
+    assert_eq!(
+        stale.status, 401,
+        "old token must not drive the new instance"
+    );
+    let fresh = request(
+        &address,
+        "POST",
+        "/api/v1/apps/uiapp/components/svc-dep/ui-token",
+        "",
+        b"",
+    );
+    assert_eq!(fresh.status, 200, "{:?}", fresh.body);
+    let fresh_url = fresh.body["url"].as_str().expect("fresh url").to_string();
+    let fresh_page = raw_request(&address, "GET", &fresh_url, "", b"");
+    assert_eq!(fresh_page.status, 200);
+    let fresh_rpc_path = format!("{fresh_url}rpc");
+    let fresh_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {"name": "echo", "arguments": {"message": "fresh"}}
+    }))
+    .expect("fresh rpc body");
+    let fresh_rpc = request(
+        &address,
+        "POST",
+        &fresh_rpc_path,
+        "application/json",
+        &fresh_body,
+    );
+    assert!(
+        fresh_rpc
+            .body
+            .to_string()
+            .contains("config=ui-config-2;message=fresh"),
+        "{:?}",
+        fresh_rpc.body
+    );
+
     // 独立挂载的普通插件 UI token 仍使用裸 id。
     let direct = request(
         &address,
@@ -1100,6 +1173,64 @@ fn component_logs_and_svcd_call_proxy_work() {
         "{}",
         String::from_utf8_lossy(&cli_logs.stdout)
     );
+
+    // 组件应用日志的 --follow 也会跟随组件实例日志文件。
+    let rows = component_rows(&address, "demoapp");
+    let instance = rows
+        .iter()
+        .find(|row| row["dep"] == "svc-dep")
+        .and_then(|row| row["instanceId"].as_str())
+        .expect("component instance id")
+        .to_string();
+    let log_path = sandbox.logs.join(format!("{}.log", instance));
+    struct KillChild(std::process::Child);
+    impl Drop for KillChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut command = std::process::Command::new(&sandbox.svc);
+    command
+        .args(["logs", "demoapp", "--follow"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    sandbox.env(&mut command);
+    let mut child = KillChild(command.spawn().expect("spawn svc logs follow"));
+    let stdout = child.0.stdout.take().expect("follow stdout");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match std::io::BufRead::read_line(&mut reader, &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if sender.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let first = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("initial component log line");
+    assert!(first.contains("startup-log"), "{first}");
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&log_path)
+        .expect("open component log");
+    std::io::Write::write_all(
+        &mut file,
+        b"2023-11-14T22:13:20.000Z INFO  svcd followed-line\n",
+    )
+    .expect("append component log");
+    let followed = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("followed component log line");
+    assert!(followed.contains("followed-line"), "{followed}");
+    drop(child);
 
     let core = call_capability(&address, "proxyapp.caller-dep.core", json!({}));
     assert_eq!(core.status, 200, "{:?}", core.body);

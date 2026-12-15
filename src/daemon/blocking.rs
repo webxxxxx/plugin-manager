@@ -155,10 +155,19 @@ impl Job {
                 };
                 if base == LogBase::Svcd {
                     if let Some(service_id) = file_base {
-                        if let Ok(Some(text)) = crate::manage::ops::component::tail_app_logs(
+                        match crate::manage::ops::component::tail_app_logs(
                             &config, service_id, lines, level,
                         ) {
-                            return rpc::ok(id, json!({ "text": text }));
+                            Ok(Some(text)) => return rpc::ok(id, json!({ "text": text })),
+                            Ok(None) => {}
+                            Err(error) => {
+                                return rpc::err_data(
+                                    id,
+                                    -32000,
+                                    &format!("cannot read log: {}", error),
+                                    Problem::Internal.error_data(),
+                                )
+                            }
                         }
                     }
                 }

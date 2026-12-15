@@ -36,12 +36,37 @@ pub(super) fn show_logs(
         };
     }
     let id = id.expect("parse_logs requires an id unless --all is set");
-    if !follow {
-        if let Ok(Some(merged)) =
-            crate::manage::ops::component::tail_app_logs(config, id, lines, level)
-        {
-            print!("{}", merged);
-            return EXIT_OK;
+    if !crate::manage::ops::component::app_instance_bases(config, id).is_empty() {
+        if follow {
+            let files = crate::manage::ops::component::app_log_files(config, id);
+            let mut seen = std::collections::HashMap::new();
+            if !files.is_empty() {
+                match crate::platform::log::merged_tail_files(&files, lines, level) {
+                    Ok(merged) => print!("{}", merged),
+                    Err(error) => {
+                        eprintln!("svc: cannot read logs for {}: {}", id, error);
+                        return EXIT_SERVICE_ERROR;
+                    }
+                }
+                for path in files {
+                    if let Ok(data) = std::fs::read(&path) {
+                        seen.insert(path, data);
+                    }
+                }
+            }
+            let _ = std::io::stdout().flush();
+            follow_app_logs(config, id, seen, level);
+        }
+        match crate::manage::ops::component::tail_app_logs(config, id, lines, level) {
+            Ok(Some(merged)) => {
+                print!("{}", merged);
+                return EXIT_OK;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("svc: cannot read logs for {}: {}", id, error);
+                return EXIT_SERVICE_ERROR;
+            }
         }
     }
     let path = log::log_file(&config.paths.logs_dir, id);
@@ -66,6 +91,51 @@ pub(super) fn show_logs(
         follow_log(&path, offset, level);
     }
     EXIT_OK
+}
+
+fn follow_app_logs(
+    config: &Config,
+    id: &str,
+    mut seen: std::collections::HashMap<std::path::PathBuf, Vec<u8>>,
+    level: Option<Level>,
+) -> ! {
+    let mut pending: std::collections::HashMap<std::path::PathBuf, Vec<u8>> =
+        std::collections::HashMap::new();
+    loop {
+        for path in crate::manage::ops::component::app_log_files(config, id) {
+            let Ok(data) = std::fs::read(&path) else {
+                seen.remove(&path);
+                pending.remove(&path);
+                continue;
+            };
+            let known = seen.entry(path.clone()).or_default();
+            if data.len() < known.len() || !data.starts_with(known) {
+                known.clear();
+                pending.remove(&path);
+            }
+            if data.len() > known.len() {
+                let newly = data[known.len()..].to_vec();
+                known.extend_from_slice(&newly);
+                pending
+                    .entry(path.clone())
+                    .or_default()
+                    .extend_from_slice(&newly);
+            }
+            let lines = pending.entry(path).or_default();
+            while let Some(position) = lines.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = lines.drain(..=position).collect();
+                let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+                if let Some(threshold) = level {
+                    if !log::keep(&text, threshold) {
+                        continue;
+                    }
+                }
+                println!("{}", text);
+                let _ = std::io::stdout().flush();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn follow_log(path: &Path, mut offset: u64, level: Option<Level>) -> ! {

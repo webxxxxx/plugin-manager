@@ -637,9 +637,24 @@ pub fn merged_tail(logs_dir: &Path, lines: usize, level: Option<Level>) -> io::R
             paths.push(path);
         }
     }
-    paths.sort();
+    merged_tail_files(&paths, lines, level)
+}
+
+/// Merge a specific set of log files by timestamp, keeping the newest `lines`
+/// lines in total. Missing or unreadable files are skipped, matching
+/// [`merged_tail`]; an empty path set yields an empty string.
+pub fn merged_tail_files(
+    paths: &[PathBuf],
+    lines: usize,
+    level: Option<Level>,
+) -> io::Result<String> {
+    if lines == 0 {
+        return Ok(String::new());
+    }
+    let mut sorted: Vec<&PathBuf> = paths.iter().collect();
+    sorted.sort();
     let mut rows: Vec<(String, usize, String)> = Vec::new();
-    for (file_index, path) in paths.iter().enumerate() {
+    for (file_index, path) in sorted.iter().enumerate() {
         let Ok(text) = tail(path, lines) else {
             continue;
         };
@@ -884,6 +899,29 @@ mod tests {
             dir.0.join("svcd.log"),
             "svcd keeps its own log file name"
         );
+    }
+
+    #[test]
+    fn merged_tail_files_sorts_by_time_and_caps_total_lines() {
+        let dir = TempDir::new();
+        let a = dir.0.join("a.log");
+        let b = dir.0.join("b.log");
+        fs::write(
+            &a,
+            "2023-11-14T22:13:20.000Z INFO old\n2023-11-14T22:13:30.000Z INFO a2\n",
+        )
+        .expect("write a");
+        fs::write(
+            &b,
+            "2023-11-14T22:13:25.000Z INFO b1\n2023-11-14T22:13:35.000Z INFO b2\n",
+        )
+        .expect("write b");
+        let out = merged_tail_files(&[b.clone(), a.clone()], 2, None).expect("merge");
+        assert_eq!(
+            out,
+            "2023-11-14T22:13:30.000Z INFO a2\n2023-11-14T22:13:35.000Z INFO b2\n"
+        );
+        assert!(merged_tail_files(&[], 5, None).unwrap().is_empty());
     }
 
     #[test]
