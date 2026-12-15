@@ -551,12 +551,14 @@ async function errorText(response) {
 // A refusal as both halves: the sentence to show, and the `error.data` a
 // dialog can act on. A body that is not JSON keeps the status only (#328).
 async function refusalOf(response) {
-  const refusal = { status: response.status, message: 'HTTP ' + response.status, data: null };
+  const refusal = { status: response.status, message: 'HTTP ' + response.status, data: null, code: null, path: null };
   try {
     const body = await response.json();
     if (body && body.error) {
       refusal.message = body.error.message || body.error.code || refusal.message;
       refusal.data = body.error.data || null;
+      refusal.code = body.error.code || null;
+      refusal.path = body.error.path || null;
     }
   } catch (_) {}
   return refusal;

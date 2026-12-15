@@ -1,0 +1,304 @@
+{
+  "description": "正常暂停：human 暂停 → 合法提交 → 完成；事件序列与暂停/终态视图。",
+  "flows": [
+    {
+      "contract": {},
+      "graph": {
+        "edges": [
+          {
+            "from": "ask",
+            "to": "done"
+          }
+        ],
+        "nodes": [
+          {
+            "form": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "ok": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "ok"
+                ],
+                "type": "object"
+              }
+            },
+            "id": "ask",
+            "kind": "human"
+          },
+          {
+            "id": "done",
+            "kind": "value",
+            "out": {
+              "ok": {
+                "$from": "/nodes/ask/out/ok"
+              }
+            }
+          }
+        ]
+      },
+      "id": "fixture.normal-pause",
+      "interface": {},
+      "ir": "flow/2.0",
+      "version": "1.0.0"
+    }
+  ],
+  "name": "normal-pause",
+  "runs": {
+    "run-1": {
+      "events": [
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {},
+            "flow": "fixture.normal-pause",
+            "params": {},
+            "version": "1.0.0"
+          },
+          "run_id": "run-1",
+          "seq": 1,
+          "type": "run.queued",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {}
+          },
+          "run_id": "run-1",
+          "seq": 2,
+          "type": "run.bound",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1",
+          "seq": 3,
+          "type": "run.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "admission": {
+              "admitted": true,
+              "edges": {},
+              "mode": "all"
+            },
+            "attempt": 1,
+            "node": "ask"
+          },
+          "run_id": "run-1",
+          "seq": 4,
+          "type": "node.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "form": {
+              "additionalProperties": false,
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            },
+            "node": "ask",
+            "reason": "wait_input",
+            "wait_id": "ask#1"
+          },
+          "run_id": "run-1",
+          "seq": 5,
+          "type": "run.paused",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "attempt": 1,
+            "cached": false,
+            "node": "ask",
+            "output": {
+              "ok": true
+            }
+          },
+          "run_id": "run-1",
+          "seq": 6,
+          "type": "node.succeeded",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1",
+          "seq": 7,
+          "type": "run.resumed",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "admission": {
+              "admitted": true,
+              "edges": {
+                "ask->done": {
+                  "armed": true,
+                  "on_match": true,
+                  "when_match": true
+                }
+              },
+              "mode": "all"
+            },
+            "attempt": 1,
+            "node": "done"
+          },
+          "run_id": "run-1",
+          "seq": 8,
+          "type": "node.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "attempt": 1,
+            "cached": false,
+            "node": "done",
+            "output": {
+              "ok": true
+            }
+          },
+          "run_id": "run-1",
+          "seq": 9,
+          "type": "node.succeeded",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "output": {
+              "ok": true
+            }
+          },
+          "run_id": "run-1",
+          "seq": 10,
+          "type": "run.succeeded",
+          "v": 1
+        }
+      ],
+      "flow": "fixture.normal-pause",
+      "views": {
+        "final": {
+          "bindings": {},
+          "closed_waits": [
+            "ask#1"
+          ],
+          "finished_at": "2026-12-16T00:00:00.000Z",
+          "flow": "fixture.normal-pause",
+          "last_seq": 10,
+          "nodes": {
+            "ask": {
+              "attempts": 1,
+              "finished_at": "2026-12-16T00:00:00.000Z",
+              "preview": "{\"ok\":true}",
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "succeeded"
+            },
+            "done": {
+              "attempts": 1,
+              "finished_at": "2026-12-16T00:00:00.000Z",
+              "preview": "{\"ok\":true}",
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "succeeded"
+            }
+          },
+          "params": {},
+          "partial": false,
+          "preview": "{\"ok\":true}",
+          "queued_at": "2026-12-16T00:00:00.000Z",
+          "requested_bindings": {},
+          "run_id": "run-1",
+          "started_at": "2026-12-16T00:00:00.000Z",
+          "status": "succeeded",
+          "version": "1.0.0"
+        },
+        "paused": {
+          "bindings": {},
+          "flow": "fixture.normal-pause",
+          "form": {
+            "additionalProperties": false,
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "last_seq": 5,
+          "nodes": {
+            "ask": {
+              "attempts": 1,
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "started"
+            }
+          },
+          "params": {},
+          "partial": false,
+          "pause_node": "ask",
+          "pause_reason": "wait_input",
+          "queued_at": "2026-12-16T00:00:00.000Z",
+          "requested_bindings": {},
+          "run_id": "run-1",
+          "started_at": "2026-12-16T00:00:00.000Z",
+          "status": "paused",
+          "version": "1.0.0",
+          "wait_id": "ask#1"
+        }
+      }
+    }
+  },
+  "sandbox": "default",
+  "start": {
+    "bindings": {},
+    "flow": "fixture.normal-pause"
+  },
+  "steps": [
+    {
+      "kind": "wait",
+      "reason": "wait_input",
+      "status": "paused",
+      "view": "paused"
+    },
+    {
+      "body": {
+        "values": {
+          "ok": true
+        },
+        "wait_id": "ask#1"
+      },
+      "expect": {
+        "body": {
+          "accepted": true,
+          "run_id": "run-1"
+        },
+        "status": 202
+      },
+      "kind": "post",
+      "path": "/api/v1/runs/{run}/submit"
+    },
+    {
+      "kind": "wait",
+      "status": "succeeded",
+      "view": "final"
+    }
+  ]
+}

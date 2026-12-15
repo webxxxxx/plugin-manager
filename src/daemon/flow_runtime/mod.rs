@@ -16,6 +16,7 @@ mod host;
 mod log;
 mod recovery;
 mod runs;
+mod waits;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -57,6 +58,7 @@ use host::HostRequest;
 use worker::{Command, RunSpec};
 
 pub(in crate::daemon) use control::{ControlCall, ControlWaiter};
+pub use waits::WaitOutcome;
 
 /// `GET /api/v1/runs` 默认一页多少条。
 pub const RUNS_PAGE: usize = 50;
@@ -96,7 +98,7 @@ pub struct StartRequest {
     pub input: Option<Value>,
     /// 调用方给的原参数；缺省全部用 `contract.params` 的默认值。
     pub params: Option<Value>,
-    /// 原始 `uses → provider` JSON；触发器由 registry 唯一确定后序列化进来。
+    /// 原始 `uses → provider` JSON；固定 bindings 的 flow 可以传 `Value::Null`。
     pub bindings: Value,
     pub trigger: Option<Value>,
 }
@@ -293,8 +295,36 @@ impl FlowRuntime {
         if !issues.is_empty() {
             return Err(StartError::Invalid(describe_issues(&issues)));
         }
-        let bindings = Bindings::parse(&request.bindings)
-            .map_err(|error| StartError::Invalid(format!("bindings 不合法：{}", error.detail)))?;
+        let mut request = request;
+        let fixed = doc.bindings.clone();
+        let supplied = match &request.bindings {
+            Value::Null => None,
+            value => Some(Bindings::parse(value).map_err(|error| {
+                StartError::Invalid(format!("bindings 不合法：{}", error.detail))
+            })?),
+        };
+        let bindings = match (fixed, supplied) {
+            (Some(fixed), None) => fixed,
+            (Some(fixed), Some(supplied)) if supplied.0.is_empty() => fixed,
+            (Some(_), Some(_)) => {
+                return Err(StartError::Invalid(format!(
+                    "flow {} 的 bindings 已随定义固定，起 run 时不能再指定",
+                    doc.id
+                )))
+            }
+            (None, Some(supplied)) => supplied,
+            (None, None) => {
+                return Err(StartError::Invalid(
+                    "bindings is required: uses -> provider".to_string(),
+                ))
+            }
+        };
+        // 固定 bindings 的 flow 把最终绑定写进 `run.queued`（requested_bindings），
+        // 普通 flow 保持调用方原样 JSON。
+        if doc.bindings.is_some() {
+            request.bindings = serde_json::to_value(&bindings)
+                .map_err(|error| StartError::Invalid(error.to_string()))?;
+        }
         let requirements = binding::requirements(&doc);
         // 显式绑定：每条 `uses` 都必须有 provider，不猜默认。空对象只在文档
         // 没有任何外部调用（例如纯 human 流程）时成立。
@@ -544,19 +574,23 @@ impl FlowRuntime {
     /// [`FlowRuntime::start_doc`]——与 `POST /runs` 同一条校验/起跑路径。
     /// 并发到顶、绑定歧义、文档失效都只记一条 warn 并跳过本次触发。
     fn start_trigger(&mut self, host: &Supervisor, doc: &FlowDoc, schedule: &TriggerPlan) {
-        let bindings = match bindings_for_trigger(&host.registry, doc) {
-            Ok(bindings) => bindings,
-            Err(detail) => {
-                self.skip_trigger(&doc.id, &schedule.id, Level::Warn, &detail);
-                return;
-            }
-        };
-        let bindings = match serde_json::to_value(&bindings) {
-            Ok(value) => value,
-            Err(error) => {
-                let detail = format!("bindings 序列化失败：{error}");
-                self.skip_trigger(&doc.id, &schedule.id, Level::Warn, &detail);
-                return;
+        let bindings = if doc.bindings.is_some() {
+            // 固定 bindings 随定义，不按 registry 唯一候选重猜。
+            json!({})
+        } else {
+            match bindings_for_trigger(&host.registry, doc) {
+                Ok(bindings) => match serde_json::to_value(&bindings) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let detail = format!("bindings 序列化失败：{error}");
+                        self.skip_trigger(&doc.id, &schedule.id, Level::Warn, &detail);
+                        return;
+                    }
+                },
+                Err(detail) => {
+                    self.skip_trigger(&doc.id, &schedule.id, Level::Warn, &detail);
+                    return;
+                }
             }
         };
         let request = StartRequest {
@@ -617,22 +651,6 @@ impl FlowRuntime {
         self.projected(run)
     }
 
-    /// `flow.runs.input`：起跑时留下的完整输入（`run.queued` 的原样投影）。
-    /// 未知 run 返回 `None`，由 HTTP 层投影成 404。
-    pub fn input(&self, run: &str) -> Option<Value> {
-        let view = self.view(run)?;
-        Some(json!({
-            "run_id": view.run_id,
-            "flow": view.flow,
-            "version": view.version,
-            "input": view.input,
-            "params": view.params,
-            "bindings": view.bindings,
-            "requested_bindings": view.requested_bindings,
-            "trigger": view.trigger,
-        }))
-    }
-
     /// roster：active + 已结束，按 run id 倒序（id 以毫秒时间戳开头）。
     ///
     /// 列表是 roster：只带状态、暂停元数据、触发器与 blob 引用，不带节点表、
@@ -668,43 +686,6 @@ impl FlowRuntime {
         }
         rows.truncate(limit);
         rows
-    }
-
-    pub fn submit(&mut self, run: &str, wait_id: &str, values: Value) -> Result<(), ControlError> {
-        self.deliver(
-            run,
-            |view| awaiting(view, run, wait_id),
-            Command::Submit {
-                wait_id: wait_id.to_string(),
-                values,
-            },
-        )
-    }
-
-    pub fn approve(&mut self, run: &str, wait_id: &str) -> Result<(), ControlError> {
-        self.deliver(
-            run,
-            |view| awaiting(view, run, wait_id),
-            Command::Approve {
-                wait_id: wait_id.to_string(),
-            },
-        )
-    }
-
-    pub fn signal(
-        &mut self,
-        run: &str,
-        wait_id: &str,
-        payload: Option<Value>,
-    ) -> Result<(), ControlError> {
-        self.deliver(
-            run,
-            |view| awaiting(view, run, wait_id),
-            Command::Signal {
-                wait_id: wait_id.to_string(),
-                payload,
-            },
-        )
     }
 
     pub fn recover_node(
@@ -1141,23 +1122,14 @@ fn bindings_for_trigger(registry: &Registry, doc: &FlowDoc) -> Result<Bindings, 
     Ok(Bindings(bindings))
 }
 
-fn awaiting(view: &RunView, run: &str, wait_id: &str) -> Result<(), ControlError> {
-    match view.status {
-        RunStatus::Paused if view.wait_id.as_deref() == Some(wait_id) => Ok(()),
-        RunStatus::Paused => Err(ControlError::StaleWait(run.to_string())),
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
-            Err(ControlError::Finished(run.to_string()))
-        }
-        _ => Err(ControlError::NotPaused(run.to_string())),
-    }
-}
-
 fn lock(view: &Mutex<RunView>) -> std::sync::MutexGuard<'_, RunView> {
     view.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 #[cfg(test)]
 mod edge_tests;
+#[cfg(test)]
+mod fixed_bindings_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]

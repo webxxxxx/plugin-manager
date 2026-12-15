@@ -46,7 +46,8 @@ pub(crate) enum FlowCommand {
     DefValidate {
         definition: Value,
     },
-    /// 起一条 run；`bindings` 必填但可为空对象（文档没有外部调用时）。
+    /// 起一条 run；普通 flow 的 `bindings` 必填但可为空对象，固定 bindings 的
+    /// 应用 flow 可以省略（缺省用 `Value::Null` 表示未指定）。
     RunsStart {
         flow: String,
         version: Option<String>,
@@ -108,6 +109,10 @@ pub(crate) enum FlowCommand {
     },
     /// 一条 run 的完整输入投影（`flow.runs.input`）。
     RunInput {
+        id: String,
+    },
+    /// 一条 run 的起跑文档快照与 revision（`flow.runs.definition`）。
+    RunDefinition {
         id: String,
     },
     /// 清空已结束 run 的运行数据；`flow` 缺省表示全部 flow。
@@ -200,12 +205,13 @@ pub(crate) fn parse(
                 version: optional_string(params, "version"),
                 input: params.get("input").cloned(),
                 params: params.get("params").cloned(),
-                bindings: required_object(
+                bindings: optional_object(
                     rpc_id.clone(),
                     params,
                     "bindings",
-                    "flow.runs.start requires bindings (uses -> provider)",
-                )?,
+                    "flow.runs.start bindings must be an object",
+                )?
+                .unwrap_or(Value::Null),
                 trigger: params.get("trigger").cloned(),
             }))
         }
@@ -301,6 +307,9 @@ pub(crate) fn parse(
         })),
         "flow.runs.input" => Ok(v4(FlowCommand::RunInput {
             id: required_string(id, params, "id", "flow.runs.input requires id")?,
+        })),
+        "flow.runs.definition" => Ok(v4(FlowCommand::RunDefinition {
+            id: required_string(id, params, "id", "flow.runs.definition requires id")?,
         })),
         "flow.runs.clear" => Ok(v4(FlowCommand::RunsClear {
             flow: optional_string(params, "flow"),

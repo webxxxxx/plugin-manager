@@ -1,0 +1,372 @@
+{
+  "description": "非法 human / signal 提交同步返回 400 + {code, path, message}，事件不前进。",
+  "flows": [
+    {
+      "contract": {},
+      "graph": {
+        "edges": [
+          {
+            "from": "ask",
+            "to": "confirm"
+          }
+        ],
+        "nodes": [
+          {
+            "form": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "ok": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "ok"
+                ],
+                "type": "object"
+              }
+            },
+            "id": "ask",
+            "kind": "human"
+          },
+          {
+            "for": {
+              "signal": "go"
+            },
+            "form": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "answer": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "answer"
+                ],
+                "type": "object"
+              }
+            },
+            "id": "confirm",
+            "kind": "wait"
+          }
+        ]
+      },
+      "id": "fixture.invalid-submit",
+      "interface": {},
+      "ir": "flow/2.0",
+      "version": "1.0.0"
+    }
+  ],
+  "name": "invalid-submit",
+  "runs": {
+    "run-1": {
+      "events": [
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {},
+            "flow": "fixture.invalid-submit",
+            "params": {},
+            "version": "1.0.0"
+          },
+          "run_id": "run-1",
+          "seq": 1,
+          "type": "run.queued",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {}
+          },
+          "run_id": "run-1",
+          "seq": 2,
+          "type": "run.bound",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1",
+          "seq": 3,
+          "type": "run.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "admission": {
+              "admitted": true,
+              "edges": {},
+              "mode": "all"
+            },
+            "attempt": 1,
+            "node": "ask"
+          },
+          "run_id": "run-1",
+          "seq": 4,
+          "type": "node.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "form": {
+              "additionalProperties": false,
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            },
+            "node": "ask",
+            "reason": "wait_input",
+            "wait_id": "ask#1"
+          },
+          "run_id": "run-1",
+          "seq": 5,
+          "type": "run.paused",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "attempt": 1,
+            "cached": false,
+            "node": "ask",
+            "output": {
+              "ok": true
+            }
+          },
+          "run_id": "run-1",
+          "seq": 6,
+          "type": "node.succeeded",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1",
+          "seq": 7,
+          "type": "run.resumed",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "admission": {
+              "admitted": true,
+              "edges": {
+                "ask->confirm": {
+                  "armed": true,
+                  "on_match": true,
+                  "when_match": true
+                }
+              },
+              "mode": "all"
+            },
+            "attempt": 1,
+            "node": "confirm"
+          },
+          "run_id": "run-1",
+          "seq": 8,
+          "type": "node.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "form": {
+              "additionalProperties": false,
+              "properties": {
+                "answer": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "answer"
+              ],
+              "type": "object"
+            },
+            "node": "confirm",
+            "reason": "wait",
+            "signal": "go",
+            "wait_id": "confirm#1"
+          },
+          "run_id": "run-1",
+          "seq": 9,
+          "type": "run.paused",
+          "v": 1
+        }
+      ],
+      "flow": "fixture.invalid-submit",
+      "views": {
+        "human_paused": {
+          "bindings": {},
+          "flow": "fixture.invalid-submit",
+          "form": {
+            "additionalProperties": false,
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "last_seq": 5,
+          "nodes": {
+            "ask": {
+              "attempts": 1,
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "started"
+            }
+          },
+          "params": {},
+          "partial": false,
+          "pause_node": "ask",
+          "pause_reason": "wait_input",
+          "queued_at": "2026-12-16T00:00:00.000Z",
+          "requested_bindings": {},
+          "run_id": "run-1",
+          "started_at": "2026-12-16T00:00:00.000Z",
+          "status": "paused",
+          "version": "1.0.0",
+          "wait_id": "ask#1"
+        },
+        "wait_paused": {
+          "bindings": {},
+          "closed_waits": [
+            "ask#1"
+          ],
+          "flow": "fixture.invalid-submit",
+          "form": {
+            "additionalProperties": false,
+            "properties": {
+              "answer": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "answer"
+            ],
+            "type": "object"
+          },
+          "last_seq": 9,
+          "nodes": {
+            "ask": {
+              "attempts": 1,
+              "finished_at": "2026-12-16T00:00:00.000Z",
+              "preview": "{\"ok\":true}",
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "succeeded"
+            },
+            "confirm": {
+              "attempts": 1,
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "started"
+            }
+          },
+          "params": {},
+          "partial": false,
+          "pause_node": "confirm",
+          "pause_reason": "wait",
+          "queued_at": "2026-12-16T00:00:00.000Z",
+          "requested_bindings": {},
+          "run_id": "run-1",
+          "signal": "go",
+          "started_at": "2026-12-16T00:00:00.000Z",
+          "status": "paused",
+          "version": "1.0.0",
+          "wait_id": "confirm#1"
+        }
+      }
+    }
+  },
+  "sandbox": "default",
+  "start": {
+    "bindings": {},
+    "flow": "fixture.invalid-submit"
+  },
+  "steps": [
+    {
+      "kind": "wait",
+      "reason": "wait_input",
+      "status": "paused",
+      "view": "human_paused"
+    },
+    {
+      "body": {
+        "values": {
+          "ok": "yes"
+        },
+        "wait_id": "ask#1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_input",
+          "message": "类型必须是 \"boolean\"",
+          "path": "/ok"
+        },
+        "status": 400
+      },
+      "kind": "post",
+      "path": "/api/v1/runs/{run}/submit"
+    },
+    {
+      "kind": "expect_view",
+      "view": "human_paused"
+    },
+    {
+      "body": {
+        "values": {
+          "ok": true
+        },
+        "wait_id": "ask#1"
+      },
+      "expect": {
+        "body": {
+          "accepted": true,
+          "run_id": "run-1"
+        },
+        "status": 202
+      },
+      "kind": "post",
+      "path": "/api/v1/runs/{run}/submit"
+    },
+    {
+      "kind": "wait",
+      "reason": "wait",
+      "status": "paused",
+      "view": "wait_paused"
+    },
+    {
+      "body": {
+        "payload": {},
+        "wait_id": "confirm#1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_input",
+          "message": "必填",
+          "path": "/answer"
+        },
+        "status": 400
+      },
+      "kind": "post",
+      "path": "/api/v1/runs/{run}/signal"
+    },
+    {
+      "kind": "expect_view",
+      "view": "wait_paused"
+    }
+  ]
+}

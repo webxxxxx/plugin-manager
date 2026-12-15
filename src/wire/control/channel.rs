@@ -151,15 +151,46 @@ impl Endpoint {
     /// admin. Unknown methods fail closed onto the admin endpoint.
     pub fn for_method(method: &str) -> Endpoint {
         match method {
-            "svcd.ping" | "svcd.compat" | "svcd.reload" | "registry.tools" | "tools/list"
-            | "registry.version" | "registry.call" | "tools/call" | "svc.list" | "services"
-            | "svc.status" | "svc.start" | "svc.stop" | "svc.restart" | "svc.reload"
-            | "svc.logs" | "plugin.where" | "plugin.config" | "app.components" | "auth.status"
-            | "flow.defs" | "flow.def" | "flow.def.validate" | "flow.targets" | "flow.descriptors"
-            | "flow.logs" | "flow.runs.start" | "flow.runs.list" | "flow.runs.get"
-            | "flow.runs.input" | "flow.runs.submit" | "flow.runs.approve" | "flow.runs.signal"
-            | "flow.runs.recover" | "flow.runs.retry" | "flow.runs.cancel" | "flow.runs.pause"
-            | "flow.runs.continue" | "flow.runs.compact" => Endpoint::User,
+            "svcd.ping"
+            | "svcd.compat"
+            | "svcd.reload"
+            | "registry.tools"
+            | "tools/list"
+            | "registry.version"
+            | "registry.call"
+            | "tools/call"
+            | "svc.list"
+            | "services"
+            | "svc.status"
+            | "svc.start"
+            | "svc.stop"
+            | "svc.restart"
+            | "svc.reload"
+            | "svc.logs"
+            | "plugin.where"
+            | "plugin.config"
+            | "app.components"
+            | "auth.status"
+            | "flow.defs"
+            | "flow.def"
+            | "flow.def.validate"
+            | "flow.targets"
+            | "flow.descriptors"
+            | "flow.logs"
+            | "flow.runs.start"
+            | "flow.runs.list"
+            | "flow.runs.get"
+            | "flow.runs.input"
+            | "flow.runs.definition"
+            | "flow.runs.submit"
+            | "flow.runs.approve"
+            | "flow.runs.signal"
+            | "flow.runs.recover"
+            | "flow.runs.retry"
+            | "flow.runs.cancel"
+            | "flow.runs.pause"
+            | "flow.runs.continue"
+            | "flow.runs.compact" => Endpoint::User,
             _ => Endpoint::Admin,
         }
     }
@@ -573,6 +604,7 @@ mod tests {
             "flow.descriptors",
             "flow.runs.start",
             "flow.runs.list",
+            "flow.runs.definition",
         ] {
             assert_eq!(Endpoint::for_method(method), Endpoint::User, "{method}");
         }

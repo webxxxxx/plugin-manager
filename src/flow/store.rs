@@ -490,7 +490,7 @@ fn valid_id_or_error(id: &str) -> Result<(), StoreError> {
 }
 
 /// 文件内容哈希（十六进制 SHA-256）。同内容同版本，与 mtime 无关。
-fn revision(bytes: &[u8]) -> String {
+pub(crate) fn revision(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {

@@ -158,7 +158,7 @@ fn install_component(
     dir
 }
 
-fn write_app(sandbox: &Sandbox, app: &str, components: &[(&str, &str, &str, &str)]) {
+pub(super) fn write_app(sandbox: &Sandbox, app: &str, components: &[(&str, &str, &str, &str)]) {
     let dir = sandbox.data.join("plugins").join(app).join("1.0.0");
     fs::create_dir_all(&dir).expect("app dir");
     let refs: Vec<Value> = components
@@ -194,7 +194,7 @@ fn write_app(sandbox: &Sandbox, app: &str, components: &[(&str, &str, &str, &str
     .expect("current");
 }
 
-fn install_svc_component(sandbox: &Sandbox, version: &str, sha: &str, config: &str) {
+pub(super) fn install_svc_component(sandbox: &Sandbox, version: &str, sha: &str, config: &str) {
     let (name, data) = protocol_agent();
     let exec_path = format!("payload/bin/{}", name);
     let mut m = manifest("svc-dep", version, &exec_path);
@@ -301,7 +301,7 @@ fn component_rows(address: &str, app: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn wait_component_state(address: &str, app: &str, dep: &str, state: &str) {
+pub(super) fn wait_component_state(address: &str, app: &str, dep: &str, state: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(row) = component_rows(address, app)

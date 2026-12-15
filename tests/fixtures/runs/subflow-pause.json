@@ -1,0 +1,303 @@
+{
+  "description": "子 flow 暂停：父视图带 child_run / child_wait_id 与子表单，子 run 独立投影。",
+  "flows": [
+    {
+      "contract": {},
+      "graph": {
+        "edges": [],
+        "nodes": [
+          {
+            "form": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "ok": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "ok"
+                ],
+                "type": "object"
+              }
+            },
+            "id": "ask",
+            "kind": "human"
+          }
+        ]
+      },
+      "id": "child",
+      "interface": {},
+      "ir": "flow/2.0",
+      "version": "1.0.0"
+    },
+    {
+      "contract": {},
+      "graph": {
+        "edges": [],
+        "nodes": [
+          {
+            "flow": "child",
+            "id": "s",
+            "kind": "subflow"
+          }
+        ]
+      },
+      "id": "fixture.subflow",
+      "interface": {},
+      "ir": "flow/2.0",
+      "version": "1.0.0"
+    }
+  ],
+  "name": "subflow-pause",
+  "runs": {
+    "run-1": {
+      "events": [
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {},
+            "flow": "fixture.subflow",
+            "params": {},
+            "version": "1.0.0"
+          },
+          "run_id": "run-1",
+          "seq": 1,
+          "type": "run.queued",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {}
+          },
+          "run_id": "run-1",
+          "seq": 2,
+          "type": "run.bound",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1",
+          "seq": 3,
+          "type": "run.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "admission": {
+              "admitted": true,
+              "edges": {},
+              "mode": "all"
+            },
+            "attempt": 1,
+            "input": {},
+            "node": "s"
+          },
+          "run_id": "run-1",
+          "seq": 4,
+          "type": "node.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "child_run": "run-1.s.1.child",
+            "child_wait_id": "ask#1",
+            "form": {
+              "additionalProperties": false,
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            },
+            "node": "s",
+            "reason": "wait_input",
+            "wait_id": "run-1.s.1.child#ask#1"
+          },
+          "run_id": "run-1",
+          "seq": 5,
+          "type": "run.paused",
+          "v": 1
+        }
+      ],
+      "flow": "fixture.subflow",
+      "views": {
+        "paused": {
+          "bindings": {},
+          "child_run": "run-1.s.1.child",
+          "child_wait_id": "ask#1",
+          "flow": "fixture.subflow",
+          "form": {
+            "additionalProperties": false,
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "last_seq": 5,
+          "nodes": {
+            "s": {
+              "attempts": 1,
+              "input": {},
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "started"
+            }
+          },
+          "params": {},
+          "partial": false,
+          "pause_node": "s",
+          "pause_reason": "wait_input",
+          "queued_at": "2026-12-16T00:00:00.000Z",
+          "requested_bindings": {},
+          "run_id": "run-1",
+          "started_at": "2026-12-16T00:00:00.000Z",
+          "status": "paused",
+          "version": "1.0.0",
+          "wait_id": "run-1.s.1.child#ask#1"
+        }
+      }
+    },
+    "run-1.s.1.child": {
+      "events": [
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "flow": "child",
+            "input": {},
+            "params": {},
+            "parent": "run-1",
+            "version": "1.0.0"
+          },
+          "run_id": "run-1.s.1.child",
+          "seq": 1,
+          "type": "run.queued",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "bindings": {}
+          },
+          "run_id": "run-1.s.1.child",
+          "seq": 2,
+          "type": "run.bound",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1.s.1.child",
+          "seq": 3,
+          "type": "run.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "admission": {
+              "admitted": true,
+              "edges": {},
+              "mode": "all"
+            },
+            "attempt": 1,
+            "node": "ask"
+          },
+          "run_id": "run-1.s.1.child",
+          "seq": 4,
+          "type": "node.started",
+          "v": 1
+        },
+        {
+          "at": "2026-12-16T00:00:00.000Z",
+          "payload": {
+            "form": {
+              "additionalProperties": false,
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            },
+            "node": "ask",
+            "reason": "wait_input",
+            "wait_id": "ask#1"
+          },
+          "run_id": "run-1.s.1.child",
+          "seq": 5,
+          "type": "run.paused",
+          "v": 1
+        }
+      ],
+      "flow": "child",
+      "views": {
+        "paused": {
+          "bindings": {},
+          "flow": "child",
+          "form": {
+            "additionalProperties": false,
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "input": {},
+          "last_seq": 5,
+          "nodes": {
+            "ask": {
+              "attempts": 1,
+              "started_at": "2026-12-16T00:00:00.000Z",
+              "state": "started"
+            }
+          },
+          "params": {},
+          "partial": false,
+          "pause_node": "ask",
+          "pause_reason": "wait_input",
+          "queued_at": "2026-12-16T00:00:00.000Z",
+          "run_id": "run-1.s.1.child",
+          "started_at": "2026-12-16T00:00:00.000Z",
+          "status": "paused",
+          "version": "1.0.0",
+          "wait_id": "ask#1"
+        }
+      }
+    }
+  },
+  "sandbox": "default",
+  "start": {
+    "bindings": {},
+    "flow": "fixture.subflow"
+  },
+  "steps": [
+    {
+      "kind": "wait",
+      "reason": "wait_input",
+      "status": "paused",
+      "view": "paused"
+    },
+    {
+      "kind": "fetch_child",
+      "view": "paused"
+    }
+  ]
+}

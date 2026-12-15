@@ -1,6 +1,9 @@
 //! `flow/2.0` 的文档模型。
 //!
 //! 只放 IR 的静态形状：不读 registry、不解析 provider、不执行。
+//!
+//! 顶层 `bindings` 是可选的定义自带固定绑定（应用 flow；#953），只做形状
+//! 校验，provider 是否存在仍由起跑路径解析。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,6 +12,8 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
+
+use super::binding::Bindings;
 
 pub const IR_VERSION: &str = "flow/2.0";
 
@@ -29,6 +34,10 @@ pub struct FlowDoc {
     pub extensions: BTreeMap<String, Value>,
     #[serde(default)]
     pub requires: Vec<String>,
+    /// 定义自带的固定 `uses → provider` 绑定（应用 flow 用）：声明后起 run
+    /// 不再接受客户端另行指定；普通 flow 不写这个字段，维持显式绑定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bindings: Option<Bindings>,
     #[serde(default)]
     pub layout: Option<Value>,
 }

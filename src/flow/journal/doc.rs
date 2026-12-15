@@ -56,6 +56,12 @@ impl JournalStore {
     /// 存在但读不成文档返回 `Err`——损坏必须 fail closed，不能当「没有快照」
     /// 静默退回当前定义（ADR-0065 §3）。
     pub fn get_doc(&self, run: &str) -> Result<Option<FlowDoc>, Error> {
+        Ok(self.get_doc_snapshot(run)?.map(|(doc, _revision)| doc))
+    }
+
+    /// 读回 run 的文档快照与它文件字节的 revision（与 flow 定义同一套
+    /// 内容哈希）；对外只读快照用，快照不变则 revision 不变。
+    pub fn get_doc_snapshot(&self, run: &str) -> Result<Option<(FlowDoc, String)>, Error> {
         valid_run_id(run)?;
         let path = self.doc_path(run);
         let bytes = match fs::read(&path) {
@@ -63,12 +69,13 @@ impl JournalStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        let revision = crate::flow::store::revision(&bytes);
         let value: Value = serde_json::from_slice(&bytes).map_err(|error| Error::Doc {
             path: path.clone(),
             detail: error.to_string(),
         })?;
         crate::flow::validate::parse(value)
-            .map(Some)
+            .map(|doc| Some((doc, revision)))
             .map_err(|issues| Error::Doc {
                 path,
                 detail: format!("文档校验失败（{} 个 issue）", issues.len()),

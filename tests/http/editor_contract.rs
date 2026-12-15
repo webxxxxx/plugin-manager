@@ -427,7 +427,11 @@ fn explicit_wait_form_is_carried_and_validates_the_signal_payload() {
         "signal",
         &json!({"wait_id": wait_id, "payload": {}}),
     );
-    assert_eq!(invalid.status, 202, "{}", invalid.body);
+    assert_eq!(invalid.status, 400, "{}", invalid.body);
+    assert_eq!(invalid.body["error"]["code"], json!("invalid_input"));
+    assert_eq!(invalid.body["error"]["path"], json!("/answer"));
+    let still = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
+    assert_eq!(still.body["status"], json!("paused"));
     let valid = post_wait_action(
         &address,
         &run,
