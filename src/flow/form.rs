@@ -54,19 +54,50 @@ const TYPES: &[&str] = &[
     "string", "number", "integer", "boolean", "object", "array", "null",
 ];
 
-/// 检查整棵 schema 只使用子集内的关键字；run 起点调用，失败就拒绝 run。
-pub fn supported(schema: &Value) -> Result<(), String> {
+/// schema 不在共享表单子集里时给出的定位：`path` 是相对 schema 根的 JSON
+/// Pointer（根节点的形状错误为空串），`detail` 是给人看的原因。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaError {
+    pub path: String,
+    pub detail: String,
+}
+
+impl SchemaError {
+    fn at(path: impl Into<String>, detail: impl Into<String>) -> SchemaError {
+        SchemaError {
+            path: path.into(),
+            detail: detail.into(),
+        }
+    }
+
+    pub fn message(&self) -> String {
+        if self.path.is_empty() {
+            self.detail.clone()
+        } else {
+            format!("{}：{}", self.path, self.detail)
+        }
+    }
+}
+
+/// 检查整棵 schema 只使用共享表单子集；flow 校验与 run 起点共用这一份。
+pub fn check_schema(schema: &Value) -> Result<(), SchemaError> {
     check_supported(schema, "")
 }
 
-fn check_supported(schema: &Value, path: &str) -> Result<(), String> {
+/// 检查整棵 schema 只使用子集内的关键字；run 起点调用，失败就拒绝 run。
+pub fn supported(schema: &Value) -> Result<(), String> {
+    check_schema(schema).map_err(|error| error.message())
+}
+
+fn check_supported(schema: &Value, path: &str) -> Result<(), SchemaError> {
     let Some(map) = schema.as_object() else {
-        return Err(format!("{path} 必须是 JSON Schema 对象"));
+        return Err(SchemaError::at(path, "form.schema 必须是 JSON Schema 对象"));
     };
     for key in map.keys() {
         if !ASSERTIONS.contains(&key.as_str()) && !ANNOTATIONS.contains(&key.as_str()) {
-            return Err(format!(
-                "{path}/{key} 不在支持的 JSON Schema 子集里（P3 只校验 type/enum/const/required/properties/items 与长度/范围）"
+            return Err(SchemaError::at(
+                format!("{path}/{key}"),
+                "不在共享表单 schema 子集里（支持 type/enum/const/required/properties/items 与长度/范围）",
             ));
         }
     }
@@ -75,18 +106,30 @@ fn check_supported(schema: &Value, path: &str) -> Result<(), String> {
     }
     if let Some(required) = map.get("required") {
         let Some(names) = required.as_array() else {
-            return Err(format!("{path}/required 必须是数组"));
+            return Err(SchemaError::at(
+                format!("{path}/required"),
+                "required 必须是数组",
+            ));
         };
         if names.iter().any(|name| !name.is_string()) {
-            return Err(format!("{path}/required 只能包含字符串"));
+            return Err(SchemaError::at(
+                format!("{path}/required"),
+                "required 只能包含字符串",
+            ));
+        }
+    }
+    if let Some(options) = map.get("enum") {
+        if !options.is_array() {
+            return Err(SchemaError::at(format!("{path}/enum"), "enum 必须是数组"));
         }
     }
     match map.get("additionalProperties") {
         None => {}
         Some(Value::Bool(_)) => {}
         Some(_) => {
-            return Err(format!(
-                "{path}/additionalProperties 只支持布尔；schema 形式不在子集里"
+            return Err(SchemaError::at(
+                format!("{path}/additionalProperties"),
+                "additionalProperties 只支持布尔；schema 形式不在子集里",
             ))
         }
     }
@@ -96,7 +139,10 @@ fn check_supported(schema: &Value, path: &str) -> Result<(), String> {
         }
     } else if let Some(properties) = map.get("properties") {
         if !properties.is_object() {
-            return Err(format!("{path}/properties 必须是对象"));
+            return Err(SchemaError::at(
+                format!("{path}/properties"),
+                "properties 必须是对象",
+            ));
         }
     }
     if let Some(items) = map.get("items") {
@@ -112,34 +158,38 @@ fn check_supported(schema: &Value, path: &str) -> Result<(), String> {
     ] {
         if let Some(limit) = map.get(key) {
             if !limit.is_number() {
-                return Err(format!("{path}/{key} 必须是数字"));
+                return Err(SchemaError::at(
+                    format!("{path}/{key}"),
+                    format!("{key} 必须是数字"),
+                ));
             }
         }
     }
     Ok(())
 }
 
-fn check_type(kind: &Value, path: &str) -> Result<(), String> {
+fn check_type(kind: &Value, path: &str) -> Result<(), SchemaError> {
+    let at = format!("{path}/type");
     match kind {
         Value::String(name) => {
             if TYPES.contains(&name.as_str()) {
                 Ok(())
             } else {
-                Err(format!("{path}/type 不支持 {name}"))
+                Err(SchemaError::at(at, format!("不支持类型 {name}")))
             }
         }
         Value::Array(names) => {
             for name in names {
                 let Some(name) = name.as_str() else {
-                    return Err(format!("{path}/type 数组只能包含字符串"));
+                    return Err(SchemaError::at(at, "type 数组只能包含字符串"));
                 };
                 if !TYPES.contains(&name) {
-                    return Err(format!("{path}/type 不支持 {name}"));
+                    return Err(SchemaError::at(at, format!("不支持类型 {name}")));
                 }
             }
             Ok(())
         }
-        _ => Err(format!("{path}/type 必须是字符串或字符串数组")),
+        _ => Err(SchemaError::at(at, "type 必须是字符串或字符串数组")),
     }
 }
 
@@ -185,18 +235,18 @@ fn check_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
         }
     }
 
-    if let (Some(object), Value::Object(entries)) = (map.get("properties"), value) {
-        for (name, inner) in object.as_object().into_iter().flatten() {
-            if let Some(field) = entries.get(name) {
-                check_at(inner, field, &format!("{path}/{name}"))?;
+    if let Value::Object(entries) = value {
+        let properties = map.get("properties").and_then(Value::as_object);
+        if let Some(object) = properties {
+            for (name, inner) in object {
+                if let Some(field) = entries.get(name) {
+                    check_at(inner, field, &format!("{path}/{name}"))?;
+                }
             }
         }
         if map.get("additionalProperties") == Some(&Value::Bool(false)) {
             for name in entries.keys() {
-                if !object
-                    .as_object()
-                    .is_some_and(|object| object.contains_key(name))
-                {
+                if !properties.is_some_and(|object| object.contains_key(name)) {
                     return Err(format!("{path}/{name} 不认识"));
                 }
             }
@@ -366,5 +416,64 @@ mod tests {
             "properties": {"ok": {"type": "boolean", "default": true, "format": "checkbox"}}
         }))
         .expect("annotations");
+    }
+
+    #[test]
+    fn check_schema_reports_the_unsupported_keyword_path() {
+        let error = check_schema(&json!({
+            "type": "object",
+            "properties": {"ok": {"type": "boolean", "pattern": "^x$"}}
+        }))
+        .expect_err("nested pattern");
+        assert_eq!(error.path, "/properties/ok/pattern");
+        assert!(error.detail.contains("子集"), "{}", error.detail);
+
+        let error = check_schema(&json!({"$ref": "#/defs/x"})).expect_err("$ref");
+        assert_eq!(error.path, "/$ref");
+        assert!(error.message().contains("$ref"), "{}", error.message());
+    }
+
+    #[test]
+    fn malformed_assertions_fail_closed() {
+        let error = check_schema(&json!({"type": "object", "enum": "oops"}))
+            .expect_err("enum must be an array");
+        assert_eq!(error.path, "/enum");
+        let error = check(
+            &json!({"type": "object", "additionalProperties": false}),
+            &json!({"surprise": 1}),
+        )
+        .expect_err("additionalProperties false without properties");
+        assert!(error.detail.contains("/surprise"), "{}", error.detail);
+    }
+
+    #[test]
+    fn the_shared_form_fixture_is_accepted_and_enforced() {
+        let schema: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/editor/form-schema.json"))
+                .expect("form fixture");
+        check_schema(&schema).expect("shared form fixture stays in the subset");
+        check(
+            &schema,
+            &json!({
+                "approved": true,
+                "reason": "ok",
+                "count": 2,
+                "ratio": 0.5,
+                "nothing": null,
+                "level": null,
+                "kind": "approval",
+                "tags": ["a"],
+                "extra": {"note": "n", "anything": 1}
+            }),
+        )
+        .expect("valid fixture instance");
+        let error = check(&schema, &json!({"approved": true, "reason": "ok"})).expect_err("count");
+        assert!(error.detail.contains("/count"), "{}", error.detail);
+        let error = check(
+            &schema,
+            &json!({"approved": true, "reason": "ok", "count": 2, "surprise": 1}),
+        )
+        .expect_err("additionalProperties false");
+        assert!(error.detail.contains("/surprise"), "{}", error.detail);
     }
 }

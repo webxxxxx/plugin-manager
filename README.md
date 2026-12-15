@@ -110,7 +110,7 @@ flow runs                        # 最近 run 的状态
 flow show-run <run-id>           # 节点状态、preview、失败类别
 ```
 
-实测 `show-run` 里是 `"status": "succeeded"`、`"preview": "42"`。更多样例在 [samples/flows/](samples/flows/README.md)，完整语义见 [docs/flow-semantics.md](docs/flow-semantics.md)。
+实测 `show-run` 里是 `"status": "succeeded"`、`"preview": "42"`。更多样例在 [samples/flows/](samples/flows/README.md)，完整语义见 [docs/flow-semantics.md](docs/flow-semantics.md)；编辑器只读拖入契约（`GET /api/v1/editor/descriptors`）与共享表单 schema 夹具见 [docs/editor-descriptor-contract.md](docs/editor-descriptor-contract.md)。
 
 ## 控制台
 

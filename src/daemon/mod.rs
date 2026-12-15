@@ -44,6 +44,8 @@ mod bridge;
 mod console_events;
 mod driver;
 #[cfg(feature = "flow")]
+mod editor_descriptors;
+#[cfg(feature = "flow")]
 mod flow_api;
 #[cfg(feature = "flow")]
 mod flow_runtime;

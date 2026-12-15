@@ -168,10 +168,11 @@ pub struct RunView {
     pub pause_node: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_id: Option<String>,
-    /// human 表单 schema，原样来自 `run.paused`。
+    /// human 表单 schema，或 wait 显式 `form.schema`，原样来自 `run.paused`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Value>,
-    /// wait 节点从下游引用推导出的 payload 字段 schema（#828）；其它暂停为 None。
+    /// wait 节点未声明显式表单时从下游引用推导出的 payload 字段 schema（#828）；
+    /// 其它暂停为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal_schema: Option<Value>,
     /// 超时/wait 的绝对毫秒时间。
