@@ -299,6 +299,41 @@ fn invalid_signal_is_synchronous_and_repeated_signal_is_idempotent() {
 }
 
 #[test]
+fn signal_to_a_duration_wait_is_rejected_and_does_not_touch_the_run() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let flow = json!({
+        "ir": "flow/2.0",
+        "id": "timer",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "w", "kind": "wait", "for": {"duration_ms": 600_000}}],
+            "edges": []
+        }
+    });
+    assert_eq!(put_definition(&address, "timer", &flow, None).status, 200);
+    let started = start_run(&address, "timer", Some(json!({})));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_until_within(
+        &sandbox,
+        "timer wait never armed",
+        Duration::from_secs(20),
+        || run_view(&address, &run)["deadline_ms"].is_u64(),
+        || format!("last run: {}", run_view(&address, &run)),
+    );
+    let before = run_view(&address, &run);
+    assert_eq!(before["status"], json!("running"), "{before}");
+
+    let rejected = signal(&address, &run, "w#1", json!({}));
+    assert_structured_error(&rejected, 409, "not_paused", "/wait_id");
+    assert_eq!(run_view(&address, &run), before);
+}
+
+#[test]
 fn approve_is_synchronous_and_repeated_approve_is_idempotent() {
     let mut sandbox = Sandbox::new();
     sandbox.start_daemon();
@@ -435,6 +470,25 @@ fn fixed_bindings_flow_starts_without_client_bindings_and_plain_flows_keep_requi
     });
     let put = put_definition(&address, "fixedapp.pipeline", &fixed, None);
     assert_eq!(put.status, 200, "{}", put.body);
+
+    // 描述符驱动客户端也要知道绑定已固定：bindings 为空，固定值在 fixedBindings。
+    let descriptors = request(&address, "GET", "/api/v1/editor/descriptors", "", b"");
+    assert_eq!(descriptors.status, 200, "{}", descriptors.body);
+    let row = descriptors.body["flows"]
+        .as_array()
+        .expect("flows")
+        .iter()
+        .find(|row| row["id"] == "fixedapp.pipeline")
+        .unwrap_or_else(|| panic!("fixed flow missing from descriptors: {}", descriptors.body));
+    assert_eq!(row["bindings"], json!([]));
+    assert_eq!(
+        row["fixedBindings"],
+        json!({"svc-dep.echo@1": {"provider": "fixedapp"}})
+    );
+    assert!(
+        row.get("fixedBindings").is_some(),
+        "fixed flow descriptor carries fixedBindings"
+    );
 
     let started = start_run(&address, "fixedapp.pipeline", None);
     assert_eq!(started.status, 202, "{}", started.body);

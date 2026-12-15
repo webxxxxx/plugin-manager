@@ -9,8 +9,8 @@ use super::super::*;
 
 use crate::face::reply::error_response_with_path;
 
-/// One control round trip, rendered the same way the other management routes
-/// render theirs: 200 + the daemon's result, or the daemon's error status.
+/// 一次控制面往返，按其它管理路由同样的方式渲染：200 + daemon 的结果，
+/// 失败时用 daemon 的错误状态码。
 pub(super) fn flow_rpc(
     face: &ApiFace,
     call: &ApiCall<'_>,

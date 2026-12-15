@@ -44,6 +44,12 @@ pub fn check(view: &RunView, action: Action, wait_id: &str) -> Result<bool, RunE
             detail: format!("{wait_id}: 不是当前暂停令牌"),
         });
     }
+    if action == Action::Signal && view.signal.is_none() {
+        return Err(RunError {
+            class: "stale_wait".into(),
+            detail: format!("{wait_id}: 这次等待不是信号等待"),
+        });
+    }
     Ok(false)
 }
 
@@ -88,5 +94,12 @@ mod tests {
         assert_eq!(stale.class, "stale_wait");
         let wrong = check(&current, Action::Signal, "ask#1").expect_err("not paused");
         assert_eq!(wrong.class, "not_paused");
+    }
+
+    #[test]
+    fn a_duration_wait_cannot_be_signalled() {
+        let timer = view(RunStatus::Paused, Some(PauseReason::Wait), "w#1");
+        let error = check(&timer, Action::Signal, "w#1").expect_err("not a signal wait");
+        assert_eq!(error.class, "stale_wait");
     }
 }

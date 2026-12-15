@@ -23,10 +23,12 @@
 - `definition` 是 `<journal-root>/<run>.flow.json` 的内容，与引擎实际使用的快照
   是同一份；入口表单、节点名与当前节点信息都从这里取，不读宿主当前的
   `flows/<id>.json`。
-- `revision` 是快照文件字节的 SHA-256（与 flow 定义 revision 同一算法）。定义未被
-  改写时它等于起跑时的 flow 定义 revision；宿主之后更新或从磁盘删除该定义，
-  快照与 revision 都不变。快照缺失/损坏 fail closed（409/500），不会回退当前定义。
-- 未知 run 回 404；无 `flow` feature 的构建回 404。
+- `revision` 是快照文件字节的 SHA-256（与 flow 定义 revision 同一算法）。快照按
+  规范 JSON 序列化写盘，所以经 PUT/编辑器写入的规范定义在未被改写时两者相等；
+  手工写入的非规范格式定义即使内容等价，起跑快照的 revision 也可能不同。宿主
+  之后更新或从磁盘删除该定义，快照与 revision 都不变。
+- 快照缺失/损坏 fail closed（500），不会回退当前定义；未知 run 回 404；无 `flow`
+  feature 的构建回 404。
 - 运行详情/运行图（控制台的 `loadRunGraphDefinition` / `loadRunOrder`）已经改用
   这个端点，所以宿主改/删定义后已起 run 仍能渲染节点与暂停表单。
 
@@ -78,6 +80,10 @@
   `bindings`；空对象 `{}` 也按固定绑定处理；带非空调用方 bindings 会 400（不再
   接受客户端另行指定）。实际固定的绑定写入 `run.queued.bindings` 的
   `requested_bindings`，并照常解析成 `run.bound`。
+- `GET /api/v1/editor/descriptors` 对固定 bindings 的 flow 返回 `bindings: []` 与
+  `fixedBindings`（文档里的固定映射）；描述符驱动的客户端按契约省略起 run 的
+  `bindings` 或传 `{}`，不再把候选 provider 回填进去（见
+  [editor-descriptor-contract.md](editor-descriptor-contract.md)）。
 - 触发器起跑同样直接使用定义固定 bindings，不按 registry 唯一候选重猜。
 - 没有固定 `bindings` 的普通 flow 维持现状：`bindings` 必填（无外部调用时为空
   对象），缺少或绑定不合法回 400；`svcd.*` 管理工具等解析规则不变。

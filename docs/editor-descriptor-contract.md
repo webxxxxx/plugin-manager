@@ -147,7 +147,8 @@
 | `forms.human[]` | 所有 `human` 节点：`{node, schema}`，`schema` 为 `form.schema` 原样 |
 | `forms.wait[]` | 所有 `for.signal` 的 `wait` 节点：`{node, signal, schema, derived}`；声明了显式 `form.schema` 时 `schema` 为显式 schema 且 `derived=false`，未声明时 `schema` 为下游引用推导的 `signal_schema`（无下游引用为 `null`）且 `derived=true`。`for.duration_ms` 的 wait 没有表单，不列入 |
 | `action.address` | 起 run 用的 flow id；`action.version` 是同版本 pin |
-| `bindings[]` | 文档里每条 `uses`（含 region / recursion 的 body）的绑定需求：`uses`、当前可用 provider id 列表 `providers`、唯一 provider 时的默认 `default: {"provider": id}`（多个或没有时为 `null`）。`POST /api/v1/runs` 的 `bindings` 形如 `{"<uses>": {"provider": "<id>"}}` |
+| `bindings[]` | 普通 flow：文档里每条 `uses`（含 region / recursion 的 body）的绑定需求：`uses`、当前可用 provider id 列表 `providers`、唯一 provider 时的默认 `default: {"provider": id}`（多个或没有时为 `null`）。`POST /api/v1/runs` 的 `bindings` 形如 `{"<uses>": {"provider": "<id>"}}`。固定 bindings 的 flow（见 `fixedBindings`）返回空数组，客户端起 run 时省略 `bindings` 或传 `{}` |
+| `fixedBindings` | 可选；只出现在定义自带固定 bindings 的应用 flow 上，值就是文档里的 `bindings`（`{"<uses>": {"provider": "<id>"}}`）。它也计入 flow 内容（revision 随它变化）；客户端不要把它回填成起 run 的 `bindings` |
 | `dependencies[]` | 依赖闭包（见下） |
 | `platforms` | 平台支持（见下） |
 

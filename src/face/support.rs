@@ -163,10 +163,9 @@ pub fn rpc_response(
 fn project_response(response: rpc::Response) -> Result<Value, RpcFailure> {
     if let Some(error) = response.error {
         let status = status_for_rpc_error(&error);
-        // The daemon names the request in `error.data.call`; the body keeps its
-        // `{code, message}` shape so the number travels in a response header
-        // (#346). Flow control actions may add a machine-readable `code` and
-        // a field `path`; status still comes from the typed category.
+        // daemon 在 `error.data.call` 里带请求号；body 保持 `{code, message}`
+        // 形状，请求号走响应头（#346）。flow 控制动作可能额外带机读 `code` 与
+        // 字段 `path`；状态码仍由类别决定。
         let data = error.data.as_ref();
         let call = data
             .and_then(|data| data.get("call"))

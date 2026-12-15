@@ -99,7 +99,14 @@ fn flow_descriptor(host: &Supervisor, doc: &FlowDoc, docs: &BTreeMap<String, Flo
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| doc.id.clone());
     let desc = meta.map(|meta| meta.desc.clone()).unwrap_or_default();
-    json!({
+    // 固定 bindings 的 flow 在描述符里不再暴露客户端绑定输入：`bindings` 为空，
+    // 固定值放在 `fixedBindings`；客户端起 run 时省略 bindings 或传空对象。
+    let bindings = if doc.bindings.is_some() {
+        Vec::new()
+    } else {
+        flow_bindings(host, doc)
+    };
+    let mut descriptor = json!({
         "kind": "flow",
         "id": doc.id,
         "version": doc.version,
@@ -114,10 +121,14 @@ fn flow_descriptor(host: &Supervisor, doc: &FlowDoc, docs: &BTreeMap<String, Flo
             "address": doc.id,
             "version": doc.version,
         },
-        "bindings": flow_bindings(host, doc),
+        "bindings": bindings,
         "dependencies": dependencies,
         "platforms": platforms,
-    })
+    });
+    if let Some(fixed) = &doc.bindings {
+        descriptor["fixedBindings"] = json!(fixed);
+    }
+    descriptor
 }
 
 fn flow_forms(doc: &FlowDoc) -> Value {
