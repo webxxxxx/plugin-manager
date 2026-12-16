@@ -68,6 +68,9 @@ const ROOT_ADD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
 const ROOT_REMOVE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>';
 
 const PLUGIN_COLLAPSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M16 21v-5h5"/><path d="M8 21v-5H3"/></svg>';
+// 应用行名称后的小折线箭头：展开向右，收起向下。
+const PLUGIN_ACCORDION_EXPAND_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>';
+const PLUGIN_ACCORDION_COLLAPSE_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 7 8 7-8"/></svg>';
 const PLUGIN_CLOSE_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>';
 const PLUGIN_DRAG_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>';
 // Only one plugin window exists at a time; this lets a second open close the
@@ -95,6 +98,13 @@ function pluginTarget(plugin) {
   return { entry: '', title: '没有可打开的界面或配置', label: name + ' 没有可打开的界面或配置' };
 }
 
+// 只带 flow 或静态页面的复合应用没有子插件进程可拉起：没有组件时不需要
+// start/wait，直接发 ui-token 打开入口页，避免对着 /api/v1/services 空转。
+function isProcesslessApp(service) {
+  return Boolean(service) && service.isComposite === true &&
+    (!Array.isArray(service.components) || service.components.length === 0);
+}
+
 // A stopped plugin still has a page, but nothing answers on it yet: opening the
 // row's entry starts it first, the same way a desktop window does (#388). The
 // row's state can be stale, so the service is read again before deciding.
@@ -112,6 +122,7 @@ async function ensureStarted(plugin) {
     toast('找不到插件 ' + plugin.id, 'err');
     return false;
   }
+  if (isProcesslessApp(current)) return true;
   // `starting` and `stopping` are transitions, not resting states: wait them
   // out, then decide from the settled state. Starting again while one is in
   // flight would race it.
@@ -245,6 +256,7 @@ async function ensurePluginRunning(plugin) {
   let current = await serviceById(id);
   if (!current) throw new Error('找不到插件 ' + id);
   if (current.hasUI !== true) throw new Error('插件 ' + id + ' 没有界面');
+  if (isProcesslessApp(current)) return current;
   if (current.state === 'stopping') {
     setDesktopBoot('正在停止旧实例…');
     const started = Date.now();
