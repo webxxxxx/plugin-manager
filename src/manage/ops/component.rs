@@ -2,6 +2,10 @@
 //!
 //! 这里只读盘、只构造纯值；进程与实例由 `supervise` 的组件运行时监督。
 
+pub(crate) mod flows;
+#[cfg(feature = "http")]
+mod forms;
+pub(crate) mod lifecycle;
 mod payload;
 
 use std::collections::BTreeMap;
@@ -44,6 +48,8 @@ pub struct ComponentApp {
     pub bindings: Vec<ComponentBinding>,
     /// 未解析的依赖：dep id + 原因。应用状态要能看到失败。
     pub errors: Vec<(String, String)>,
+    /// 外层 manifest 聚合的配置 tab（每个有 schema 的子插件一个）。
+    pub config_tabs: Vec<crate::manage::model::component::ConfigTab>,
 }
 
 /// 一次扫描得到的组件目录；Supervisor 拥有它并在指纹变化时重建。
@@ -52,16 +58,22 @@ pub struct ComponentCatalog {
     pub apps: BTreeMap<String, ComponentApp>,
 }
 
+#[cfg(feature = "flow")]
+pub(crate) use flows::app_flow_owners;
+#[cfg(feature = "http")]
+pub(crate) use forms::{apply_component_form, read_component_form};
+pub(crate) use lifecycle::{
+    begin_package, begin_staged, cleanup_uninstalled, standalone_dependents,
+};
 use payload::resolve_component;
 pub use payload::write_install_marker;
 
 fn build_binding(
     paths: &Paths,
     reference: &ComponentRef,
-    app_version_dir: &Path,
     limits: &crate::platform::limits::Limits,
 ) -> Result<ComponentBinding, ProblemError> {
-    let install = resolve_component(paths, reference, Some(app_version_dir))?;
+    let install = resolve_component(paths, reference)?;
     let template = service_from_manifest(
         limits,
         &install.dir,
@@ -102,7 +114,7 @@ pub fn scan_catalog(
         let mut bindings = Vec::new();
         let mut errors = Vec::new();
         for reference in &manifest.components {
-            match build_binding(paths, reference, &version_dir, limits) {
+            match build_binding(paths, reference, limits) {
                 Ok(binding) => bindings.push(binding),
                 Err(error) => {
                     let reason = error.detail().to_string();
@@ -117,6 +129,7 @@ pub fn scan_catalog(
                 id: id.to_string(),
                 bindings,
                 errors,
+                config_tabs: manifest.config_tabs.clone(),
             },
         );
     }
@@ -145,7 +158,7 @@ pub fn app_service(
     let mut routable = std::collections::BTreeSet::new();
     let mut bindings = Vec::new();
     for reference in &manifest.components {
-        match build_binding(paths, reference, version_dir, limits) {
+        match build_binding(paths, reference, limits) {
             Ok(binding) => {
                 for capability in binding.template.contract.surface() {
                     let name = format!("{}.{}", binding.dep_id, capability.name.as_str());
@@ -240,6 +253,24 @@ pub fn app_component_config_path(paths: &Paths, app_id: &str, dep_id: &str) -> O
     Some(app_dir.join("components").join(dep_id).join("config"))
 }
 
+/// 给某个应用/组件配置的跨进程锁文件；与普通插件配置写入同一套串行规则。
+#[cfg(feature = "http")]
+pub fn lock_app_component_config(
+    paths: &Paths,
+    app_id: &str,
+    dep_id: &str,
+) -> Result<std::fs::File, ProblemError> {
+    let path = app_component_config_path(paths, app_id, dep_id)
+        .ok_or_else(|| Problem::UnknownPlugin.error(format!("unknown app plugin: {}", app_id)))?;
+    let directory = path.parent().ok_or_else(|| {
+        Problem::Internal.error(format!("config path has no parent: {}", path.display()))
+    })?;
+    std::fs::create_dir_all(directory).map_err(|error| {
+        Problem::Internal.error(format!("create {}: {}", directory.display(), error))
+    })?;
+    crate::manage::ops::config::lock_file(&directory.join("config.lock"))
+}
+
 /// 主插件对子插件的有效配置：保存过的配置优先，否则用组件自带模板。
 pub fn effective_app_component_config(
     paths: &Paths,
@@ -296,6 +327,14 @@ pub fn write_app_component_config(
 ) -> Result<(), ProblemError> {
     let path = app_component_config_path(paths, app_id, dep_id)
         .ok_or_else(|| Problem::UnknownPlugin.error(format!("unknown app plugin: {}", app_id)))?;
+    if data.len() > 1024 * 1024 {
+        return Err(Problem::TooLarge.error("config exceeds 1 MiB"));
+    }
+    if let Ok(previous) = std::fs::read(&path) {
+        let last_good = path.with_file_name("config.last-good");
+        std::fs::write(&last_good, previous)
+            .map_err(|error| Problem::Internal.error(format!("save last-good: {}", error)))?;
+    }
     write_component_config(&path, data)
 }
 
@@ -322,7 +361,7 @@ pub fn app_component_effective_config(
                 app_id, dep_id
             ))
         })?;
-    let install = resolve_component(paths, reference, Some(&version_dir))?;
+    let install = resolve_component(paths, reference)?;
     Ok(effective_app_component_config(
         paths,
         app_id,
@@ -415,7 +454,7 @@ pub fn component_scope_binding(paths: &Paths, app_id: &str, dep_id: &str) -> Opt
         .components
         .iter()
         .find(|reference| reference.id == dep_id)?;
-    let install = resolve_component(paths, reference, Some(&version_dir)).ok()?;
+    let install = resolve_component(paths, reference).ok()?;
     let bytes =
         effective_app_component_config(paths, app_id, dep_id, &install.dir, &install.manifest);
     let fingerprint = crate::manage::model::component::config_fingerprint(&bytes);
@@ -440,7 +479,7 @@ pub fn component_web_assets(
     let version_dir = app_dir.join(version);
     let manifest = read_manifest(&version_dir).ok()?;
     let reference = manifest.components.iter().find(|c| c.id == dep_id)?;
-    let install = resolve_component(paths, reference, Some(&version_dir)).ok()?;
+    let install = resolve_component(paths, reference).ok()?;
     let ui = install.manifest.ui.as_ref()?;
     if ui.kind != "web" && ui.kind != "gui" {
         return None;

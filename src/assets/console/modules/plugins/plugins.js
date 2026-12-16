@@ -87,6 +87,8 @@ let DETAIL_OPENING = false;
 let INSTALL_JOB = null;
 let INSTALL_CANCELLING = false;
 let QUERY_TIMER = null;
+// 复合应用包（#955）的依赖手风琴展开状态：跨快照刷新保留，按应用 id 记。
+const EXPANDED_APPS = new Set();
 
 function render() {
   const plugins = LAST_PLUGINS || [];
@@ -194,6 +196,22 @@ function renderInstalled(plugins) {
     const name = document.createElement('td');
     const cell = document.createElement('div');
     cell.className = 'plugin-cell';
+    // 复合应用包：应用行前面是可展开依赖子插件的手风琴按钮。
+    if (plugin.isComposite === true) {
+      const expanded = EXPANDED_APPS.has(plugin.id);
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'accordion-toggle';
+      toggle.innerHTML = expanded ? PLUGIN_COLLAPSE_ICON : PLUGIN_EXPAND_ICON;
+      toggle.title = expanded ? '收起依赖子插件' : '展开依赖子插件';
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.setAttribute('aria-label', (expanded ? '收起 ' : '展开 ') + (plugin.displayName || plugin.id) + ' 的依赖子插件');
+      toggle.onclick = function (event) {
+        event.stopPropagation();
+        toggleAppComponents(plugin.id);
+      };
+      cell.appendChild(toggle);
+    }
     // The tint comes from the id, so a plugin keeps the same colour between
     // reloads; the letter is its own mark, not a stand-in for an icon it lacks.
     const mark = document.createElement('div');
@@ -365,6 +383,97 @@ function renderInstalled(plugins) {
     tr.appendChild(actions);
 
     rows.appendChild(tr);
+    if (plugin.isComposite === true && EXPANDED_APPS.has(plugin.id)) {
+      (plugin.components || []).forEach(function (component) {
+        rows.appendChild(componentRow(plugin, component));
+      });
+    }
   });
+}
+
+function toggleAppComponents(id) {
+  if (EXPANDED_APPS.has(id)) EXPANDED_APPS.delete(id);
+  else EXPANDED_APPS.add(id);
+  renderInstalled(LAST_PLUGINS || []);
+}
+
+// 手风琴的一行子插件：状态/版本/配置/UI（有 ui 时）/操作入口。条目按当前
+// 应用自己的配置与实例展示，即使同一安装载荷也被别的应用共享。
+function componentRow(app, component) {
+  const tr = document.createElement('tr');
+  tr.className = 'plugin-component-row';
+  const name = document.createElement('td');
+  const cell = document.createElement('div');
+  cell.className = 'plugin-component-cell';
+  const branch = document.createElement('span');
+  branch.className = 'plugin-component-branch';
+  branch.setAttribute('aria-hidden', 'true');
+  branch.textContent = '└';
+  cell.appendChild(branch);
+  const main = document.createElement('div');
+  main.className = 'plugin-component-main';
+  const title = document.createElement('div');
+  title.className = 'plugin-component-name';
+  title.textContent = component.displayName || component.dep || component.id || '';
+  main.appendChild(title);
+  const sub = document.createElement('div');
+  sub.className = 'install-root';
+  sub.textContent = (component.dep || component.id || '') + (component.error ? ' · ' + component.error : '');
+  main.appendChild(sub);
+  cell.appendChild(main);
+  name.appendChild(cell);
+  tr.appendChild(name);
+
+  const version = document.createElement('td');
+  version.className = 'version';
+  version.textContent = component.version || '—';
+  tr.appendChild(version);
+
+  const state = document.createElement('td');
+  const stateTag = document.createElement('span');
+  const bad = component.state === 'failed' || component.state === 'backoff';
+  const running = isUp(component.state);
+  stateTag.className = 'tag ' + (bad ? 'bad' : running ? 'on' : 'off');
+  stateTag.textContent = STATE_TEXT[component.state] || component.state || '未知';
+  if (component.error) stateTag.title = component.error;
+  state.appendChild(stateTag);
+  tr.appendChild(state);
+
+  const auto = document.createElement('td');
+  auto.textContent = '—';
+  auto.title = '子插件由宿主组件运行时按应用配置拉起，没有独立自启开关';
+  tr.appendChild(auto);
+
+  const actions = document.createElement('td');
+  const actionRow = document.createElement('div');
+  actionRow.className = 'actions';
+  if (component.hasConfig === true) {
+    actionRow.appendChild(rowActionButton({
+      label: '配置',
+      icon: 'config',
+      title: '编辑应用 ' + app.id + ' 对 ' + component.dep + ' 的配置',
+      run: function () {
+        if (component.hasConfigSchema === true) openCompositeConfig(app, component.dep);
+        else openComponentRawConfig(app, component);
+      }
+    }));
+  }
+  if (component.hasUI === true) {
+    actionRow.appendChild(rowActionButton({
+      label: '界面',
+      icon: 'ui',
+      title: '打开 ' + (component.displayName || component.dep) + ' 的页面（按此应用的配置实例路由）',
+      run: function () { openComponentUI(app, component); }
+    }));
+  }
+  actionRow.appendChild(rowActionButton({
+    label: '日志',
+    icon: 'logs',
+    title: '查看 ' + component.dep + ' 在此应用下的实例日志',
+    run: function () { openComponentLogs(app.id, component.dep, component.displayName || component.dep); }
+  }));
+  actions.appendChild(actionRow);
+  tr.appendChild(actions);
+  return tr;
 }
 

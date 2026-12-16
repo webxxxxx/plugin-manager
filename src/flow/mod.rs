@@ -2,6 +2,7 @@
 //!
 //! v4 的唯一实现（#726）：定义、编译、运行、journal 与触发器都在这里。
 
+pub mod app;
 pub mod binding;
 pub mod catalog;
 pub mod compile;

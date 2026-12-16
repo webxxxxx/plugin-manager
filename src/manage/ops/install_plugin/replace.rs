@@ -105,6 +105,7 @@ impl OldCopy {
 
 #[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
 pub(super) fn install_replace(
+    paths: &Paths,
     limits: &crate::platform::limits::Limits,
     package: &Package,
     id: &str,
@@ -152,7 +153,8 @@ pub(super) fn install_replace(
     let result =
         write_version(package, plugin_dir, was_installed).and_then(|(version_dir, enabled)| {
             copy_config(package, plugin_dir)?;
-            let service = service_from_manifest(
+            let service = installed_service(
+                paths,
                 limits,
                 &version_dir,
                 &package.manifest,
@@ -160,13 +162,21 @@ pub(super) fn install_replace(
                 interpreter,
             )?;
             run_post_install(package, id, &version_dir, hooks)?;
+            write_marker(
+                &version_dir,
+                &package.manifest,
+                package.archive_sha256.as_deref(),
+            )?;
             Ok(service)
         });
 
     match result {
         Ok(service) => {
             old.dispose(id);
-            if let Err(error) = remove_versions(plugin_dir, &[&package.manifest.version, "data"]) {
+            if let Err(error) = remove_versions(
+                plugin_dir,
+                &[&package.manifest.version, "data", "components"],
+            ) {
                 warn!(
                     "plugin {}: installed, but cannot prune old versions: {}",
                     id, error
@@ -207,6 +217,7 @@ pub(super) fn install_replace(
 
 #[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
 pub(super) fn install_replace_staged(
+    paths: &Paths,
     limits: &crate::platform::limits::Limits,
     staged: package::StagedPackage,
     id: &str,
@@ -216,6 +227,7 @@ pub(super) fn install_replace_staged(
     hooks: &mut dyn Hooks,
 ) -> Result<Service, ProblemError> {
     let manifest = staged.manifest.clone();
+    let archive_sha = staged.archive_sha256.clone();
     // The pointer is read next to the tree this install writes, not through the
     // plugin root index: a core lives in `data/cores` (ADR-0050).
     let old_version =
@@ -225,14 +237,16 @@ pub(super) fn install_replace_staged(
     let result = (|| {
         let (version_dir, enabled) = commit_staged(staged, plugin_dir, was_installed)?;
         copy_config_staged(&manifest, plugin_dir, &version_dir)?;
-        let service = service_from_manifest(limits, &version_dir, &manifest, enabled, interpreter)?;
+        let service =
+            installed_service(paths, limits, &version_dir, &manifest, enabled, interpreter)?;
         run_post_install_manifest(&manifest, id, &version_dir, hooks)?;
+        write_marker(&version_dir, &manifest, archive_sha.as_deref())?;
         Ok(service)
     })();
     match result {
         Ok(service) => {
             old.dispose(id);
-            let _ = remove_versions(plugin_dir, &[&manifest.version, "data"]);
+            let _ = remove_versions(plugin_dir, &[&manifest.version, "data", "components"]);
             Ok(service)
         }
         Err(error) => {

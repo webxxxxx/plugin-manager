@@ -55,6 +55,18 @@ impl ApiFace {
             return response;
         }
         let body = call.body();
+        let _guard = plugin::config_lock();
+        let _lock = match crate::manage::ops::component::lock_app_component_config(
+            &self.config.paths,
+            &app,
+            &dep,
+        ) {
+            Ok(lock) => lock,
+            Err(error) => return problem_error_response(&error),
+        };
+        if let Err(error) = crate::manage::ops::mcp_guard::validate(&dep, body, self.self_bind()) {
+            return problem_error_response(&error);
+        }
         if let Err(error) = crate::manage::ops::component::write_app_component_config(
             &self.config.paths,
             &app,
@@ -64,6 +76,49 @@ impl ApiFace {
             return problem_error_response(&error);
         }
         Response::json(200, &json!({ "saved": true }))
+    }
+
+    pub(super) fn app_component_config_form_get(&self, call: &ApiCall<'_>) -> Response {
+        let app = call.param("app");
+        let dep = call.param("dep");
+        if let Err(response) = self.component_effective(&app, &dep).map(|_| ()) {
+            return response;
+        }
+        match crate::manage::ops::component::read_component_form(&self.config.paths, &app, &dep) {
+            Ok(view) => Response::json(200, &view.to_json()),
+            Err(error) => component_form_error(&dep, error),
+        }
+    }
+
+    pub(super) fn app_component_config_form_put(&self, call: &ApiCall<'_>) -> Response {
+        let app = call.param("app");
+        let dep = call.param("dep");
+        if let Err(response) = self.component_effective(&app, &dep).map(|_| ()) {
+            return response;
+        }
+        let result = {
+            let _guard = plugin::config_lock();
+            let _lock = match crate::manage::ops::component::lock_app_component_config(
+                &self.config.paths,
+                &app,
+                &dep,
+            ) {
+                Ok(lock) => lock,
+                Err(error) => return problem_error_response(&error),
+            };
+            let bind = self.self_bind();
+            crate::manage::ops::component::apply_component_form(
+                &self.config.paths,
+                &app,
+                &dep,
+                call.body(),
+                &|bytes| crate::manage::ops::mcp_guard::validate(&dep, bytes, bind),
+            )
+        };
+        match result {
+            Ok(changed) => Response::json(200, &json!({ "saved": true, "changed": changed })),
+            Err(error) => component_form_error(&dep, error),
+        }
     }
 
     pub(super) fn app_component_ui_token(&self, call: &ApiCall<'_>) -> Response {
@@ -119,4 +174,8 @@ impl ApiFace {
         };
         self.tail_log_rpc(instance, call.query())
     }
+}
+
+fn component_form_error(dep: &str, error: crate::manage::ops::config_form::FormError) -> Response {
+    super::config::form_error_response("component", dep, error)
 }

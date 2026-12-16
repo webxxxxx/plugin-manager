@@ -78,7 +78,7 @@ impl From<ProblemError> for FormError {
 
 #[cfg(test)]
 pub use apply::apply_form;
-pub use apply::apply_form_with;
+pub use apply::{apply_form_text, apply_form_with};
 
 pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
     let Some(path) = active_config(paths, id) else {
@@ -86,63 +86,56 @@ pub fn read_form(paths: &Paths, id: &str) -> Result<FormView, FormError> {
     };
     let raw = fs::read(&path)
         .map_err(|error| Problem::Internal.error(format!("read config: {}", error)))?;
-    let text = match String::from_utf8(raw) {
-        Ok(text) => text,
-        Err(_) => {
-            let schema = match load_schema(paths, id) {
-                Ok(Some(schema)) => schema,
-                Ok(None) => return Err(FormError::NoSchema),
-                Err(FormError::Schema(reason)) => {
-                    let fallback = ConfigSchema {
-                        schema: 1,
-                        format: ConfigFormat::Text,
-                        title: None,
-                        fields: Vec::new(),
-                    };
-                    return Ok(unavailable(
-                        fallback,
-                        &format!("配置 schema 不可用：{reason}"),
-                    ));
-                }
-                Err(error) => return Err(error),
-            };
-            return Ok(unavailable(schema, "配置文件不是 UTF-8，只能用原文编辑器"));
-        }
-    };
     let schema = match load_schema(paths, id) {
-        Ok(Some(schema)) => schema,
+        Ok(Some(schema)) => Ok(schema),
         Ok(None) => return Err(FormError::NoSchema),
-        Err(FormError::Schema(reason)) => {
+        Err(FormError::Schema(reason)) => Err(reason),
+        Err(error) => return Err(error),
+    };
+    Ok(form_from_raw(schema, &raw))
+}
+
+/// 用已经读出的 schema 与配置原文构造表单视图；schema 不可解析时按不可用
+/// 回退原文编辑器，不把 schema 错误升级成读配置失败。
+pub fn form_from_raw(schema: Result<ConfigSchema, String>, raw: &[u8]) -> FormView {
+    let schema = match schema {
+        Ok(schema) => schema,
+        Err(reason) => {
             let fallback = ConfigSchema {
                 schema: 1,
                 format: ConfigFormat::Text,
                 title: None,
                 fields: Vec::new(),
             };
-            return Ok(unavailable(
-                fallback,
-                &format!("配置 schema 不可用：{reason}"),
-            ));
+            return unavailable(fallback, &format!("配置 schema 不可用：{reason}"));
         }
-        Err(error) => return Err(error),
+    };
+    let text = match String::from_utf8(raw.to_vec()) {
+        Ok(text) => text,
+        Err(_) => return unavailable(schema, "配置文件不是 UTF-8，只能用原文编辑器"),
     };
     let counts = match discover_counts(schema.format, &text, &schema) {
         Ok(counts) => counts,
-        Err(reason) => return Ok(unavailable(schema, &reason)),
+        Err(reason) => return unavailable(schema, &reason),
     };
     let fields = match schema.expand(&counts) {
         Ok(fields) => fields,
-        Err(reason) => return Ok(unavailable(schema, &reason)),
+        Err(reason) => return unavailable(schema, &reason),
     };
     match read_values(schema.format, &text, &fields) {
-        Ok(values) => Ok(FormView {
+        Ok(values) => FormView {
             available: true,
             reason: None,
             schema,
             values: ConfigSchema::unflatten(&values),
-        }),
-        Err(reason) => Ok(unavailable(schema, &reason)),
+        },
+        Err(reason) => unavailable(schema, &reason),
     }
+}
+
+/// 组件配置 tab 的读取路径：schema 来自外层 `configTabs[]`（或组件包）。
+pub fn read_form_bytes(schema_bytes: &[u8], raw: &[u8]) -> FormView {
+    form_from_raw(parse_schema(schema_bytes), raw)
 }
 
 fn unavailable(schema: ConfigSchema, reason: &str) -> FormView {

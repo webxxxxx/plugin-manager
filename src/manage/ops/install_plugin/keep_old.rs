@@ -5,6 +5,7 @@ use super::*;
 
 #[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
 pub(super) fn install_keep_old(
+    paths: &Paths,
     limits: &crate::platform::limits::Limits,
     package: &Package,
     id: &str,
@@ -29,7 +30,8 @@ pub(super) fn install_keep_old(
     }
     let (version_dir, enabled) = write_version(package, plugin_dir, was_installed)?;
     copy_config(package, plugin_dir)?;
-    let service = service_from_manifest(
+    let service = installed_service(
+        paths,
         limits,
         &version_dir,
         &package.manifest,
@@ -37,11 +39,17 @@ pub(super) fn install_keep_old(
         interpreter,
     )?;
     run_post_install(package, id, &version_dir, hooks)?;
+    write_marker(
+        &version_dir,
+        &package.manifest,
+        package.archive_sha256.as_deref(),
+    )?;
     Ok(service)
 }
 
 #[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
 pub(super) fn install_keep_old_staged(
+    paths: &Paths,
     limits: &crate::platform::limits::Limits,
     staged: package::StagedPackage,
     id: &str,
@@ -51,9 +59,11 @@ pub(super) fn install_keep_old_staged(
     hooks: &mut dyn Hooks,
 ) -> Result<Service, ProblemError> {
     let manifest = staged.manifest.clone();
+    let archive_sha = staged.archive_sha256.clone();
     let (version_dir, enabled) = commit_staged(staged, plugin_dir, was_installed)?;
     copy_config_staged(&manifest, plugin_dir, &version_dir)?;
-    let service = service_from_manifest(limits, &version_dir, &manifest, enabled, interpreter)?;
+    let service = installed_service(paths, limits, &version_dir, &manifest, enabled, interpreter)?;
     run_post_install_manifest(&manifest, id, &version_dir, hooks)?;
+    write_marker(&version_dir, &manifest, archive_sha.as_deref())?;
     Ok(service)
 }

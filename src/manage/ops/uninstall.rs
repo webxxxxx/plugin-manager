@@ -73,12 +73,23 @@ pub fn uninstall(
     if !directory.is_dir() {
         return Err(Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)));
     }
+    let dependents = crate::manage::ops::component::standalone_dependents(paths, id);
+    if !dependents.is_empty() {
+        return Err(Problem::Conflict.error(format!(
+            "plugin {} is still depended on by composite app(s): {}; uninstall those apps first",
+            id,
+            dependents.join(", ")
+        )));
+    }
+    let manifest = crate::manage::model::layout::current_version_at(&directory)
+        .and_then(|version| crate::manage::ops::scan::read_manifest(&directory.join(version)).ok());
     run_pre_remove(paths, id, hooks);
     if purge {
         fs::remove_dir_all(&directory).map_err(|error| {
             Problem::Internal.error(format!("remove {}: {}", directory.display(), error))
         })?;
         forget_location(paths, id);
+        crate::manage::ops::component::cleanup_uninstalled(paths, manifest.as_ref());
         return Ok(());
     }
 
@@ -103,6 +114,7 @@ pub fn uninstall(
     // The record is what makes a plugin "installed" for `plugin where` and for
     // root selection; an uninstalled plugin must not keep pinning a root.
     forget_location(paths, id);
+    crate::manage::ops::component::cleanup_uninstalled(paths, manifest.as_ref());
     Ok(())
 }
 

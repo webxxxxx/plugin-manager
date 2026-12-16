@@ -51,6 +51,7 @@ impl Supervisor {
             State::Stopped
         };
         let mut status = Status::of(service);
+        status.summary.is_composite = true;
         status.summary.state = state;
         status.summary.pid = lives.iter().find_map(|live| live.pid);
         status.summary.since = lives
@@ -81,6 +82,7 @@ impl Supervisor {
                 .collect();
             status.details.probe = Some(messages.join("; "));
         }
+        status.details.components = self.component_rows(&service.id, now);
         status
     }
 
@@ -110,16 +112,35 @@ impl Supervisor {
             } else {
                 Status::of(&meta.service)
             };
+            let manifest = &binding.install.manifest;
+            let has_schema = app.config_tabs.iter().any(|tab| tab.dep == binding.dep_id)
+                || crate::manage::model::config_schema::schema_path(manifest, |candidate| {
+                    binding.install.dir.join(candidate).is_file()
+                })
+                .is_some();
+            let has_config = has_schema
+                || manifest.config.is_some()
+                || binding.install.dir.join("config/config").is_file();
+            let config_title = app
+                .config_tabs
+                .iter()
+                .find(|tab| tab.dep == binding.dep_id)
+                .map(|tab| tab.title.clone())
+                .unwrap_or_else(|| manifest.name.clone());
             rows.push(serde_json::json!({
                 "dep": binding.dep_id,
                 "id": meta.identity.id,
+                "displayName": manifest.name,
                 "version": meta.identity.version,
                 "platform": meta.identity.platform,
                 "sha256": meta.identity.sha256,
                 "instanceId": slot_id,
                 "configFingerprint": meta.config_fingerprint,
                 "configPath": meta.config_path.to_string_lossy(),
-                "hasUI": binding.install.manifest.ui.as_ref().is_some_and(|ui| ui.kind == "web" || ui.kind == "gui"),
+                "hasConfig": has_config,
+                "hasConfigSchema": has_schema,
+                "configTitle": config_title,
+                "hasUI": manifest.ui.as_ref().is_some_and(|ui| ui.kind == "web" || ui.kind == "gui"),
                 "state": status.summary.state.as_str(),
                 "pid": status.summary.pid,
                 "failures": status.details.failures,
@@ -129,6 +150,10 @@ impl Supervisor {
         for (dep, reason) in &app.errors {
             rows.push(serde_json::json!({
                 "dep": dep,
+                "displayName": dep,
+                "hasConfig": false,
+                "hasConfigSchema": false,
+                "hasUI": false,
                 "state": "failed",
                 "error": reason,
             }));

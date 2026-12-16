@@ -24,35 +24,48 @@ impl Daemon {
         command: FlowCommand,
     ) -> Result<Value, ProblemError> {
         match command {
-            FlowCommand::Defs => Ok(Value::Array(
-                self.flow_store()
-                    .list(
-                        &self.config.deployment,
-                        &super::flow_targets::capabilities(&self.host),
-                    )
-                    .into_iter()
-                    .map(|entry| {
-                        // 开关是旁路状态：`FlowStore::list` 不读它，投影时补上。
-                        // 读失败按启用处理（`config::read` 记 warn），roster 不会
-                        // 因为一个坏配置把整条 flow 藏掉。
-                        let armed =
-                            config::read(&self.config.paths.flows_dir, &entry.id).triggers_armed;
-                        json!({
-                            "id": entry.id,
-                            "version": entry.version,
-                            "valid": entry.valid,
-                            "issues": entry.issues,
-                            "triggers": entry.triggers,
-                            "revision": entry.revision,
-                            "updated_at": entry.updated_at,
-                            "armed": armed,
+            FlowCommand::Defs => {
+                let owners = crate::manage::ops::component::app_flow_owners(&self.config.paths);
+                Ok(Value::Array(
+                    self.flow_store()
+                        .list(
+                            &self.config.deployment,
+                            &super::flow_targets::capabilities(&self.host),
+                        )
+                        .into_iter()
+                        .map(|entry| {
+                            // 开关是旁路状态：`FlowStore::list` 不读它，投影时补上。
+                            // 读失败按启用处理（`config::read` 记 warn），roster 不会
+                            // 因为一个坏配置把整条 flow 藏掉。
+                            let armed = config::read(&self.config.paths.flows_dir, &entry.id)
+                                .triggers_armed;
+                            let owner = owners.get(&entry.id);
+                            let flow_name = owner
+                                .map(|owner| owner.flow_name.clone())
+                                .unwrap_or_else(|| entry.id.clone());
+                            json!({
+                                "id": entry.id,
+                                "flowName": flow_name,
+                                "version": entry.version,
+                                "valid": entry.valid,
+                                "issues": entry.issues,
+                                "triggers": entry.triggers,
+                                "revision": entry.revision,
+                                "updated_at": entry.updated_at,
+                                "armed": armed,
+                                "app": owner.map(|owner| owner.app.clone()),
+                                "appName": owner.map(|owner| owner.app_name.clone()),
+                                "readOnly": owner.is_some(),
+                            })
                         })
-                    })
-                    .collect(),
-            )),
+                        .collect(),
+                ))
+            }
             FlowCommand::Def { id } => {
                 let store = self.flow_store();
                 let stored = store.read(&id).map_err(store_error)?;
+                let owners = crate::manage::ops::component::app_flow_owners(&self.config.paths);
+                let owner = owners.get(&id);
                 let (valid, issues) = match &stored.doc {
                     Ok(doc) => {
                         let issues = loader::validate_with_capabilities(
@@ -67,6 +80,10 @@ impl Daemon {
                 };
                 Ok(json!({
                     "id": id,
+                    "flowName": owner.map(|owner| owner.flow_name.clone()),
+                    "app": owner.map(|owner| owner.app.clone()),
+                    "appName": owner.map(|owner| owner.app_name.clone()),
+                    "readOnly": owner.is_some(),
                     "definition": stored.value,
                     "revision": stored.revision,
                     "updated_at": stored.updated_at,
@@ -79,6 +96,13 @@ impl Daemon {
                 definition,
                 revision,
             } => {
+                let owners = crate::manage::ops::component::app_flow_owners(&self.config.paths);
+                if let Some(owner) = owners.get(&id) {
+                    return Err(Problem::Conflict.error(format!(
+                        "flow {id} is installed by app {} and is read-only; copy it to the root before editing",
+                        owner.app
+                    )));
+                }
                 let stored = self
                     .flow_store()
                     .write(
@@ -103,6 +127,18 @@ impl Daemon {
                 definition,
                 revision,
             } => {
+                let owners = crate::manage::ops::component::app_flow_owners(&self.config.paths);
+                if let Some(owner) = owners.get(&from) {
+                    return Err(Problem::Conflict.error(format!(
+                        "flow {from} is installed by app {} and is read-only; copy it to the root before renaming",
+                        owner.app
+                    )));
+                }
+                if let Some(owner) = owners.get(&to) {
+                    return Err(
+                        Problem::Conflict.error(format!("flow {to} is owned by app {}", owner.app))
+                    );
+                }
                 // 改名 = 写新文件 + 删旧文件，内容与 id 一次落盘；旁路配置跟着
                 // 搬过去，触发器开关不会因为改名被重置成默认值。
                 let store = self.flow_store();
@@ -150,6 +186,13 @@ impl Daemon {
                 }))
             }
             FlowCommand::DefDelete { id } => {
+                let owners = crate::manage::ops::component::app_flow_owners(&self.config.paths);
+                if let Some(owner) = owners.get(&id) {
+                    return Err(Problem::Conflict.error(format!(
+                        "flow {id} is installed by app {} and is read-only; uninstall the app to remove it",
+                        owner.app
+                    )));
+                }
                 // 定义不存在时先 404：不要顺手清掉同 id 的孤儿 run。只 stat
                 // 文件而不解析，损坏的定义也应该能被删掉。
                 let store = self.flow_store();

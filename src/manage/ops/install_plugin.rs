@@ -17,11 +17,14 @@ use crate::manage::{
 };
 use crate::platform::paths::Paths;
 
+mod composite;
 mod keep_old;
 mod replace;
 mod retry;
 mod root;
 mod space;
+
+use composite::{installed_service, write_marker, CompositeTxn};
 
 #[cfg(test)]
 mod core_tests;
@@ -111,12 +114,8 @@ pub fn install_staged(
     // the store install job or the CLI, so this domain is fixed.
     ensure_domain_available(paths, Domain::Plugin, &id)?;
     let was_installed = current_version_at(&plugin_dir).is_some();
-    fs::create_dir_all(&plugin_dir).map_err(|error| {
-        Problem::Internal.error(format!("create {}: {}", plugin_dir.display(), error))
-    })?;
+    let composite = CompositeTxn::prepare_staged(paths, &plugin_dir, &staged)?;
 
-    let marker_manifest = staged.manifest.clone();
-    let marker_sha = staged.archive_sha256.clone();
     let _ = fs::remove_file(
         staged
             .root
@@ -124,6 +123,7 @@ pub fn install_staged(
     );
     let result = match strategy {
         Strategy::KeepOld => install_keep_old_staged(
+            paths,
             limits,
             staged,
             &id,
@@ -133,6 +133,7 @@ pub fn install_staged(
             hooks,
         ),
         Strategy::Replace => install_replace_staged(
+            paths,
             limits,
             staged,
             &id,
@@ -142,14 +143,8 @@ pub fn install_staged(
             hooks,
         ),
     };
+    let result = composite.settle(result, paths, &plugin_dir);
     record_location(paths, Domain::Plugin, &id, &plugin_dir, result.is_ok());
-    if let (Ok(service), Some(sha)) = (&result, marker_sha.as_deref()) {
-        crate::manage::ops::component::write_install_marker(
-            &plugin_dir.join(&service.version),
-            &marker_manifest,
-            sha,
-        )?;
-    }
     result
 }
 
@@ -385,12 +380,11 @@ pub fn install_package(
     let installed = current_version_at(&plugin_dir);
     ensure_version_move(domain, &id, installed.as_deref(), &package.manifest.version)?;
     let was_installed = installed.is_some();
-    fs::create_dir_all(&plugin_dir).map_err(|error| {
-        Problem::Internal.error(format!("create {}: {}", plugin_dir.display(), error))
-    })?;
+    let composite = CompositeTxn::prepare_package(paths, &plugin_dir, package)?;
 
     let result: Result<Service, InstallFailure> = match strategy {
         Strategy::KeepOld => install_keep_old(
+            paths,
             limits,
             package,
             &id,
@@ -400,6 +394,7 @@ pub fn install_package(
             hooks,
         ),
         Strategy::Replace => install_replace(
+            paths,
             limits,
             package,
             &id,
@@ -410,6 +405,7 @@ pub fn install_package(
         )
         .map_err(InstallFailure::from),
     };
+    let result = composite.settle(result, paths, &plugin_dir);
     // The domain decides the kind, not the package: a core is host-managed, so
     // the registry must hold it as `Kind::Core` and the plugin list must never
     // show it (ADR-0050). The scan derives the same answer from the directory,
@@ -431,14 +427,6 @@ pub fn install_package(
         service
     });
     record_location(paths, domain, &id, &plugin_dir, result.is_ok());
-    if let (Ok(service), Some(sha)) = (&result, package.archive_sha256.as_deref()) {
-        crate::manage::ops::component::write_install_marker(
-            &plugin_dir.join(&service.version),
-            &package.manifest,
-            sha,
-        )
-        .map_err(InstallFailure::Refused)?;
-    }
     // A core package has no start/stop surface (ADR-0050), so a fresh install
     // is enabled: the host must start it for flows and the console to use its
     // 能力。工具型包按同一个开关理由启用；受监督插件保留历史的

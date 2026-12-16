@@ -395,6 +395,11 @@ impl Supervisor {
     }
 
     fn retire_component_slot(&mut self, id: &str) {
+        let config_path = self
+            .components
+            .instances
+            .get(id)
+            .map(|meta| meta.config_path.clone());
         self.slots.remove(id);
         self.components.instances.remove(id);
         self.components.retiring.remove(id);
@@ -402,6 +407,21 @@ impl Supervisor {
         runtime::remove(id, &self.config.paths);
         self.persisted.remove(id);
         self.drop_hook_lane(id);
+        // 实例不再被任何应用引用：连同它的实例配置目录一起清掉，避免旧配置
+        // 目录在磁盘上越积越多。
+        if let Some(config_path) = config_path {
+            if let Some(dir) = config_path.parent() {
+                let _ = fs::remove_dir_all(dir);
+                let mut parent = dir.parent().map(Path::to_path_buf);
+                for _ in 0..3 {
+                    let Some(current) = parent else { break };
+                    if fs::remove_dir(&current).is_err() {
+                        break;
+                    }
+                    parent = current.parent().map(Path::to_path_buf);
+                }
+            }
+        }
     }
 
     /// 每轮 tick 检查组件指纹；变了就重扫对齐。

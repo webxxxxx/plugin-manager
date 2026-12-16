@@ -103,6 +103,14 @@ pub struct Summary {
     /// (#350).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
+    /// 复合应用包（#955）：应用条目本身没有单一进程，子插件实例在
+    /// `details.components` 里按应用配置展示（控制台手风琴）。
+    #[serde(
+        rename = "isComposite",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_composite: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +130,9 @@ pub struct Details {
     /// state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<String>,
+    /// 复合应用包当前配置下的组件条目（状态、版本、配置 tab、UI 入口）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<serde_json::Value>,
 }
 
 impl Status {
@@ -160,6 +171,7 @@ impl Status {
                     .as_ref()
                     .map(|spec| spec.devices.clone())
                     .unwrap_or_default(),
+                is_composite: false,
             },
             details: Details {
                 dependencies: service.deps.clone(),
@@ -171,6 +183,7 @@ impl Status {
                 restart: None,
                 unkillable: false,
                 probe: None,
+                components: Vec::new(),
             },
         }
     }
