@@ -265,6 +265,19 @@ impl Node {
         }
     }
 
+    pub fn common_mut(&mut self) -> &mut NodeCommon {
+        match self {
+            Node::Task(node) => &mut node.common,
+            Node::Value(node) => &mut node.common,
+            Node::Region(node) => &mut node.common,
+            Node::Subflow(node) => &mut node.common,
+            Node::Recursion(node) => &mut node.common,
+            Node::Human(node) => &mut node.common,
+            Node::Wait(node) => &mut node.common,
+            Node::Opaque(node) => &mut node.common,
+        }
+    }
+
     pub fn id(&self) -> &str {
         &self.common().id
     }
@@ -286,6 +299,9 @@ impl Node {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct NodeCommon {
     pub id: String,
+    /// 节点说明；纯展示信息，不参与执行与内容哈希。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub desc: String,
     #[serde(default, skip_serializing_if = "Join::is_default")]
     pub join: Join,
     #[serde(default)]
@@ -433,6 +449,9 @@ pub struct HumanNode {
     #[serde(flatten)]
     pub common: NodeCommon,
     pub form: HumanForm,
+    /// 审核页只读展示字段：字段名 → 表达式；暂停时求值并写进 `run.paused`。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub display: BTreeMap<String, Value>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     #[serde(default)]

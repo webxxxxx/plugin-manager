@@ -57,6 +57,7 @@ pub(super) fn enter_running(
                     node: unsafe_node.clone(),
                     wait_id: None,
                     form: None,
+                    display: None,
                     deadline_ms: None,
                     signal: None,
                     signal_schema: None,

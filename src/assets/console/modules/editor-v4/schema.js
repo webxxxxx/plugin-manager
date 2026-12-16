@@ -29,6 +29,12 @@
       help: '全图唯一；进 JSON Pointer 与事件，保存后不宜改'
     },
     {
+      key: 'desc',
+      label: '描述',
+      type: 'string',
+      help: '节点说明，不参与执行与内容哈希'
+    },
+    {
       key: 'join',
       label: '汇合',
       type: 'join',
@@ -163,6 +169,12 @@
         type: 'object',
         required: true,
         fields: [{ key: 'schema', label: '表单 schema', type: 'json', required: true }]
+      },
+      {
+        key: 'display',
+        label: '展示字段',
+        type: 'mapping',
+        help: '审核页只读展示；字段值是表达式，可引用上游结果'
       },
       { key: 'timeout_secs', label: '超时（秒）', type: 'integer', min: 1 },
       {

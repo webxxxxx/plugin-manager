@@ -2682,6 +2682,11 @@
             '<label class="fv4-field"><span>版本</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;version&quot;]" data-type="string" value="' +
             attr(state.doc.doc.version) +
             '"></label>' +
+            '<label class="fv4-field fv4-field-complex"><span>描述 desc</span><textarea class="fv4-json" rows="2" data-action="set-doc" data-path="' +
+            jsonAttr(['meta', 'desc']) +
+            '" data-type="string">' +
+            esc(state.doc.doc.meta && state.doc.doc.meta.desc ? state.doc.doc.meta.desc : '') +
+            '</textarea></label>' +
             inputParametersField(state, false) +
             contractEditor(state) +
             interfaceEditor(state) +

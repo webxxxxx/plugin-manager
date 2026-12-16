@@ -27,6 +27,7 @@ pub(super) fn append(
             node,
             wait_id: None,
             form: None,
+            display: None,
             deadline_ms: None,
             signal: None,
             signal_schema: None,

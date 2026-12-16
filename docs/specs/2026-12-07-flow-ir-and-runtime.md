@@ -178,6 +178,7 @@
 | 字段 | 语义 |
 |---|---|
 | `id` | 全定义唯一（包括 region body） |
+| `desc` | 节点说明；展示信息，不参与执行与内容哈希 |
 | `kind` | `task` / `value` / `region` / `subflow` / `recursion` / `human` / `wait` / `opaque` |
 | `join` | `all` / `any` / `quorum(n)` / `best_effort` / `no_failure`；缺省 `all` |
 | `on_error` | `fail`（默认）/ `continue` |
@@ -244,12 +245,15 @@
  "form": {"schema": {"type": "object",
    "properties": {"approved": {"type": "boolean"}, "comment": {"type": "string"}},
    "required": ["approved"]}},
+ "display": {"order": {"$from": "/nodes/fetch/out/order"}},
  "timeout_secs": 3600,
  "on_timeout": "fail",
  "out": {"$from": "/reply"}}
 ```
 
 - Run 进入 `paused(wait_input)`；页面显示表单。
+- `display` 是「字段名 → 表达式」映射，暂停时求值进 `run.paused.display`，审核页只读展示；
+  作用域与其它映射一致，但没有 `/reply`，求值失败按节点的 `eval_failed` 失败。
 - 提交值成为 `/reply`；`out` 可投影。
 - `timeout_secs` 到期按 `on_timeout`：`fail`（默认）/ `cancel`（v1 只 `fail`）。
 - `form.schema` 是 JSON Schema；布局由 PageManifest 决定。

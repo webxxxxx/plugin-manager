@@ -118,7 +118,7 @@
 
 ### 2.5 版本与哈希
 
-- 内容哈希去掉 `layout`、`meta` 与 `extensions`。
+- 内容哈希去掉 `layout`、`meta`、`extensions` 与节点 `desc`。
 - Plan 只含 `order`、`roots`、`hash`；join/边准入由运行时解释。
 - 不可变版本、run 绑定版本在 P4 接控制面时落地。
 
@@ -223,7 +223,7 @@ run 记录只是 journal 的物化视图，不是第二份真相。
 细节见 [ADR-0059](../adr/0059-editor-model-and-mapping-layer.md)。摘要：
 
 - 新增 `src/assets/console/modules/editor-v4/{schema,mapping,model,validate}.js`：纯数据层、不碰 DOM，经 `console.manifest.json` 加载，P2-B 的画布/检查器消费。
-- 编辑器持有的文档就是磁盘上的 `flow/2.0` JSON；`contentJSON()` 去掉 `layout`/`meta`/`extensions`，移动节点不改内容哈希；不引入 `flow.steps`。
+- 编辑器持有的文档就是磁盘上的 `flow/2.0` JSON；`contentJSON()` 去掉 `layout`/`meta`/`extensions` 与节点 `desc`，移动节点不改内容哈希；不引入 `flow.steps`。
 - `schema.js` 是 8 种节点、边、策略字段的唯一字段表（类型/必填/枚举），检查器与校验共用。
 - `mapping.js` 提供字段/常量/表达式/默认值构造器与类型校验；指针作用域 `/input`、`/params`、`/const`、`/nodes/<id>/out`，输出映射另有 `/reply`；issue 精确到字段。
 - `validate.js` 本地校验的 code/path 与 `src/flow/validate.rs` 对齐；`remote()` 接后端 `flow validate`（P4 注入 transport），`locate()` 把 issue 映射回节点/字段。

@@ -427,6 +427,19 @@ fn node_mappings(node: &Node, node_path: &str, env: &Env, issues: &mut Vec<Issue
                 };
                 check_mapping(output, None, env, vars, &at("out"), issues);
             }
+            for (field, expression) in &human.display {
+                let field_path = if field.trim().is_empty() {
+                    issues.push(Issue::new(
+                        at("display"),
+                        "flow.human.display",
+                        "展示字段名不能为空",
+                    ));
+                    at("display")
+                } else {
+                    format!("{}/{}", at("display"), field)
+                };
+                check_mapping(expression, None, env, env.vars, &field_path, issues);
+            }
         }
         Node::Wait(_) | Node::Opaque(_) => {}
     }

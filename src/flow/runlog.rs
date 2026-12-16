@@ -816,6 +816,7 @@ mod tests {
                 node: Some("n0".into()),
                 wait_id: None,
                 form: None,
+                display: None,
                 deadline_ms: None,
                 signal: None,
                 signal_schema: None,
