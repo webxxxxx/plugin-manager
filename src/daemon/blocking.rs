@@ -527,7 +527,13 @@ fn commit_install(
     };
     let mut poll = || {};
     let mut hooks = crate::supervise::ops::hook::Runner::new(paths, limits, &mut poll);
-    let result = crate::manage::install_package(
+    let mut downloader = crate::face::store::StoreComponentDownloader::new(
+        config,
+        crate::selfinstall::upgrade::STORE_ID,
+        None,
+    );
+    let allow_insecure = config.settings.allow_insecure_install;
+    let result = crate::manage::install_package_with(
         paths,
         limits,
         &verified.package,
@@ -537,6 +543,8 @@ fn commit_install(
         requested_root,
         verified.domain,
         &mut hooks,
+        Some(&mut downloader),
+        allow_insecure,
     );
     match result {
         Ok(service) => Ok(service),
@@ -545,7 +553,7 @@ fn commit_install(
         {
             // The package fits only after the old versions go: same fallback
             // the synchronous path has always had (#432).
-            crate::manage::install_package(
+            crate::manage::install_package_with(
                 paths,
                 limits,
                 &verified.package,
@@ -555,6 +563,8 @@ fn commit_install(
                 requested_root,
                 verified.domain,
                 &mut hooks,
+                Some(&mut downloader),
+                allow_insecure,
             )
             .map_err(crate::manage::InstallFailure::into_problem)
         }

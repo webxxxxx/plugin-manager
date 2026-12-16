@@ -129,6 +129,7 @@ impl ImportFlow {
                     return match install_staged(
                         config,
                         &root,
+                        &staged.manifest,
                         staged.manifest.id(),
                         &staged.manifest.version,
                         "replace",

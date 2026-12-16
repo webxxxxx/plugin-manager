@@ -15,18 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::platform::config::Config;
-use crate::wire::control::channel;
-use crate::wire::message::tool::{tools_call_result, ToolReply};
 
-const CONTROL_TIMEOUT: Duration = Duration::from_secs(300);
-const POLL: Duration = Duration::from_millis(200);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// One active job plus this many finished ones are kept for polling.
 const RECENT: usize = 8;
 
@@ -338,80 +333,40 @@ fn run(
         .store
         .clone()
         .unwrap_or_else(|| crate::selfinstall::upgrade::STORE_ID.to_string());
-    ensure_store(config, &store).map_err(JobError::Failed)?;
-    let entry = entry_json(request, domain);
+    crate::face::store::ensure_store(config, &store).map_err(JobError::Failed)?;
     update(job, |job| {
         job.phase = "downloading";
         job.message = "正在下载".to_string();
     });
-    let started = payload(&tool_call(config, &store, "download", entry).map_err(JobError::Failed)?);
-    apply_store_job(job, &started);
-    let mut downloaded_path = started
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-
-    let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
-    loop {
-        if cancelled(job) {
-            cancel_download(config, &store);
-            discard_package(config, downloaded_path.as_deref());
-            return Err(JobError::Cancelled);
-        }
-        if Instant::now() > deadline {
-            cancel_download(config, &store);
-            discard_package(config, downloaded_path.as_deref());
-            return Err(JobError::Failed("下载超时".to_string()));
-        }
-        let status = payload(
-            &tool_call(config, &store, "download_status", json!({})).map_err(JobError::Failed)?,
-        );
-        let store_job = status.get("job").cloned().unwrap_or(Value::Null);
-        apply_store_job(job, &status);
-        if let Some(path) = status.get("path").and_then(Value::as_str) {
-            downloaded_path = Some(path.to_string());
-        }
-        let phase = store_job.get("phase").and_then(Value::as_str).unwrap_or("");
-        match phase {
-            "ready" => break,
-            "error" => {
-                let message = store_job
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("下载失败")
-                    .to_string();
-                cancel_download(config, &store);
-                discard_package(config, downloaded_path.as_deref());
-                return Err(JobError::Failed(message));
-            }
-            _ => thread::sleep(POLL),
-        }
-    }
-
-    if cancelled(job) {
-        cancel_download(config, &store);
-        discard_package(config, downloaded_path.as_deref());
-        return Err(JobError::Cancelled);
-    }
-    let raw = downloaded_path.ok_or_else(|| {
-        cancel_download(config, &store);
-        JobError::Failed(format!("{} 下载完成但没有返回 path", store))
+    let path = crate::face::store::download_to_temp(
+        config,
+        &store,
+        crate::face::store::PackageRequest {
+            kind: domain.as_str(),
+            name: &request.name,
+            version: &request.version,
+            platform: &request.platform,
+            device: request.device.as_deref(),
+        },
+        &|| cancelled(job),
+        &mut |downloaded, total, message| {
+            update(job, |job| {
+                job.downloaded = downloaded;
+                if total.is_some() {
+                    job.total = total;
+                }
+                if let Some(message) = message {
+                    job.message = message.to_string();
+                }
+            });
+        },
+    )
+    .map_err(|error| match error {
+        crate::face::store::DownloadError::Cancelled => JobError::Cancelled,
+        crate::face::store::DownloadError::Failed(message) => JobError::Failed(message),
     })?;
-    let path = match host_temp_path(config, &raw) {
-        Ok(path) => path,
-        Err(message) => {
-            cancel_download(config, &store);
-            discard_package(config, Some(&raw));
-            return Err(JobError::Failed(message));
-        }
-    };
-    // The package is ours from here: every exit path removes it, including a
-    // panic. The store's own cancel is called too, to clear its job slot.
     let _package = TempFileGuard { path: path.clone() };
-    // A delete that lands between the loop and `plugin.install` still wins; the
-    // guard above removes the file, and the store clears its slot.
     if cancelled(job) {
-        cancel_download(config, &store);
         return Err(JobError::Cancelled);
     }
     update(job, |job| {
@@ -419,7 +374,7 @@ fn run(
         job.message = "正在安装".to_string();
     });
     let strategy = request.strategy.as_deref().unwrap_or("replace");
-    let installed = control(
+    let installed = crate::face::store::control(
         config,
         "plugin.install",
         json!({
@@ -430,47 +385,7 @@ fn run(
             "domain": domain.as_str(),
         }),
     );
-    cancel_download(config, &store);
     installed.map(|_| ()).map_err(JobError::Failed)
-}
-
-/// The store must only hand the host a file inside its own temp directory.
-fn host_temp_path(config: &Config, raw: &str) -> Result<PathBuf, String> {
-    let temp = config
-        .paths
-        .temp_dir
-        .canonicalize()
-        .unwrap_or_else(|_| config.paths.temp_dir.clone());
-    let path = PathBuf::from(raw)
-        .canonicalize()
-        .map_err(|error| format!("download path {}: {}", raw, error))?;
-    if !path.starts_with(&temp) {
-        return Err(format!(
-            "download path {} is outside host temp {}",
-            path.display(),
-            temp.display()
-        ));
-    }
-    Ok(path)
-}
-
-/// Drop the host-temp package when a job ends before `plugin.install` owns it.
-/// The store's `download_cancel` clears its transfer and cache; this is the
-/// host copy, so a cancel must not leave the `.spk` sitting in `temp_dir`.
-fn discard_package(config: &Config, raw: Option<&str>) {
-    let Some(raw) = raw else {
-        return;
-    };
-    let temp = config
-        .paths
-        .temp_dir
-        .canonicalize()
-        .unwrap_or_else(|_| config.paths.temp_dir.clone());
-    let path = PathBuf::from(raw);
-    let path = path.canonicalize().unwrap_or(path);
-    if path.starts_with(&temp) {
-        let _ = std::fs::remove_file(path);
-    }
 }
 
 /// Remove one host-temp package when the transaction leaves, however it leaves.
@@ -484,131 +399,10 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// The catalog entry the store is asked for. `kind` is the install domain, so a
-/// core request looks in the core catalog instead of the plugin one.
-fn entry_json(request: &Request, domain: crate::manage::Domain) -> Value {
-    json!({
-        "kind": domain.as_str(),
-        "name": request.name,
-        "version": request.version,
-        "platform": request.platform,
-        "device": request.device.clone().unwrap_or_default(),
-    })
-}
-
-/// Unwrap the MCP content block with the host-wide projection rule (#620).
-/// `store` answers with
-/// `{"content":[{"type":"text","text":"<json>"}],"isError":false}`; a blob
-/// result and a multi-block result stay raw and are handled by the caller.
-fn payload(result: &Value) -> Value {
-    if result.pointer("/structuredContent/$blob").is_some()
-        || result
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|blocks| blocks.len() > 1)
-    {
-        return result.clone();
-    }
-    match tools_call_result(result) {
-        ToolReply::Value(value) if !value.is_string() && !value.is_null() => value,
-        _ => result.clone(),
-    }
-}
-
-fn apply_store_job(job: &Arc<Mutex<Job>>, value: &Value) {
-    let Some(store_job) = value.get("job").filter(|job| !job.is_null()) else {
-        return;
-    };
-    let downloaded = store_job
-        .get("downloaded")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let total = store_job.get("total").and_then(Value::as_u64);
-    let message = store_job
-        .get("message")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    update(job, |job| {
-        job.downloaded = downloaded;
-        if total.is_some() {
-            job.total = total;
-        }
-        if let Some(message) = message {
-            job.message = message;
-        }
-    });
-}
-
 fn cancelled(job: &Arc<Mutex<Job>>) -> bool {
     job.lock()
         .map(|job| job.cancel.load(Ordering::SeqCst))
         .unwrap_or(true)
-}
-
-fn ensure_store(config: &Config, store: &str) -> Result<(), String> {
-    let status =
-        control(config, "svc.status", json!({ "id": store, "probe": false })).map_err(|error| {
-            if error.contains("unknown service") {
-                format!("{store} 系统组件未安装")
-            } else {
-                error
-            }
-        })?;
-    if crate::selfinstall::upgrade::store_ready(&status) {
-        return Ok(());
-    }
-    control(config, "svc.start", json!({ "id": store }))
-        .map(|_| ())
-        .map_err(|error| format!("cannot start {store}: {error}"))
-}
-
-fn tool_call(config: &Config, store: &str, tool: &str, arguments: Value) -> Result<Value, String> {
-    let name = format!("{store}.{tool}");
-    let response = channel::request_stream(
-        config.paths.control_dir(),
-        "registry.call",
-        json!({ "name": name, "arguments": arguments }),
-        Some(CONTROL_TIMEOUT),
-        || false,
-        |_notification| {},
-    )
-    .map_err(|error| format!("svcd control request: {}", error))?;
-    if let Some(error) = response.error {
-        return Err(format!("{}: {}", name, error.message));
-    }
-    let result = response
-        .result
-        .ok_or_else(|| format!("{} returned no result", name))?;
-    if let ToolReply::Error(detail) = tools_call_result(&result) {
-        return Err(format!(
-            "{}: {}",
-            name,
-            detail.unwrap_or_else(|| "the plugin reported an error".into())
-        ));
-    }
-    Ok(result)
-}
-
-fn control(config: &Config, method: &str, params: Value) -> Result<Value, String> {
-    let response = channel::request_stream(
-        config.paths.control_dir(),
-        method,
-        params,
-        Some(CONTROL_TIMEOUT),
-        || false,
-        |_notification| {},
-    )
-    .map_err(|error| format!("svcd control request: {}", error))?;
-    if let Some(error) = response.error {
-        return Err(format!("{}: {}", method, error.message));
-    }
-    Ok(response.result.unwrap_or(Value::Null))
-}
-
-/// Clear the store's download slot and its target file. The host temp package
-/// is owned by `TempFileGuard`; this is only the store-side state.
-fn cancel_download(config: &Config, store: &str) {
-    let _ = tool_call(config, store, "download_cancel", json!({}));
 }
 
 fn now_secs() -> u64 {
@@ -620,7 +414,6 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
 
     #[test]
@@ -629,13 +422,19 @@ mod tests {
             "content": [{"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"}],
             "isError": false
         });
-        assert_eq!(payload(&text)["job"]["phase"], json!("ready"));
+        assert_eq!(
+            crate::face::store::payload(&text)["job"]["phase"],
+            json!("ready")
+        );
 
         let structured = json!({
             "content": [{"type": "text", "text": "ignored"}],
             "structuredContent": {"job": {"phase": "ready"}}
         });
-        assert_eq!(payload(&structured)["job"]["phase"], json!("ready"));
+        assert_eq!(
+            crate::face::store::payload(&structured)["job"]["phase"],
+            json!("ready")
+        );
 
         let multi = json!({
             "content": [
@@ -643,15 +442,15 @@ mod tests {
                 {"type": "text", "text": "extra"}
             ]
         });
-        assert_eq!(payload(&multi), multi);
+        assert_eq!(crate::face::store::payload(&multi), multi);
 
         let blob = json!({
             "content": [{"type": "text", "text": "blob b1"}],
             "structuredContent": {"$blob": "b1", "size": 4}
         });
-        assert_eq!(payload(&blob), blob);
+        assert_eq!(crate::face::store::payload(&blob), blob);
 
         let raw = json!({"job": {"phase": "ready"}});
-        assert_eq!(payload(&raw), raw);
+        assert_eq!(crate::face::store::payload(&raw), raw);
     }
 }

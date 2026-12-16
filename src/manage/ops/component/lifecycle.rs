@@ -25,11 +25,14 @@ use crate::manage::ops::component::payload::{
 use crate::manage::ops::scan::read_manifest;
 use crate::platform::paths::Paths;
 
+use super::download::{combine_component_errors, verify_downloaded_component, ComponentFetch};
+
 /// 主插件安装过程中需要回滚/收尾的复合资源。
 #[derive(Debug, Default)]
 pub struct CompositeInstall {
     created_payloads: Vec<(ComponentIdentity, PathBuf)>,
     temp_dirs: Vec<PathBuf>,
+    temp_files: Vec<PathBuf>,
     stale_deps: Vec<String>,
     #[cfg(feature = "flow")]
     flow: Option<crate::flow::app::AppFlowInstall>,
@@ -61,6 +64,9 @@ impl CompositeInstall {
         for dir in self.temp_dirs {
             let _ = fs::remove_dir_all(dir);
         }
+        for file in self.temp_files {
+            let _ = fs::remove_file(file);
+        }
         prune_unreferenced_components(paths);
     }
 
@@ -73,6 +79,9 @@ impl CompositeInstall {
         }
         for dir in self.temp_dirs {
             let _ = fs::remove_dir_all(dir);
+        }
+        for file in self.temp_files {
+            let _ = fs::remove_file(file);
         }
         for (identity, dir) in self.created_payloads {
             if identity_referenced(paths, &identity) {
@@ -97,10 +106,11 @@ enum PayloadSource<'a> {
 }
 
 /// 为内存里的 `Package` 准备复合安装事务；非复合包返回 None。
-pub fn begin_package(
+pub fn begin_package_with(
     paths: &Paths,
     plugin_dir: &Path,
     package: &package::Package,
+    fetch: Option<ComponentFetch<'_>>,
 ) -> Result<Option<CompositeInstall>, ProblemError> {
     if !package.manifest.is_composite() {
         return Ok(None);
@@ -110,14 +120,16 @@ pub fn begin_package(
         plugin_dir,
         &package.manifest,
         PayloadSource::Files(&package.files),
+        fetch,
     )
 }
 
 /// 为已解包的 `StagedPackage` 准备复合安装事务；非复合包返回 None。
-pub fn begin_staged(
+pub fn begin_staged_with(
     paths: &Paths,
     plugin_dir: &Path,
     staged: &package::StagedPackage,
+    fetch: Option<ComponentFetch<'_>>,
 ) -> Result<Option<CompositeInstall>, ProblemError> {
     if !staged.manifest.is_composite() {
         return Ok(None);
@@ -127,6 +139,7 @@ pub fn begin_staged(
         plugin_dir,
         &staged.manifest,
         PayloadSource::Dir(&staged.root),
+        fetch,
     )
 }
 
@@ -135,6 +148,7 @@ fn begin(
     plugin_dir: &Path,
     manifest: &package::Manifest,
     source: PayloadSource<'_>,
+    fetch: Option<ComponentFetch<'_>>,
 ) -> Result<Option<CompositeInstall>, ProblemError> {
     let mut tx = CompositeInstall::default();
     let prepared = (|| -> Result<(), ProblemError> {
@@ -149,7 +163,7 @@ fn begin(
             .unwrap_or_default();
         let owners = flows::app_flow_owners(paths);
 
-        prepare_payloads(paths, manifest, &source, &mut tx)?;
+        prepare_payloads(paths, manifest, &source, fetch, &mut tx)?;
         let flow = prepare_flows(paths, manifest, &old_flow_ids, &owners)?;
         #[cfg(feature = "flow")]
         {
@@ -184,18 +198,24 @@ fn prepare_payloads(
     paths: &Paths,
     manifest: &package::Manifest,
     source: &PayloadSource<'_>,
+    mut fetch: Option<ComponentFetch<'_>>,
     tx: &mut CompositeInstall,
 ) -> Result<(), ProblemError> {
+    let mut failures = Vec::new();
     for reference in &manifest.components {
         let identity = ComponentIdentity::from_ref(reference);
-        identity.validate()?;
+        if let Err(error) = identity.validate() {
+            failures.push(component_failure(reference, error));
+            continue;
+        }
         if reference.platform != crate::platform::target() {
-            return Err(Problem::UnsupportedPlatform.error(format!(
+            failures.push(Problem::UnsupportedPlatform.error(format!(
                 "component {} is for {}, host {}",
                 reference.id,
                 reference.platform,
                 crate::platform::target()
             )));
+            continue;
         }
         if existing_component_dir(paths, &identity).is_some() {
             continue;
@@ -205,41 +225,128 @@ fn prepare_payloads(
             .clone()
             .unwrap_or_else(|| component_payload_dir(&reference.id));
         if !relative.starts_with(COMPONENT_PAYLOAD_PREFIX) {
-            return Err(Problem::Invalid.error(format!(
+            failures.push(Problem::Invalid.error(format!(
                 "component payload path must be under {COMPONENT_PAYLOAD_PREFIX}: {relative}"
             )));
+            continue;
         }
-        crate::kernel::layout::check_path(&relative).map_err(|error| {
-            Problem::Invalid.error(format!(
+        if let Err(error) = crate::kernel::layout::check_path(&relative) {
+            failures.push(Problem::Invalid.error(format!(
                 "component {} payload path: {}",
                 reference.id,
                 error.detail()
-            ))
-        })?;
-        let dir = match source {
-            PayloadSource::Dir(root) => {
-                let dir = root.join(&relative);
-                if !dir.join("manifest.json").is_file() {
-                    return Err(missing_payload_error(reference));
+            )));
+            continue;
+        }
+        let dir = match embedded_payload(paths, &relative, reference, source, tx) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => {
+                let Some(fetcher) = fetch.as_mut() else {
+                    failures.push(missing_payload_error(reference));
+                    continue;
+                };
+                let downloaded = match fetcher.downloader.download(reference) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        failures.push(component_failure(reference, error));
+                        continue;
+                    }
+                };
+                tx.temp_files.push(downloaded.clone());
+                match install_downloaded_component(
+                    paths,
+                    reference,
+                    &downloaded,
+                    fetcher.allow_insecure,
+                    fetcher.opt_in_hooks,
+                    tx,
+                ) {
+                    Ok(dir) => dir,
+                    Err(error) => {
+                        failures.push(component_failure(reference, error));
+                        continue;
+                    }
                 }
-                dir
             }
-            PayloadSource::Files(files) => {
-                let dir = materialize_payload(paths, &relative, files, tx)
-                    .map_err(|error| missing_payload_error_with(reference, error.detail()))?;
-                dir
+            Err(error) => {
+                failures.push(component_failure(reference, error));
+                continue;
             }
         };
-        let (installed, created) = install_component_payload(paths, &identity, &dir)?;
-        if created {
-            tx.created_payloads.push((identity.clone(), installed));
-        }
-        if matches!(source, PayloadSource::Files(_)) {
-            // 临时目录等成功后统一清，回滚时同样会清。
-            tx.temp_dirs.push(dir);
+        match install_component_payload(paths, &identity, &dir) {
+            Ok((installed, created)) => {
+                if created {
+                    tx.created_payloads.push((identity.clone(), installed));
+                }
+            }
+            Err(error) => failures.push(component_failure(reference, error)),
         }
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(combine_component_errors(failures))
+    }
+}
+
+fn component_failure(reference: &ComponentRef, error: ProblemError) -> ProblemError {
+    ProblemError::new(
+        error.problem,
+        format!(
+            "component {} {}: {}",
+            reference.id,
+            reference.version,
+            error.detail()
+        ),
+    )
+}
+
+fn embedded_payload(
+    paths: &Paths,
+    relative: &str,
+    reference: &ComponentRef,
+    source: &PayloadSource<'_>,
+    tx: &mut CompositeInstall,
+) -> Result<Option<PathBuf>, ProblemError> {
+    match source {
+        PayloadSource::Dir(root) => {
+            let dir = root.join(relative);
+            if dir.join("manifest.json").is_file() {
+                return Ok(Some(dir));
+            }
+            if reference.path.is_some() {
+                return Err(missing_payload_error(reference));
+            }
+            Ok(None)
+        }
+        PayloadSource::Files(files) => {
+            let prefix = format!("{relative}/");
+            if !files.iter().any(|file| file.path.starts_with(&prefix)) {
+                if reference.path.is_some() {
+                    return Err(missing_payload_error(reference));
+                }
+                return Ok(None);
+            }
+            let dir = materialize_payload(paths, relative, files, tx)
+                .map_err(|error| missing_payload_error_with(reference, error.detail()))?;
+            Ok(Some(dir))
+        }
+    }
+}
+
+fn install_downloaded_component(
+    paths: &Paths,
+    reference: &ComponentRef,
+    downloaded: &Path,
+    allow_insecure: bool,
+    opt_in_hooks: bool,
+    tx: &mut CompositeInstall,
+) -> Result<PathBuf, ProblemError> {
+    let package =
+        verify_downloaded_component(paths, reference, downloaded, allow_insecure, opt_in_hooks)?;
+    let dir = temp_component_dir(paths, tx)?;
+    package.write_to(&dir)?;
+    Ok(dir)
 }
 
 fn missing_payload_error(reference: &ComponentRef) -> ProblemError {
@@ -253,14 +360,8 @@ fn missing_payload_error_with(reference: &ComponentRef, detail: &str) -> Problem
     ))
 }
 
-fn materialize_payload(
-    paths: &Paths,
-    relative: &str,
-    files: &[FileData],
-    tx: &mut CompositeInstall,
-) -> Result<PathBuf, ProblemError> {
+fn temp_component_dir(paths: &Paths, tx: &mut CompositeInstall) -> Result<PathBuf, ProblemError> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let prefix = format!("{relative}/");
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -276,6 +377,17 @@ fn materialize_payload(
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     tx.temp_dirs.push(dir.clone());
+    Ok(dir)
+}
+
+fn materialize_payload(
+    paths: &Paths,
+    relative: &str,
+    files: &[FileData],
+    tx: &mut CompositeInstall,
+) -> Result<PathBuf, ProblemError> {
+    let prefix = format!("{relative}/");
+    let dir = temp_component_dir(paths, tx)?;
     let result = (|| -> Result<(), ProblemError> {
         for file in files {
             let Some(rest) = file.path.strip_prefix(&prefix) else {

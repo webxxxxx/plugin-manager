@@ -225,7 +225,7 @@ svc trust list | add key.pub | remove <keyId>
 
 **配置表单**：包里放 `config.schema.json`（或 manifest 的 `configSchema` 指路）就能让配置页出字段级表单：`schema: 2`、`format`（json / ini / yaml / toml / text）、`fields` 树、`definitions` + `ref` 复用、`secret` 防误看、`titleKey` 控数组卡片标题；服务端校验必填、类型、范围与只读字段后再跑插件的 `configCheck`。没有 schema 的插件行为不变。
 
-**复合应用包（完整包）**：安装完整包时宿主按组件锁身份（`id+version+platform+sha256`）解析依赖载荷，已装则复用，否则把包内载荷落共享存储；应用只占一个顶层服务条目，子插件实例由组件运行时按应用配置指纹拉起（控制台主列表可展开手风琴查看依赖状态/版本/配置/UI 入口）。应用自带 flow 写入 flow store，内部 id 为 `<app>.<flow>`，编排页按应用分组、只读且可复制到根级，bindings 固定，触发器默认停用可手动启用。应用配置页按有 schema 的子插件分 tab，每个应用独立保存配置；相同配置（JSON 按语义比较）默认共用实例，`app_component_isolation = true` 时每个应用独立进程。卸载/升级按两层引用计数处理：仍被其他应用依赖的共享载荷与旧版本保留，卸载主插件会移除它的依赖边、flow 与组件配置，仍被依赖的独立子插件拒绝卸载并列出依赖者。
+**复合应用包（完整包与精简包）**：安装完整包时宿主按组件锁身份（`id+version+platform+sha256`）解析依赖载荷，已装则复用，否则把包内载荷落共享存储；精简包不带组件载荷，安装时对缺失组件经 store 精确下载到宿主临时目录，校验结构、签名/trust 与归档哈希后落同一份共享存储（已按同身份安装则跳过下载；离线或任一组件失败整体失败并列出缺项，不回退本机同名插件；`allow_insecure_install` 只放宽签名规则）。应用只占一个顶层服务条目，子插件实例由组件运行时按应用配置指纹拉起（控制台主列表可展开手风琴查看依赖状态/版本/配置/UI 入口）。应用自带 flow 写入 flow store，内部 id 为 `<app>.<flow>`，编排页按应用分组、只读且可复制到根级，bindings 固定，触发器默认停用可手动启用。应用配置页按有 schema 的子插件分 tab，每个应用独立保存配置；相同配置（JSON 按语义比较）默认共用实例，`app_component_isolation = true` 时每个应用独立进程。卸载/升级按两层引用计数处理：仍被其他应用依赖的共享载荷与旧版本保留，卸载主插件会移除它的依赖边、flow 与组件配置，仍被依赖的独立子插件拒绝卸载并列出依赖者。
 
 **商店**：初版商店就是一个普通插件（[store](https://github.com/webxxxxx/plugins/tree/main/plugins/store) + [store-ui](https://github.com/webxxxxx/plugins/tree/main/plugins/store-ui)），读 CI 生成的发布表、只列本机 `platform` 能装的包，下载后交给宿主安装，签名与平台校验仍由 svcd 做。
 

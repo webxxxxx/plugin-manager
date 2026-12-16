@@ -189,7 +189,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | `configCheck` | object | 否 | `{path, args?}`；校验命令，path 在 `files[]`、可执行；声明 check 却没有 config → 安装失败 |
 
 - 文件名是 `<id>-<version>-<platform>.spk`，带**完整目标三元组**（只写 arch 无法区分 musl 与 gnu）；声明了 `compat.devices` 的包再追加列表**第一个** id（`<id>-<version>-<platform>-<device>.spk`），这个后缀只是人读提示，完整列表仍以 manifest 为准；`platform` 字段本身仍不带 `arch` 字段（见 §11）。
-- **复合应用包（#954）**：manifest 声明 `components[]` 即进入复合模式，不要求外层 `exec`（显式声明的单一 `exec` 也保留，不再强制）。`capabilities` 由组件能力按 `<dep>.<cap>` 命名空间聚合（全部能力，带 `desc` / `inputSchema` / `outputSchema`，外层不写 `hook`）；`plugin verify` 要求每个能力前缀都是已声明的组件 id。完整包在 `payload/components/<dep>/` 下保留组件的 `manifest.json`、`signature.json`（有签名时）、`files[]` 声明文件与配置 schema；精简包只保留 `components[]` 引用锁与聚合元数据，不含组件载荷。校验完整包时会重新核对组件 manifest、`files[]` 尺寸/哈希/模式、按可见解包内容重建规范 `.spk` 以核对 `components[].sha256`、配置 schema 与 `configTabs`、聚合能力表；精简包只校验锁与元数据形状（`.spk` 哈希由 #956 下载时核对）。
+- **复合应用包（#954）**：manifest 声明 `components[]` 即进入复合模式，不要求外层 `exec`（显式声明的单一 `exec` 也保留，不再强制）。`capabilities` 由组件能力按 `<dep>.<cap>` 命名空间聚合（全部能力，带 `desc` / `inputSchema` / `outputSchema`，外层不写 `hook`）；`plugin verify` 要求每个能力前缀都是已声明的组件 id。完整包在 `payload/components/<dep>/` 下保留组件的 `manifest.json`、`signature.json`（有签名时）、`files[]` 声明文件与配置 schema；精简包只保留 `components[]` 引用锁与聚合元数据，不含组件载荷。校验完整包时会重新核对组件 manifest、`files[]` 尺寸/哈希/模式、按可见解包内容重建规范 `.spk` 以核对 `components[].sha256`、配置 schema 与 `configTabs`、聚合能力表；精简包只校验锁与元数据形状（`.spk` 哈希在下载安装时核对）。
 - **复合包工程输入**：`plugin bundle <dir>` 必须至少带一个 `components/*.spk`（能力与配置 tab 从组件 manifest 聚合；依赖 `.spk` 必须是 `plugin bundle` 产出的规范可复现归档，完整包据此核对 `components[].sha256`），从 `<dir>/flows/*.json` 读取应用 flow（`id` 自动加 `<app>.` 前缀，已带前缀的保持不变）、从 `payload/web/` 读取 UI；`manifest.json` 骨架可带 `components[].source` 元数据或供核对的锁字段（`version`/`platform`/`sha256`/`device`），与实际 `.spk` 不一致时拒绝。默认打精简包；`--fat` 解包组件载荷。`components/` 与 `flows/` 是打包输入，不进入外层 `files[]`；`payload/components/` 由打包器管理，包内不注入 supervisor 二进制。
 - **canonical manifest**：打包器必须产出「排序键 + 紧凑 + 无尾换行 + 无 BOM」的 `manifest.json`；签名覆盖原样字节。
 - 未知字段忽略；未知 `schema` 主版本拒绝；主版本内加法兼容。
@@ -219,6 +219,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 空间不足自动降级为 `replace`；`install -` 只在 `replace` 下允许；降级需 `--allow-downgrade`；运行中的版本永不删；卸载默认保留 config/state，`--purge` 才清（并删除服务/安装钩子日志）。
 - 所有安装入口默认 `replace`；`--strategy keep-old` 显式保留。Web 控制台不提供策略选择。
 - **复合应用包安装与引用计数（#955）**：完整包安装时按组件身份先查共享存储或独立安装的同身份载荷，缺失则从包内载荷落共享存储；包内 flow 写入 flow store（触发器旁路配置默认停用，升级保留已启用状态），升级替换时清掉旧应用不再声明的 flow 与组件私有配置。安装事务失败会回滚本次新建的组件载荷、flow 文件与临时目录，不留半装状态。应用只有一个顶层服务条目，子插件实例由宿主组件运行时按应用配置指纹拉起；应用配置页按有 schema 的子插件出配置 tab，表单写入该应用自己的 `<app>/components/<dep>/config`，运行时按规范化后的配置内容指纹切换/复用实例（JSON 忽略空白与键顺序）。卸载应用删除它的 flow 与组件私有配置、停止无引用实例；共享载荷只在不再被任何主插件依赖且没有独立安装同身份时删除；卸载仍被复合应用依赖的独立子插件会被拒绝并列出依赖它的应用。
+- **精简包下载与校验（#956）**：精简包安装时先按组件锁身份 `id + version + platform + sha256` 查共享存储/带同身份标记的独立安装，已装则复用且不下载；缺失组件通过 `store` 系统组件的 `download(kind="plugin", name, version, platform, device)` 取到宿主临时目录，再按标准包流程校验结构、签名/trust 与身份/设备锁，核对归档 `sha256` 后通过同一事务落共享组件存储并复用 #955 的启动与引用计数。任一组件缺货、store 不可用/离线、下载失败或哈希/签名/trust 不符时整体失败并合并列出缺项与原因，回滚新建载荷/临时文件/flow，不留半装状态；离线不回退本机同名已装插件。`allow_insecure_install` 只放宽签名规则，不跳过哈希与结构校验。HTTP 上传面在把 staged 包交给 daemon 前完成 store 下载并预检，daemon/CLI 的 `plugin.install` 路径在后台安装 worker 内下载；升级时锁变化才取新版本，旧版本仍被其他应用引用时保留。
 
 ### 2.5 hooks
 
@@ -642,6 +643,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 2026-11-29（#353，ADR-0006 修订）：插件也可以是一次性服务——manifest 顶层 `remain_after_exit: true`（默认 `false`）让成功退出 0 的插件保持 `running`/`pid` 空，语义与 core 一致。只对无通道插件开放：`exec.ready` 为 `exec`/`port`，且 `ready: "exec"` 时 `protocol ≠ 3`，并且不得声明 `lifecycle.started`；安装校验与启动扫描共用 `kernel::peer`（`is_channel_peer` 与 `one_shot_conflict`）。旧宿主忽略该字段（§11）：一次性包能装，但退出 0 仍按常驻语义报 `stopped`。
 - 2026-12-16（#954，ADR-0067/0068）：manifest 新增复合应用包的 `components` / `flows` / `configTabs`，不要求外层 `exec`；`plugin bundle` 从 `components/*.spk` 与 `flows/*.json` 聚合 `<dep>.<cap>` 能力、应用 flow 与配置 tab，默认精简包、`--fat` 解包组件载荷到 `payload/components/<dep>/`；`plugin verify` 同时校验完整包与精简包（组件锁与规范归档哈希、组件 manifest/生命周期、文件哈希与配置/能力聚合）。
 - 2026-12-16（#955，ADR-0067）：完整复合应用包安装事务与引用计数：组件载荷按身份共享落盘，应用 flow 写入 flow store（只读、按应用分组、触发器默认停用、固定 bindings），配置页按应用独立保存组件配置并出 tabs，控制台主列表手风琴展示子插件，升级保留仍被其他应用引用的旧载荷，卸载按引用计数清理并拒绝卸载仍被依赖的独立子插件；JSON 配置指纹按语义规范化以复用同值实例。
+- 2026-12-16（#956，ADR-0068）：精简复合应用包装载：缺失组件经 store 精确 `download(kind="plugin", name, version, platform, device)` 取到宿主临时目录，校验结构/签名/trust/归档 `sha256` 后落共享组件存储；已装同身份复用且不下载，组件失败整体回滚并列出缺项与原因，离线不回退本机同名插件；`allow_insecure_install` 只放宽签名，HTTP 上传面与 `plugin.install` worker 都接入。
 
 ## 16. 实施票（2026-11-12 拆出）
 

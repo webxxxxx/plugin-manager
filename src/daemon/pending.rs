@@ -222,6 +222,7 @@ mod tests {
             expected_version: None,
             root: None,
             domain: Domain::Plugin,
+            components: Vec::new(),
         }
     }
 

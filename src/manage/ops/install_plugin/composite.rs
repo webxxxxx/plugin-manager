@@ -2,6 +2,34 @@
 
 use super::*;
 
+/// 安装一个已校验的包；单插件与复合包共用同一条写入/回滚路径。
+#[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
+pub fn install_package(
+    paths: &Paths,
+    limits: &crate::platform::limits::Limits,
+    package: &Package,
+    strategy: Strategy,
+    opt_in_hooks: bool,
+    host_interpreter: Option<Interpreter>,
+    requested_root: Option<&Path>,
+    domain: Domain,
+    hooks: &mut dyn Hooks,
+) -> Result<Service, InstallFailure> {
+    install_package_with(
+        paths,
+        limits,
+        package,
+        strategy,
+        opt_in_hooks,
+        host_interpreter,
+        requested_root,
+        domain,
+        hooks,
+        None,
+        false,
+    )
+}
+
 /// 安装落盘后生成的顶层服务：复合应用包投影为组件应用条目，单插件走原有
 /// `service_from_manifest`。
 pub(super) fn installed_service(
@@ -52,9 +80,11 @@ impl CompositeTxn {
         paths: &Paths,
         plugin_dir: &Path,
         package: &Package,
+        fetch: Option<crate::manage::ops::component::ComponentFetch<'_>>,
     ) -> Result<Self, InstallFailure> {
-        let inner = crate::manage::ops::component::begin_package(paths, plugin_dir, package)
-            .map_err(InstallFailure::Refused)?;
+        let inner =
+            crate::manage::ops::component::begin_package_with(paths, plugin_dir, package, fetch)
+                .map_err(InstallFailure::Refused)?;
         Self::create_dir(paths, plugin_dir, inner).map_err(InstallFailure::Refused)
     }
 
@@ -62,8 +92,10 @@ impl CompositeTxn {
         paths: &Paths,
         plugin_dir: &Path,
         staged: &package::StagedPackage,
+        fetch: Option<crate::manage::ops::component::ComponentFetch<'_>>,
     ) -> Result<Self, ProblemError> {
-        let inner = crate::manage::ops::component::begin_staged(paths, plugin_dir, staged)?;
+        let inner =
+            crate::manage::ops::component::begin_staged_with(paths, plugin_dir, staged, fetch)?;
         Self::create_dir(paths, plugin_dir, inner)
     }
 

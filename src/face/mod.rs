@@ -53,6 +53,7 @@ pub mod routes;
 pub mod run_sse;
 #[cfg(feature = "http")]
 pub mod static_site;
+pub mod store;
 #[cfg(feature = "http")]
 pub mod support;
 pub mod uichannel;
