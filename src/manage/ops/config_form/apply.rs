@@ -205,11 +205,13 @@ pub fn apply_form_text(
 
 fn under_scalar_array(path: &str, fields: &[ConfigField]) -> bool {
     fields.iter().any(|field| {
-        field.kind == FieldType::Array
-            && field
-                .items
-                .as_deref()
-                .is_some_and(|item| item.kind != FieldType::Object)
+        let scalar_list = field.kind == FieldType::Multi
+            || (field.kind == FieldType::Array
+                && field
+                    .items
+                    .as_deref()
+                    .is_some_and(|item| item.kind != FieldType::Object));
+        scalar_list
             && path
                 .strip_prefix(&field.key)
                 .is_some_and(|rest| rest.starts_with('.'))
