@@ -86,6 +86,32 @@ mod tests {
                 ..Default::default()
             })
         );
+        assert_eq!(
+            parse(&args(&["bundle", "src", "--fat"])).expect("fat composite bundle"),
+            Command::Bundle(crate::manage::ops::bundle::Options {
+                dir: PathBuf::from("src"),
+                fat: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["bundle", "src", "--full"])).expect("full composite bundle"),
+            Command::Bundle(crate::manage::ops::bundle::Options {
+                dir: PathBuf::from("src"),
+                fat: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["bundle", "src", "--thin"])).expect("thin composite bundle"),
+            Command::Bundle(crate::manage::ops::bundle::Options {
+                dir: PathBuf::from("src"),
+                fat: false,
+                ..Default::default()
+            })
+        );
+        assert!(parse(&args(&["bundle", "src", "--fat", "--thin"])).is_err());
+        assert!(parse(&args(&["bundle", "src", "--thin", "--fat"])).is_err());
     }
 
     #[test]
@@ -288,6 +314,7 @@ mod tests {
                 compat: Vec::new(),
                 platform: None,
                 unsigned: false,
+                fat: false,
                 kind: crate::kernel::registry::Kind::Plugin
             })
         );
@@ -322,6 +349,7 @@ mod tests {
                 compat: Vec::new(),
                 platform: None,
                 unsigned: false,
+                fat: false,
                 kind: crate::kernel::registry::Kind::Plugin
             })
         );

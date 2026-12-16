@@ -1,0 +1,15 @@
+{
+  "id": "dep-b",
+  "name": "Dep B",
+  "version": "1.0.0",
+  "desc": "fixture composite component",
+  "capabilities": [
+    {
+      "name": "add",
+      "desc": "add",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ]
+}

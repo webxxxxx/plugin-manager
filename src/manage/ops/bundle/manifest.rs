@@ -14,6 +14,7 @@ use crate::kernel::failure::{Problem, ProblemError};
 use crate::manage as package;
 use crate::manage::Manifest;
 
+use super::composite;
 use super::scan::{detect_exec, effective_mode, normalize_exec, SourceFile};
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -43,6 +44,9 @@ pub struct Options {
     /// host with `allow_insecure_install`, and `plugin verify` reports the
     /// signature as `missing`.
     pub unsigned: bool,
+    /// 复合包模式：`false`（默认）打精简包，`true`（`--fat`）把依赖组件载荷
+    /// 解包进 `payload/components/<dep>/`。单插件包不受这个开关影响。
+    pub fat: bool,
     /// What the package is for: `core` is a host-managed system component
     /// (ADR-0050 revision). Defaults to a plugin; the release CI derives it
     /// from `CORE_LIST`, never from the package's own skeleton.
@@ -51,7 +55,7 @@ pub struct Options {
 
 pub(super) fn assemble_manifest(
     dir: &Path,
-    sources: &mut [SourceFile],
+    sources: &mut Vec<SourceFile>,
     mut manifest: Map<String, Value>,
     options: &Options,
 ) -> Result<(Vec<u8>, Manifest), ProblemError> {
@@ -119,25 +123,87 @@ pub(super) fn assemble_manifest(
         return Err(Problem::Invalid.error("desc must not be empty (pass --desc)"));
     }
 
-    let declared_exec = manifest
-        .get("exec")
-        .and_then(Value::as_object)
-        .and_then(|exec| exec.get("path"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let exec_path = match &options.exec {
-        Some(value) => normalize_exec(value)?,
-        None => match declared_exec {
-            Some(path) => path,
-            None => detect_exec(sources, options.from_core || options.interpreter.is_some())?,
-        },
+    let platform = options
+        .platform
+        .clone()
+        .unwrap_or_else(|| crate::platform::target().to_string());
+    let is_composite = composite::detect(&manifest, sources);
+    let exec_path: Option<String> = if is_composite {
+        if options.exec.is_some() {
+            return Err(Problem::Invalid.error(
+                "--exec cannot be used with a composite bundle; components carry their own exec",
+            ));
+        }
+        if manifest.contains_key("exec") {
+            return Err(Problem::Invalid.error(
+                "composite bundle manifest.json must not declare exec; components carry their own manifests",
+            ));
+        }
+        if options.from_core
+            || options.interpreter.is_some()
+            || options.interpreter_version.is_some()
+            || !options.interpreter_args.is_empty()
+        {
+            return Err(Problem::Invalid.error(
+                "--from-core and --interpreter options apply only to single-plugin bundles",
+            ));
+        }
+        let parts = composite::prepare(&id, &platform, &manifest, sources, options.fat)?;
+        composite::require_content(&parts)?;
+        manifest.remove("exec");
+        manifest.insert("components".into(), Value::Array(parts.components));
+        if let Some(capabilities) = parts.capabilities {
+            manifest.insert("capabilities".into(), Value::Array(capabilities));
+        }
+        manifest.insert("flows".into(), Value::Array(parts.flows));
+        if let Some(tabs) = parts.config_tabs {
+            manifest.insert("configTabs".into(), Value::Array(tabs));
+        }
+        None
+    } else {
+        if options.fat {
+            return Err(Problem::Invalid
+                .error("--fat requires a composite bundle (components/*.spk or flows/*.json)"));
+        }
+        let declared_exec = manifest
+            .get("exec")
+            .and_then(Value::as_object)
+            .and_then(|exec| exec.get("path"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let exec_path = match &options.exec {
+            Some(value) => normalize_exec(value)?,
+            None => match declared_exec {
+                Some(path) => path,
+                None => detect_exec(sources, options.from_core || options.interpreter.is_some())?,
+            },
+        };
+        if !sources.iter().any(|source| source.path == exec_path) {
+            return Err(
+                Problem::Invalid.error(format!("exec.path is not in files[]: {}", exec_path))
+            );
+        }
+        crate::kernel::layout::check_path(&exec_path)?;
+        Some(exec_path)
     };
-    if !sources.iter().any(|source| source.path == exec_path) {
-        return Err(Problem::Invalid.error(format!("exec.path is not in files[]: {}", exec_path)));
+    if sources.len() > package::MAX_FILES {
+        return Err(Problem::Invalid.error(format!(
+            "too many files to bundle (limit {})",
+            package::MAX_FILES
+        )));
     }
-    crate::kernel::layout::check_path(&exec_path)?;
+    let total: u64 = sources.iter().map(|source| source.data.len() as u64).sum();
+    if total > package::MAX_PACKAGE_BYTES {
+        return Err(Problem::TooLarge.error(format!(
+            "package exceeds {} MiB",
+            package::MAX_PACKAGE_BYTES / (1024 * 1024)
+        )));
+    }
 
     if options.from_core {
+        let exec_path = exec_path
+            .as_deref()
+            .expect("composite --from-core was rejected above");
         let source = sources
             .iter()
             .find(|source| source.path == exec_path)
@@ -149,7 +215,7 @@ pub(super) fn assemble_manifest(
         if manifest.contains_key("capabilities") {
             return Err(Problem::Invalid.error("--from-core packages cannot declare capabilities"));
         }
-        let extension = std::path::Path::new(&exec_path)
+        let extension = std::path::Path::new(exec_path)
             .extension()
             .and_then(|extension| extension.to_str())
             .unwrap_or("")
@@ -278,7 +344,7 @@ pub(super) fn assemble_manifest(
         source.mode = effective_mode(
             &source.path,
             source.mode,
-            &exec_path,
+            exec_path.as_deref().unwrap_or(""),
             &hook_paths,
             interpreter_runs_exec,
         )?;
@@ -347,22 +413,16 @@ pub(super) fn assemble_manifest(
     manifest.insert("name".into(), Value::String(name));
     manifest.insert("version".into(), Value::String(version));
     manifest.insert("desc".into(), Value::String(desc));
-    manifest.insert(
-        "platform".into(),
-        Value::String(
-            options
-                .platform
-                .clone()
-                .unwrap_or_else(|| crate::platform::target().to_string()),
-        ),
-    );
-    let mut exec = manifest
-        .get("exec")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    exec.insert("path".into(), Value::String(exec_path));
-    manifest.insert("exec".into(), Value::Object(exec));
+    manifest.insert("platform".into(), Value::String(platform));
+    if let Some(exec_path) = &exec_path {
+        let mut exec = manifest
+            .get("exec")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        exec.insert("path".into(), Value::String(exec_path.clone()));
+        manifest.insert("exec".into(), Value::Object(exec));
+    }
     manifest.insert("files".into(), Value::Array(files));
 
     if !manifest.contains_key("config")

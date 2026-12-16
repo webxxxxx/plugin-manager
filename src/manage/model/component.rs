@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::valid_id;
@@ -33,6 +33,19 @@ pub struct ComponentRef {
     /// 精简包的下载来源元数据；运行时只读身份，不解释它。
     #[serde(default)]
     pub source: Option<serde_json::Value>,
+}
+
+/// 复合应用包 manifest 里的一个配置 tab（ADR-0067 / #954）。
+///
+/// 每个带 config schema 的子插件一个 tab：`dep` 对应 `components[].id`，
+/// `title` 优先取 schema 的 title，否则取组件显示名，`schema` 保留组件原始
+/// config schema（`config_schema::parse_schema` 可直接解析），让精简包在不下载
+/// 组件载荷时也能呈现完整的配置表单元数据。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigTab {
+    pub dep: String,
+    pub title: String,
+    pub schema: serde_json::Value,
 }
 
 /// 子插件的安装身份（ADR-0067）。

@@ -397,6 +397,7 @@ fn bundle_options(
         compat: string_array(id.clone(), params, "compat")?,
         platform: optional_string(params, "platform"),
         unsigned: optional_bool(params, "unsigned"),
+        fat: optional_bool(params, "fat"),
         kind: crate::kernel::registry::Kind::Plugin,
     })
 }

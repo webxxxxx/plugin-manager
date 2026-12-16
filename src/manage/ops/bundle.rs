@@ -13,6 +13,12 @@
 //! sorted keys and no trailing newline before it is signed. An optional
 //! `manifest.json` supplies author fields such as capabilities and arguments;
 //! `files[]` is always recomputed.
+//!
+//! 复合应用包（#954）由目录里的 `components/*.spk` 与 `flows/*.json` 触发：
+//! 外层 `exec` 不再必需，组件能力按 `<dep>.<cap>` 聚合，flow 写入 `flows[]`，
+//! 配置 schema 写入 `configTabs[]`。默认打精简包（只有引用锁）；`--fat`
+//! 把组件解包到 `payload/components/<dep>/` 并重算 `files[]` 后签名。包内不
+//! 注入 supervisor 二进制。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,6 +30,7 @@ use ed25519_dalek::Signer;
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::manage as package;
 
+mod composite;
 mod manifest;
 mod scan;
 mod signing;
@@ -78,19 +85,6 @@ pub fn bundle(options: &Options) -> Result<PathBuf, ProblemError> {
     let mut sources = collect(&dir)?;
     if sources.is_empty() {
         return Err(Problem::Invalid.error("directory contains no files to bundle"));
-    }
-    if sources.len() > package::MAX_FILES {
-        return Err(Problem::Invalid.error(format!(
-            "too many files to bundle (limit {})",
-            package::MAX_FILES
-        )));
-    }
-    let total: u64 = sources.iter().map(|source| source.data.len() as u64).sum();
-    if total > package::MAX_PACKAGE_BYTES {
-        return Err(Problem::TooLarge.error(format!(
-            "package exceeds {} MiB",
-            package::MAX_PACKAGE_BYTES / (1024 * 1024)
-        )));
     }
 
     let skeleton = read_skeleton(&dir)?;
@@ -194,5 +188,7 @@ fn absolute_output(path: &Path) -> Result<PathBuf, ProblemError> {
     })
 }
 
+#[cfg(test)]
+mod composite_tests;
 #[cfg(test)]
 mod tests;
