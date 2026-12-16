@@ -51,15 +51,41 @@ fn install_staged(
     allow_hooks: bool,
     budget: &CallBudget,
 ) -> Result<Value, Vec<u8>> {
-    let (components, files) =
-        match download_missing_components(config, manifest, root, allow_hooks, budget) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                let _ = std::fs::remove_dir_all(root);
-                return Err(support::problem_response(&error));
-            }
-        };
-    let result = support::rpc(
+    let cancelled = || {
+        budget
+            .cancel
+            .as_ref()
+            .is_some_and(crate::server::http::CancelToken::is_cancelled)
+            || budget
+                .deadline
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    };
+    let downloaded = match crate::manage::ops::component::download_thin_components(
+        config,
+        manifest,
+        root,
+        allow_hooks,
+        &cancelled,
+    ) {
+        Ok(downloaded) => downloaded,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(root);
+            return Err(support::problem_response(&error));
+        }
+    };
+    let components: Vec<Value> = downloaded
+        .iter()
+        .map(|(reference, path)| {
+            json!({
+                "id": reference.id,
+                "version": reference.version,
+                "platform": reference.platform,
+                "sha256": reference.sha256,
+                "path": path.to_string_lossy(),
+            })
+        })
+        .collect();
+    support::rpc(
         config.paths.control_dir(),
         "plugin.install_staged",
         json!({
@@ -74,106 +100,7 @@ fn install_staged(
     )
     .inspect_err(|_| {
         let _ = std::fs::remove_dir_all(root);
-    });
-    drop(files);
-    result
-}
-
-struct DownloadedFiles(Vec<std::path::PathBuf>);
-
-impl Drop for DownloadedFiles {
-    fn drop(&mut self) {
-        for path in &self.0 {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-/// 精简应用包在上传面先把缺失组件下载到宿主临时目录并预检；daemon 的安装
-/// 事务会再次校验哈希/签名并把这些路径作为组件载荷安装，失败时整体回滚。
-fn download_missing_components(
-    config: &Config,
-    manifest: &crate::manage::Manifest,
-    root: &Path,
-    allow_hooks: bool,
-    budget: &CallBudget,
-) -> Result<(Vec<Value>, DownloadedFiles), crate::kernel::failure::ProblemError> {
-    use crate::kernel::failure::ProblemError;
-    let refs = crate::manage::ops::component::thin_component_refs(&config.paths, manifest, root);
-    if refs.is_empty() {
-        return Ok((Vec::new(), DownloadedFiles(Vec::new())));
-    }
-    let store = crate::selfinstall::upgrade::STORE_ID;
-    let cancelled = || {
-        budget
-            .cancel
-            .as_ref()
-            .is_some_and(crate::server::http::CancelToken::is_cancelled)
-            || budget
-                .deadline
-                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
-    };
-    let mut downloader =
-        crate::face::store::StoreComponentDownloader::new(config, store, Some(&cancelled));
-    let mut entries = Vec::with_capacity(refs.len());
-    let mut files = Vec::with_capacity(refs.len());
-    let mut failures: Vec<ProblemError> = Vec::new();
-    for reference in &refs {
-        let path = match crate::manage::ops::component::ComponentDownloader::download(
-            &mut downloader,
-            reference,
-        ) {
-            Ok(path) => path,
-            Err(error) => {
-                failures.push(ProblemError::new(
-                    error.problem,
-                    format!(
-                        "component {} {}: {}",
-                        reference.id,
-                        reference.version,
-                        error.detail()
-                    ),
-                ));
-                continue;
-            }
-        };
-        let verified = crate::manage::ops::component::verify_downloaded_component(
-            &config.paths,
-            reference,
-            &path,
-            config.settings.allow_insecure_install,
-            allow_hooks,
-        );
-        if let Err(error) = verified {
-            let _ = std::fs::remove_file(&path);
-            failures.push(ProblemError::new(
-                error.problem,
-                format!(
-                    "component {} {}: {}",
-                    reference.id,
-                    reference.version,
-                    error.detail()
-                ),
-            ));
-            continue;
-        }
-        entries.push(json!({
-            "id": reference.id,
-            "version": reference.version,
-            "platform": reference.platform,
-            "sha256": reference.sha256,
-            "path": path.to_string_lossy(),
-        }));
-        files.push(path);
-    }
-    if failures.is_empty() {
-        Ok((entries, DownloadedFiles(files)))
-    } else {
-        drop(DownloadedFiles(files));
-        Err(crate::manage::ops::component::combine_component_errors(
-            failures,
-        ))
-    }
+    })
 }
 
 /// The import doors restore plugins, so a package that declares itself a system

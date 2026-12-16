@@ -8,6 +8,7 @@ pub(crate) mod flows;
 mod forms;
 pub(crate) mod lifecycle;
 mod payload;
+pub(crate) mod store;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -60,9 +61,7 @@ pub struct ComponentCatalog {
 }
 
 #[cfg(feature = "http")]
-pub(crate) use download::{
-    combine_component_errors, thin_component_refs, verify_downloaded_component,
-};
+pub(crate) use download::download_thin_components;
 pub(crate) use download::{ComponentDownloader, ComponentFetch};
 #[cfg(feature = "flow")]
 pub(crate) use flows::app_flow_owners;

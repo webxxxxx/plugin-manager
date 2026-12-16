@@ -527,7 +527,7 @@ fn commit_install(
     };
     let mut poll = || {};
     let mut hooks = crate::supervise::ops::hook::Runner::new(paths, limits, &mut poll);
-    let mut downloader = crate::face::store::StoreComponentDownloader::new(
+    let mut downloader = crate::manage::ops::component::store::StoreComponentDownloader::new(
         config,
         crate::selfinstall::upgrade::STORE_ID,
         None,

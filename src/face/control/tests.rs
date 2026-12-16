@@ -594,6 +594,45 @@ fn the_install_domain_comes_from_the_request() {
 }
 
 #[test]
+fn staged_downloaded_components_need_every_identity_field_and_a_path() {
+    let sha256 = "a".repeat(64);
+    let Command::InstallStaged(install) = command(
+        "plugin.install_staged",
+        json!({
+            "path": "/tmp/staging",
+            "components": [{
+                "id": "dep-a",
+                "version": "1.0.0",
+                "platform": "x86_64-unknown-linux-musl",
+                "sha256": sha256,
+                "path": "/tmp/dep-a.spk"
+            }]
+        }),
+    ) else {
+        panic!("plugin.install_staged did not parse");
+    };
+    assert_eq!(install.components.len(), 1);
+    assert_eq!(install.components[0].id, "dep-a");
+    assert_eq!(install.components[0].path, "/tmp/dep-a.spk");
+
+    let incomplete = call(
+        "plugin.install_staged",
+        json!({"path": "/tmp/staging", "components": [{"id": "dep-a"}]}),
+    )
+    .unwrap_err();
+    assert_eq!(incomplete.error.as_ref().unwrap().code, -32006);
+    assert_eq!(incomplete.error.unwrap().data.unwrap()["kind"], "invalid");
+
+    let not_array = call(
+        "plugin.install_staged",
+        json!({"path": "/tmp/staging", "components": {"id": "dep-a"}}),
+    )
+    .unwrap_err();
+    assert_eq!(not_array.error.as_ref().unwrap().code, -32006);
+    assert_eq!(not_array.error.unwrap().data.unwrap()["kind"], "invalid");
+}
+
+#[test]
 fn malformed_requests_keep_their_wire_error() {
     let unknown = call("no.such.method", json!({})).unwrap_err();
     assert_eq!(unknown.error.as_ref().unwrap().code, -32601);

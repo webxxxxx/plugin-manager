@@ -25,7 +25,9 @@ use crate::manage::ops::component::payload::{
 use crate::manage::ops::scan::read_manifest;
 use crate::platform::paths::Paths;
 
-use super::download::{combine_component_errors, verify_downloaded_component, ComponentFetch};
+use super::download::{
+    combine_component_errors, component_failure, verify_downloaded_component, ComponentFetch,
+};
 
 /// 主插件安装过程中需要回滚/收尾的复合资源。
 #[derive(Debug, Default)]
@@ -287,18 +289,6 @@ fn prepare_payloads(
     } else {
         Err(combine_component_errors(failures))
     }
-}
-
-fn component_failure(reference: &ComponentRef, error: ProblemError) -> ProblemError {
-    ProblemError::new(
-        error.problem,
-        format!(
-            "component {} {}: {}",
-            reference.id,
-            reference.version,
-            error.detail()
-        ),
-    )
 }
 
 fn embedded_payload(

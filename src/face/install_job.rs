@@ -333,15 +333,16 @@ fn run(
         .store
         .clone()
         .unwrap_or_else(|| crate::selfinstall::upgrade::STORE_ID.to_string());
-    crate::face::store::ensure_store(config, &store).map_err(JobError::Failed)?;
+    crate::manage::ops::component::store::ensure_store(config, &store)
+        .map_err(|error| JobError::Failed(error.message()))?;
     update(job, |job| {
         job.phase = "downloading";
         job.message = "正在下载".to_string();
     });
-    let path = crate::face::store::download_to_temp(
+    let path = crate::manage::ops::component::store::download_to_temp(
         config,
         &store,
-        crate::face::store::PackageRequest {
+        crate::manage::ops::component::store::PackageRequest {
             kind: domain.as_str(),
             name: &request.name,
             version: &request.version,
@@ -362,8 +363,11 @@ fn run(
         },
     )
     .map_err(|error| match error {
-        crate::face::store::DownloadError::Cancelled => JobError::Cancelled,
-        crate::face::store::DownloadError::Failed(message) => JobError::Failed(message),
+        crate::manage::ops::component::store::StoreError::Cancelled => JobError::Cancelled,
+        crate::manage::ops::component::store::StoreError::Unavailable(message)
+        | crate::manage::ops::component::store::StoreError::Failed(message) => {
+            JobError::Failed(message)
+        }
     })?;
     let _package = TempFileGuard { path: path.clone() };
     if cancelled(job) {
@@ -374,7 +378,7 @@ fn run(
         job.message = "正在安装".to_string();
     });
     let strategy = request.strategy.as_deref().unwrap_or("replace");
-    let installed = crate::face::store::control(
+    let installed = crate::manage::ops::component::store::control(
         config,
         "plugin.install",
         json!({
@@ -385,7 +389,9 @@ fn run(
             "domain": domain.as_str(),
         }),
     );
-    installed.map(|_| ()).map_err(JobError::Failed)
+    installed
+        .map(|_| ())
+        .map_err(|error| JobError::Failed(error.message()))
 }
 
 /// Remove one host-temp package when the transaction leaves, however it leaves.
@@ -410,47 +416,4 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    #[test]
-    fn payload_keeps_the_face_narrowing_around_the_shared_projection() {
-        let text = json!({
-            "content": [{"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"}],
-            "isError": false
-        });
-        assert_eq!(
-            crate::face::store::payload(&text)["job"]["phase"],
-            json!("ready")
-        );
-
-        let structured = json!({
-            "content": [{"type": "text", "text": "ignored"}],
-            "structuredContent": {"job": {"phase": "ready"}}
-        });
-        assert_eq!(
-            crate::face::store::payload(&structured)["job"]["phase"],
-            json!("ready")
-        );
-
-        let multi = json!({
-            "content": [
-                {"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"},
-                {"type": "text", "text": "extra"}
-            ]
-        });
-        assert_eq!(crate::face::store::payload(&multi), multi);
-
-        let blob = json!({
-            "content": [{"type": "text", "text": "blob b1"}],
-            "structuredContent": {"$blob": "b1", "size": 4}
-        });
-        assert_eq!(crate::face::store::payload(&blob), blob);
-
-        let raw = json!({"job": {"phase": "ready"}});
-        assert_eq!(crate::face::store::payload(&raw), raw);
-    }
 }

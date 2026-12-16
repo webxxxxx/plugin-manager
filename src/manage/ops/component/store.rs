@@ -11,15 +11,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::kernel::failure::{Problem, ProblemError};
 use crate::platform::config::Config;
 use crate::wire::control::channel;
 use crate::wire::message::tool::{tools_call_result, ToolReply};
 
-pub(crate) const CONTROL_TIMEOUT: Duration = Duration::from_secs(300);
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(200);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// 精确下载一个插件包所需的字段。
+/// 精确下载一个包所需的字段。
 pub(crate) struct PackageRequest<'a> {
     pub kind: &'a str,
     pub name: &'a str,
@@ -28,36 +29,46 @@ pub(crate) struct PackageRequest<'a> {
     pub device: Option<&'a str>,
 }
 
-pub(crate) enum DownloadError {
+/// store 下载失败的带类型类别：取消、缺包/缺 store、协议或传输失败。
+#[derive(Debug, Clone)]
+pub(crate) enum StoreError {
     Cancelled,
+    Unavailable(String),
     Failed(String),
 }
 
-impl DownloadError {
-    pub(crate) fn message(self) -> String {
+impl StoreError {
+    pub(crate) fn message(&self) -> String {
         match self {
-            DownloadError::Cancelled => "下载已取消".to_string(),
-            DownloadError::Failed(message) => message,
+            StoreError::Cancelled => "下载已取消".to_string(),
+            StoreError::Unavailable(message) | StoreError::Failed(message) => message.clone(),
+        }
+    }
+
+    pub(crate) fn into_problem(self) -> ProblemError {
+        match self {
+            StoreError::Cancelled => Problem::Timeout.error("下载已取消"),
+            StoreError::Unavailable(message) => Problem::MissingDependency.error(message),
+            StoreError::Failed(message) => Problem::Internal.error(message),
         }
     }
 }
 
 /// 确认 store 已安装并处于可调用状态；必要时启动它。
-pub(crate) fn ensure_store(config: &Config, store: &str) -> Result<(), String> {
-    let status =
-        control(config, "svc.status", json!({ "id": store, "probe": false })).map_err(|error| {
-            if error.contains("unknown service") {
-                format!("{store} 系统组件未安装")
-            } else {
-                error
-            }
-        })?;
+pub(crate) fn ensure_store(config: &Config, store: &str) -> Result<(), StoreError> {
+    let status = match control(config, "svc.status", json!({ "id": store, "probe": false })) {
+        Ok(status) => status,
+        Err(StoreError::Unavailable(_)) => {
+            return Err(StoreError::Unavailable(format!("{store} 系统组件未安装")))
+        }
+        Err(error) => return Err(error),
+    };
     if crate::selfinstall::upgrade::store_ready(&status) {
         return Ok(());
     }
     control(config, "svc.start", json!({ "id": store }))
         .map(|_| ())
-        .map_err(|error| format!("cannot start {store}: {error}"))
+        .map_err(|error| StoreError::Failed(format!("cannot start {store}: {}", error.message())))
 }
 
 /// 下载一个包到宿主临时目录，返回宿主自己持有的副本路径。
@@ -69,7 +80,7 @@ pub(crate) fn download_to_temp(
     request: PackageRequest<'_>,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, Option<u64>, Option<&str>),
-) -> Result<PathBuf, DownloadError> {
+) -> Result<PathBuf, StoreError> {
     let entry = json!({
         "kind": request.kind,
         "name": request.name,
@@ -77,8 +88,7 @@ pub(crate) fn download_to_temp(
         "platform": request.platform,
         "device": request.device.unwrap_or_default(),
     });
-    let started =
-        payload(&tool_call(config, store, "download", entry).map_err(DownloadError::Failed)?);
+    let started = payload(&tool_call(config, store, "download", entry)?);
     apply_progress(progress, &started);
     let mut downloaded_path = started
         .get("path")
@@ -89,17 +99,17 @@ pub(crate) fn download_to_temp(
     loop {
         if cancelled() {
             cancel_and_discard(config, store, downloaded_path.as_deref());
-            return Err(DownloadError::Cancelled);
+            return Err(StoreError::Cancelled);
         }
         if Instant::now() > deadline {
             cancel_and_discard(config, store, downloaded_path.as_deref());
-            return Err(DownloadError::Failed("下载超时".to_string()));
+            return Err(StoreError::Failed("下载超时".to_string()));
         }
         let status = match tool_call(config, store, "download_status", json!({})) {
             Ok(result) => payload(&result),
             Err(error) => {
                 cancel_and_discard(config, store, downloaded_path.as_deref());
-                return Err(DownloadError::Failed(error));
+                return Err(error);
             }
         };
         apply_progress(progress, &status);
@@ -117,7 +127,7 @@ pub(crate) fn download_to_temp(
                     .unwrap_or("下载失败")
                     .to_string();
                 cancel_and_discard(config, store, downloaded_path.as_deref());
-                return Err(DownloadError::Failed(message));
+                return Err(StoreError::Unavailable(message));
             }
             _ => std::thread::sleep(POLL),
         }
@@ -127,7 +137,7 @@ pub(crate) fn download_to_temp(
         Some(raw) => raw,
         None => {
             cancel_and_discard(config, store, None);
-            return Err(DownloadError::Failed(
+            return Err(StoreError::Failed(
                 "store returned no download path".to_string(),
             ));
         }
@@ -136,14 +146,14 @@ pub(crate) fn download_to_temp(
         Ok(path) => path,
         Err(message) => {
             cancel_and_discard(config, store, Some(&raw));
-            return Err(DownloadError::Failed(message));
+            return Err(StoreError::Failed(message));
         }
     };
     let owned = match copy_to_host_temp(config, &source) {
         Ok(path) => path,
         Err(message) => {
             cancel_and_discard(config, store, Some(&raw));
-            return Err(DownloadError::Failed(message));
+            return Err(StoreError::Failed(message));
         }
     };
     // store 的下载槽只服务这一笔下载；副本已经在宿主手里，原始文件清掉。
@@ -240,7 +250,12 @@ pub(crate) fn payload(result: &Value) -> Value {
     }
 }
 
-fn tool_call(config: &Config, store: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+fn tool_call(
+    config: &Config,
+    store: &str,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, StoreError> {
     let name = format!("{store}.{tool}");
     let response = channel::request_stream(
         config.paths.control_dir(),
@@ -250,24 +265,31 @@ fn tool_call(config: &Config, store: &str, tool: &str, arguments: Value) -> Resu
         || false,
         |_notification| {},
     )
-    .map_err(|error| format!("svcd control request: {}", error))?;
+    .map_err(|error| StoreError::Failed(format!("svcd control request: {}", error)))?;
     if let Some(error) = response.error {
-        return Err(format!("{}: {}", name, error.message));
+        let message = format!("{}: {}", name, error.message);
+        return Err(
+            if Problem::from_error_data(error.data.as_ref()) == Some(Problem::MissingDependency) {
+                StoreError::Unavailable(message)
+            } else {
+                StoreError::Failed(message)
+            },
+        );
     }
     let result = response
         .result
-        .ok_or_else(|| format!("{} returned no result", name))?;
+        .ok_or_else(|| StoreError::Failed(format!("{} returned no result", name)))?;
     if let ToolReply::Error(detail) = tools_call_result(&result) {
-        return Err(format!(
+        return Err(StoreError::Unavailable(format!(
             "{}: {}",
             name,
             detail.unwrap_or_else(|| "the plugin reported an error".into())
-        ));
+        )));
     }
     Ok(result)
 }
 
-pub(crate) fn control(config: &Config, method: &str, params: Value) -> Result<Value, String> {
+pub(crate) fn control(config: &Config, method: &str, params: Value) -> Result<Value, StoreError> {
     let response = channel::request_stream(
         config.paths.control_dir(),
         method,
@@ -276,9 +298,15 @@ pub(crate) fn control(config: &Config, method: &str, params: Value) -> Result<Va
         || false,
         |_notification| {},
     )
-    .map_err(|error| format!("svcd control request: {}", error))?;
+    .map_err(|error| StoreError::Failed(format!("svcd control request: {}", error)))?;
     if let Some(error) = response.error {
-        return Err(format!("{}: {}", method, error.message));
+        return Err(
+            if Problem::from_error_data(error.data.as_ref()) == Some(Problem::UnknownService) {
+                StoreError::Unavailable(format!("{}: unknown service", method))
+            } else {
+                StoreError::Failed(format!("{}: {}", method, error.message))
+            },
+        );
     }
     Ok(response.result.unwrap_or(Value::Null))
 }
@@ -291,7 +319,7 @@ fn cancel_download(config: &Config, store: &str) {
 pub(crate) struct StoreComponentDownloader<'a> {
     config: &'a Config,
     store: String,
-    store_check: Option<Result<(), String>>,
+    store_check: Option<Result<(), StoreError>>,
     cancelled: Option<&'a dyn Fn() -> bool>,
 }
 
@@ -314,12 +342,12 @@ impl crate::manage::ops::component::ComponentDownloader for StoreComponentDownlo
     fn download(
         &mut self,
         reference: &crate::manage::model::component::ComponentRef,
-    ) -> Result<PathBuf, crate::kernel::failure::ProblemError> {
+    ) -> Result<PathBuf, ProblemError> {
         if self.store_check.is_none() {
             self.store_check = Some(ensure_store(self.config, &self.store));
         }
-        if let Some(Err(message)) = &self.store_check {
-            return Err(crate::kernel::failure::Problem::MissingDependency.error(message.clone()));
+        if let Some(Err(error)) = &self.store_check {
+            return Err(error.clone().into_problem());
         }
         let request = PackageRequest {
             kind: "plugin",
@@ -336,6 +364,43 @@ impl crate::manage::ops::component::ComponentDownloader for StoreComponentDownlo
             &|| cancelled.is_some_and(|cancelled| cancelled()),
             &mut |_, _, _| {},
         )
-        .map_err(|error| crate::kernel::failure::Problem::MissingDependency.error(error.message()))
+        .map_err(StoreError::into_problem)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn payload_keeps_the_face_narrowing_around_the_shared_projection() {
+        let text = json!({
+            "content": [{"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"}],
+            "isError": false
+        });
+        assert_eq!(super::payload(&text)["job"]["phase"], json!("ready"));
+
+        let structured = json!({
+            "content": [{"type": "text", "text": "ignored"}],
+            "structuredContent": {"job": {"phase": "ready"}}
+        });
+        assert_eq!(super::payload(&structured)["job"]["phase"], json!("ready"));
+
+        let multi = json!({
+            "content": [
+                {"type": "text", "text": "{\"job\":{\"phase\":\"ready\"}}"},
+                {"type": "text", "text": "extra"}
+            ]
+        });
+        assert_eq!(super::payload(&multi), multi);
+
+        let blob = json!({
+            "content": [{"type": "text", "text": "blob b1"}],
+            "structuredContent": {"$blob": "b1", "size": 4}
+        });
+        assert_eq!(super::payload(&blob), blob);
+
+        let raw = json!({"job": {"phase": "ready"}});
+        assert_eq!(super::payload(&raw), raw);
     }
 }

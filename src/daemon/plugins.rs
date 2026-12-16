@@ -590,7 +590,37 @@ fn temp_entry(temp: &Path, source: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::install_log_line;
+    use super::{install_log_line, preloaded_components};
+    use crate::face::control;
+    use crate::platform::paths::Paths;
+    use crate::platform::test_support::TempDir;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn preloaded_components_accept_only_host_temp_packages() {
+        let root = TempDir::new();
+        let paths = Paths::under(&root.path().join("data"));
+        fs::create_dir_all(&paths.temp_dir).expect("create temp dir");
+        let sha256 = "a".repeat(64);
+        let outside = root.path().join("outside.spk");
+        fs::write(&outside, b"outside").expect("write outside");
+        let package = |path: &Path| control::ComponentPackage {
+            id: "dep-a".to_string(),
+            version: "1.0.0".to_string(),
+            platform: crate::platform::target().to_string(),
+            sha256: sha256.clone(),
+            path: path.display().to_string(),
+        };
+        let error = preloaded_components(&paths, &[package(&outside)])
+            .expect_err("outside path must be refused");
+        assert!(error.detail().contains("outside host temp"), "{error}");
+
+        let inside = paths.temp_dir.join("dep-a.spk");
+        fs::write(&inside, b"inside").expect("write inside");
+        let map = preloaded_components(&paths, &[package(&inside)]).expect("inside path");
+        assert_eq!(map.len(), 1);
+    }
 
     #[test]
     fn the_install_log_line_pins_every_running_and_signature_combination() {
