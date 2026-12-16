@@ -143,7 +143,7 @@
 | `id` / `version` | flow 文档的 id 与版本 |
 | `name` | `meta.title`；为空时用 flow id |
 | `desc` | `meta.desc`，缺省为空串 |
-| `entry.input` | 入口 `contract.input`（原样 JSON Schema；入口表单只取共享表单子集，子集外字段由编辑器降级） |
+| `entry.input` | 入口 `contract.input`（原样 JSON Schema；入口表单只取共享表单子集，子集外字段由编辑器降级；编辑器表单的类型映射见 §2.2） |
 | `forms.human[]` | 所有 `human` 节点：`{node, schema}`，`schema` 为 `form.schema` 原样 |
 | `forms.wait[]` | 所有 `for.signal` 的 `wait` 节点：`{node, signal, schema, derived}`；声明了显式 `form.schema` 时 `schema` 为显式 schema 且 `derived=false`，未声明时 `schema` 为下游引用推导的 `signal_schema`（无下游引用为 `null`）且 `derived=true`。`for.duration_ms` 的 wait 没有表单，不列入 |
 | `action.address` | 起 run 用的 flow id；`action.version` 是同版本 pin |
@@ -206,6 +206,26 @@
   `form` 字段携带该显式 schema，`signal_schema` 不再推导；
 - 未声明：行为保持原样，暂停视图 / 事件的 `signal_schema` 由下游
   `/nodes/<node>/out` 引用推导，signal payload 不做额外类型校验。
+
+### 2.2 编辑器输入参数表单（`contract.input`）
+
+控制台 v4 编辑器把对象形态的 `contract.input` 渲染成字段表单，常用字段类型仍写回
+普通 JSON Schema（落在上面的共享表单子集内）：
+
+| 表单字段类型 | 写回的 schema |
+| --- | --- |
+| 文本 | `{"type":"string"}` |
+| 文件 | `{"type":"string","format":"path"｜"uri"｜"binary"}`（路径 / URL / 二进制） |
+| 数字 | `{"type":"number"}` |
+| 多选 | `{"type":"array","items":{"type":"string","enum":[...]}}` |
+| 单选 | `{"type":"string","enum":[...]}` |
+| 布尔 | `{"type":"boolean"}` |
+
+`format` 在共享表单子集里是允许的注解关键字，运行时校验不依赖它；编辑器只把它
+当作文件来源的 UI 语义。子集外或无法用常用类型表达的字段（联合类型、对象、数组
+元素非字符串等）在表单里以「自定义」行保留原 schema，不静默丢弃；根 schema 不是
+对象时退回 JSON 文本域，整份文档仍可用「查看代码」模式编辑。`required`、
+`additionalProperties` 与字段的 `title`/`description`/`default` 在表单编辑中保留。
 
 ## 3. 共享夹具
 

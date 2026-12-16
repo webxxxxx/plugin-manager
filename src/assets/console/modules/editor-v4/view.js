@@ -1617,6 +1617,116 @@
     );
   }
 
+  function inputChoiceOptions(choices, current) {
+    var values = [];
+    var labels = {};
+    choices.forEach(function (item) {
+      values.push(item.value);
+      labels[item.value] = item.label;
+    });
+    return options(values, current, labels);
+  }
+
+  function inputTypeOptions(kind) {
+    var types = schemaOf().INPUT_FIELD_TYPES.slice();
+    if (kind === 'custom') types.push({ value: 'custom', label: '自定义' });
+    return inputChoiceOptions(types, kind);
+  }
+
+  // flow 级输入参数（contract.input）用表单编辑常用字段类型；非对象 schema
+  // 或子集外字段保留原样（自定义行/整段 JSON），不静默丢掉已有结构。
+  function inputParametersField(state, flagged) {
+    var contract = isObject(state.doc.doc.contract) ? state.doc.doc.contract : {};
+    var raw = contract.input;
+    if (raw !== undefined && raw !== null && (!isObject(raw) || (raw.type !== undefined && raw.type !== 'object'))) {
+      return (
+        '<label class="fv4-field fv4-field-complex' +
+        (flagged ? ' fv4-flagged' : '') +
+        '"><span class="fv4-field-label">输入参数 contract.input（JSON）</span>' +
+        '<textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
+        esc(jsonText(raw)) +
+        '</textarea></label>'
+      );
+    }
+    var schema = isObject(raw) ? raw : { type: 'object', properties: {} };
+    var props = isObject(schema.properties) ? schema.properties : {};
+    var required = Array.isArray(schema.required) ? schema.required : [];
+    var spec = schemaOf();
+    var rows = Object.keys(props)
+      .map(function (key) {
+        var prop = isObject(props[key]) ? props[key] : {};
+        var kind = spec.inputFieldKind(prop);
+        var extra = '';
+        if (kind === 'file') {
+          extra =
+            '<div class="fv4-schema-line"><span class="fv4-schema-sub">文件来源</span>' +
+            '<select class="fv4-schema-type" data-action="input-schema-file-source" data-key="' +
+            attr(key) +
+            '" data-type="string">' +
+            inputChoiceOptions(spec.INPUT_FILE_SOURCES, spec.inputFieldFileSource(prop)) +
+            '</select></div>';
+        } else if (kind === 'select' || kind === 'multiselect') {
+          extra =
+            '<div class="fv4-schema-line"><input class="fv4-inline" data-action="input-schema-options" data-key="' +
+            attr(key) +
+            '" value="' +
+            attr(spec.inputFieldOptions(prop).join(', ')) +
+            '" placeholder="选项，用逗号分隔" aria-label="选项"></div>';
+        } else if (kind === 'custom') {
+          extra = '<p class="fv4-note">自定义 schema；用「查看代码」编辑</p>';
+        }
+        return (
+          '<div class="fv4-schema-row" data-input-key="' +
+          attr(key) +
+          '">' +
+          '<div class="fv4-schema-line">' +
+          '<input class="fv4-inline" data-action="input-schema-key" data-old="' +
+          attr(key) +
+          '" value="' +
+          attr(key) +
+          '" placeholder="字段名" aria-label="字段名">' +
+          '<select class="fv4-schema-type" data-action="input-schema-type" data-key="' +
+          attr(key) +
+          '" data-type="string">' +
+          inputTypeOptions(kind) +
+          '</select>' +
+          '<button type="button" class="fv4-icon-btn danger" data-action="input-schema-remove" data-key="' +
+          attr(key) +
+          '" title="删除字段" aria-label="删除字段">×</button>' +
+          '</div>' +
+          '<div class="fv4-schema-line">' +
+          '<input class="fv4-inline" data-action="input-schema-title" data-key="' +
+          attr(key) +
+          '" value="' +
+          attr(prop.title || '') +
+          '" placeholder="标题（可选）" aria-label="标题">' +
+          '<label class="fv4-schema-required"><input type="checkbox" data-action="input-schema-required" data-key="' +
+          attr(key) +
+          '"' +
+          (required.indexOf(key) >= 0 ? ' checked' : '') +
+          '> 必填</label>' +
+          '</div>' +
+          extra +
+          '</div>'
+        );
+      })
+      .join('');
+    return (
+      '<div class="fv4-field fv4-field-complex' +
+      (flagged ? ' fv4-flagged' : '') +
+      '"><span class="fv4-field-label">输入参数</span><div class="fv4-schema-editor">' +
+      (rows || '<p class="fv4-note">还没有输入参数；先在下面加一个。</p>') +
+      '<div class="fv4-schema-add"><input class="fv4-inline" data-role="input-schema-key" placeholder="字段名" aria-label="新字段名">' +
+      '<select class="fv4-schema-type" data-role="input-schema-new-type">' +
+      inputChoiceOptions(spec.INPUT_FIELD_TYPES, 'text') +
+      '</select>' +
+      '<button type="button" class="fv4-icon-btn" data-action="input-schema-add" title="添加字段" aria-label="添加字段">＋</button></div>' +
+      '<label class="fv4-schema-extra"><input type="checkbox" data-action="input-schema-additional"' +
+      (schema.additionalProperties === true ? ' checked' : '') +
+      '> 允许额外字段</label></div></div>'
+    );
+  }
+
   function nodeFields(state, node) {
     return schemaOf()
       .fieldsOf(node.kind)
@@ -2571,9 +2681,7 @@
             '<label class="fv4-field"><span>版本</span><input class="fv4-inline" data-action="set-doc" data-path="[&quot;version&quot;]" data-type="string" value="' +
             attr(state.doc.doc.version) +
             '"></label>' +
-            '<label class="fv4-field"><span>contract.input（JSON）</span><textarea class="fv4-json" rows="5" data-action="set-doc" data-path="[&quot;contract&quot;,&quot;input&quot;]" data-type="json">' +
-            esc(jsonText(state.doc.doc.contract && state.doc.doc.contract.input)) +
-            '</textarea></label>' +
+            inputParametersField(state, false) +
             contractEditor(state) +
             interfaceEditor(state) +
             globalsEditor(state) +

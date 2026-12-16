@@ -1239,6 +1239,20 @@
     return true;
   };
 
+  /// flow 级输入参数 contract.input 的结构化表单：保留 root 其它键和未知字段
+  /// schema，只重建 properties/required；等价于对象 JSON Schema。
+  FlowV4EditorState.prototype.updateInputSchema = function (mutate) {
+    var contract = isObject(this.doc.doc.contract) ? clone(this.doc.doc.contract) : {};
+    var schema = isObject(contract.input) ? clone(contract.input) : { type: 'object', properties: {} };
+    if (!isObject(schema.properties)) schema.properties = {};
+    if (!Array.isArray(schema.required)) schema.required = [];
+    schema.type = 'object';
+    mutate(schema);
+    contract.input = schema;
+    this.doc.setDocField('contract', contract);
+    return true;
+  };
+
   // ---- 校验 / 定位 ------------------------------------------------------
 
   /// 属性面板的表单/代码双模式：当前选中节点、边或整份文档。

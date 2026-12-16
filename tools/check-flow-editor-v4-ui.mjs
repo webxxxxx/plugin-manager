@@ -874,6 +874,129 @@ function run() {
       );
     }
 
+    // flow 级输入参数（contract.input）用表单：常用字段类型映射到共享 schema 子集。
+    {
+      const schemaApi = context.FlowV4Schema;
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("text", null, null)), { type: "string" });
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("number", null, null)), { type: "number" });
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("boolean", null, null)), { type: "boolean" });
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("file", "path", null)), {
+        type: "string",
+        format: "path"
+      });
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("file", "uri", null)), {
+        type: "string",
+        format: "uri"
+      });
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("file", "binary", null)), {
+        type: "string",
+        format: "binary"
+      });
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("select", null, null)), {
+        type: "string",
+        enum: ["选项1"]
+      });
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("multiselect", null, null)), {
+        type: "array",
+        items: { type: "string", enum: ["选项1"] }
+      });
+      const options = { type: "string", enum: ["a", "b"], title: "级别", description: "说明", default: "a" };
+      assert.deepEqual(plain(schemaApi.inputFieldSchema("multiselect", null, options)), {
+        type: "array",
+        items: { type: "string", enum: ["a", "b"] },
+        title: "级别",
+        description: "说明",
+        default: "a"
+      });
+      assert.equal(schemaApi.inputFieldKind({ type: "string", format: "url" }), "file");
+      assert.equal(schemaApi.inputFieldKind({ type: "object", properties: {} }), "custom");
+      assert.equal(schemaApi.inputFieldKind({ oneOf: [] }), "custom");
+
+      const inputState = newState();
+      inputState.clearSelection();
+      const empty = inputState.render().inspector;
+      assert.ok(empty.includes('data-action="input-schema-add"'), "flow input schema add field");
+      assert.ok(
+        empty.includes('data-role="input-schema-new-type"'),
+        "flow input schema add row picks a type"
+      );
+      assert.ok(
+        !empty.includes('data-path="[&quot;contract&quot;,&quot;input&quot;]"'),
+        "flow input params are not a raw JSON textarea"
+      );
+      for (const label of ["文本", "文件", "数字", "多选", "单选", "布尔"]) {
+        assert.ok(empty.includes(label), "flow input type option " + label);
+      }
+      inputState.updateInputSchema(function (schema) {
+        schema.properties.name = { type: "string" };
+        schema.properties.path = { type: "string", format: "path" };
+        schema.properties.url = { type: "string", format: "uri" };
+        schema.properties.bin = { type: "string", format: "binary" };
+        schema.properties.count = { type: "number" };
+        schema.properties.tags = { type: "array", items: { type: "string", enum: ["a", "b"] } };
+        schema.properties.level = { type: "string", enum: ["low", "high"] };
+        schema.properties.ok = { type: "boolean" };
+        schema.properties.extra = { type: "object", properties: { n: { type: "string" } } };
+        schema.properties.legacy = { type: ["string", "null"], enum: ["x", null] };
+        schema.required.push("name");
+        schema.additionalProperties = false;
+      });
+      inputState.doc.setDocPath(["contract", "input", "title"], "入口参数");
+      inputState.updateInputSchema(function (schema) {
+        schema.properties.name.title = "名称";
+      });
+      const filled = inputState.render().inspector;
+      assert.ok(filled.includes('data-action="input-schema-type"'), "flow input type select");
+      assert.ok(filled.includes('data-action="input-schema-key"'), "flow input field rename");
+      assert.ok(filled.includes('data-action="input-schema-title"'), "flow input field title");
+      assert.ok(filled.includes('data-action="input-schema-required"'), "flow input required");
+      assert.ok(filled.includes('data-action="input-schema-remove"'), "flow input remove");
+      assert.ok(filled.includes('data-action="input-schema-additional"'), "flow input additional");
+      assert.ok(
+        filled.includes('data-action="input-schema-file-source"'),
+        "flow input file source selector"
+      );
+      assert.ok(filled.includes("文件来源"), "flow input file source label");
+      assert.ok(filled.includes('data-action="input-schema-options"'), "flow input options input");
+      assert.ok(filled.includes('value="a, b"'), "flow input multi-select options");
+      assert.ok(filled.includes("自定义 schema"), "custom schema row keeps a note");
+      assert.equal(
+        inputState.doc.doc.contract.input.title,
+        "入口参数",
+        "root schema metadata survives form edits"
+      );
+      assert.equal(inputState.doc.doc.contract.input.properties.name.title, "名称");
+      assert.equal(inputState.doc.doc.contract.input.properties.url.format, "uri");
+      assert.deepEqual(
+        plain(inputState.doc.doc.contract.input.properties.extra),
+        { type: "object", properties: { n: { type: "string" } } },
+        "complex field schema is preserved untouched"
+      );
+      assert.deepEqual(
+        plain(inputState.doc.doc.contract.input.properties.legacy),
+        { type: ["string", "null"], enum: ["x", null] },
+        "union field schema is preserved untouched"
+      );
+      assert.deepEqual(
+        plain(inputState.doc.doc.contract.input.required),
+        ["url", "name"],
+        "required list keeps existing entries and adds form selections"
+      );
+
+      const rawState = newState();
+      rawState.doc.setDocPath(["contract", "input"], { type: "string" });
+      rawState.clearSelection();
+      const rawHtml = rawState.render().inspector;
+      assert.ok(
+        rawHtml.includes('data-path="[&quot;contract&quot;,&quot;input&quot;]"'),
+        "non-object input schema keeps the JSON textarea fallback"
+      );
+      assert.ok(
+        !rawHtml.includes('data-action="input-schema-add"'),
+        "non-object input schema does not pretend to be a field form"
+      );
+    }
+
     // human out 的 /reply 与 recursion body 的 /frame/input 作用域。
     {
       const humanState = newState();
@@ -2153,6 +2276,86 @@ await (async () => {
   frames.shift()();
   assert.ok(elements.fv4Head.innerHTML.includes("9.9.9"), "the deferred frame applies the change");
 
+  // flow 输入参数表单：新增/切类型/文件来源/选项都走同一条 DOM 事件接线。
+  instance.clearSelection();
+  const clickAction = function (action, parent) {
+    elements.fv4Editor.listeners.click({
+      target: {
+        getAttribute: function (name) {
+          return name === "data-action" ? action : null;
+        },
+        closest: function (selector) {
+          return selector === "[data-action]" ? this : null;
+        },
+        parentElement: parent || null
+      }
+    });
+  };
+  const changeAction = function (action, key, value) {
+    elements.fv4Editor.listeners.change({
+      target: {
+        getAttribute: function (name) {
+          if (name === "data-action") return action;
+          if (name === "data-key") return key;
+          if (name === "data-old") return key;
+          if (name === "data-type") return "string";
+          return null;
+        },
+        type: "text",
+        value: value
+      }
+    });
+  };
+  frames.length = 0;
+  clickAction("input-schema-add", {
+    querySelector: function (selector) {
+      if (selector.indexOf("input-schema-key") >= 0) return { value: "attachment" };
+      if (selector.indexOf("input-schema-new-type") >= 0) return { value: "file" };
+      return null;
+    }
+  });
+  assert.equal(frames.length, 1, "adding an input field schedules one frame");
+  frames.shift()();
+  assert.deepEqual(
+    plain(instance.doc.doc.contract.input.properties.attachment),
+    { type: "string", format: "path" },
+    "new file field defaults to path source"
+  );
+  frames.length = 0;
+  changeAction("input-schema-file-source", "attachment", "uri");
+  frames.shift()();
+  assert.equal(
+    instance.doc.doc.contract.input.properties.attachment.format,
+    "uri",
+    "file source selector rewrites format"
+  );
+  frames.length = 0;
+  clickAction("input-schema-add", {
+    querySelector: function (selector) {
+      if (selector.indexOf("input-schema-key") >= 0) return { value: "level" };
+      if (selector.indexOf("input-schema-new-type") >= 0) return { value: "select" };
+      return null;
+    }
+  });
+  frames.shift()();
+  assert.deepEqual(
+    plain(instance.doc.doc.contract.input.properties.level),
+    { type: "string", enum: ["选项1"] },
+    "new single-select field starts with one option"
+  );
+  frames.length = 0;
+  changeAction("input-schema-options", "level", "low, high");
+  frames.shift()();
+  assert.deepEqual(
+    plain(instance.doc.doc.contract.input.properties.level.enum),
+    ["low", "high"],
+    "comma-separated options write the enum"
+  );
+  assert.ok(
+    elements.fv4Inspector.innerHTML.includes('data-action="input-schema-options"'),
+    "the reassembled inspector shows the options editor"
+  );
+
   const reopened = domContext.FlowV4Editor.open();
   assert.ok(reopened, "editor reopens");
   assert.equal(
@@ -2565,6 +2768,16 @@ if (process.argv.includes("--self-test")) {
           "if (expression) return 'out: ' + expression;",
           "if (false) return '';"
         );
+      }
+    },
+    {
+      file: "view-no-input-schema.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "input-schema mutation did not apply",
+      assertion: "flow input schema add field",
+      mutate: function (text) {
+        return text.replace('data-action="input-schema-add"', 'data-action="none"');
       }
     },
     {
