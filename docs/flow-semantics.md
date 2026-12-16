@@ -27,8 +27,8 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 ## 2. 加载、校验与编译
 
 1. 解析 + schema 校验（`flow.def.validate`）；未知字段拒绝。
-2. 部署档检查：`contract.limits` / `contract.requirements` 超当前档位拒绝；文档实际
-   节点数（含 `region`/`recursion` 的嵌套 body）超过档位 `max_nodes` 也拒绝。
+2. 部署档检查：`contract.limits` / `contract.requirements` 超当前档位拒绝；节点数
+   不再按部署档限制。
 3. 编译 DAG：边决定依赖，`join` / `on_error` / `region` 的形状在这里确定；输出 Plan
    （`order` / `roots` / `hash`）。
 
@@ -221,8 +221,8 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 里记 `profile-cap`。输出内联上限的档位值：edge 4 KiB、pc 16 KiB、server 64 KiB。
 求值三项（步数、集合项数、累加器字节）只按档位表取值，**不随 `mem_budget_bytes`
 等比缩小**（#915）：它们是防跑飞的语义上限而不是内存预留，缩放会让「配置里写
-1M 项、实际只有 250k」变成无解——内存预算只影响节点/深度、journal 与内联。
-部署档还按实际节点数在加载期拒绝文档，并把递归深度在运行期夹到档位值（#815）。`stream.fold` 仍用默认上限，不读 daemon 配置。v4 没有 v1 的队列、
+1M 项、实际只有 250k」变成无解——内存预算只影响深度、journal 与内联。
+部署档会把递归深度在运行期夹到档位值（#815），但不限制节点数。`stream.fold` 仍用默认上限，不读 daemon 配置。v4 没有 v1 的队列、
 每流并发、run 记录保留、重试上限、target 并发与缓存键；旧 `flow_max_eval_*`
 （run 级预算）已随 v1 执行器删除，与现在的单次求值上限不是一组键。
 

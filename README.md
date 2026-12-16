@@ -149,7 +149,7 @@ flow show-run <run-id>           # 节点状态、preview、失败类别
 
 定义放 `<data>/flows/<id>.json`，`ir` 必须是 `flow/2.0`。顶层字段：`ir` / `id` / `version` / `meta` / `contract` / `interface` / `const` / `graph` / `extensions` / `requires` / `layout`（`layout` 只给编辑器）。节点 `kind` 见上面编辑器面板；`task.uses` 形如 `<capability>@<major>`，`bindings`（`uses -> {provider}`）在 run 起点解析，飞行中不替换。
 
-加载分三步：schema 校验 → 部署档检查（`contract.limits` / `contract.requirements` 超档位、嵌套节点数超 `max_nodes` 都拒绝）→ 编译 DAG 出 Plan。`flow validate` 与 `POST /api/v1/flows/validate` 只做这三步。
+加载分三步：schema 校验 → 部署档检查（`contract.limits` / `contract.requirements` 超档位拒绝）→ 编译 DAG 出 Plan。`flow validate` 与 `POST /api/v1/flows/validate` 只做这三步。
 
 ### 触发器
 

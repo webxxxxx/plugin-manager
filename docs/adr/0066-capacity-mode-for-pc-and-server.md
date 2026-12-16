@@ -14,8 +14,8 @@ Accepted（2026-12-11）。已实现，见文末「实现记录」；§6 的通�
    编译期 `MEM_LEVEL` 封顶（128 MiB / 512 MiB / 8 GiB）；
 2. `workload`（tiny / interactive / streaming）决定这份预算**怎么花**：约 30 个
    派生键按份额分配；
-3. `profile`（edge / pc / server / auto）只夹 flow 侧的五类上限（节点/深度、
-   journal、求值预算），**不碰 HTTP 侧，也不碰预算本身**；
+3. `profile`（edge / pc / server / auto）只夹 flow 侧的上限（深度、journal、
+   求值预算），**不碰 HTTP 侧，也不碰预算本身**；
 4. 连接数由内存不变式求解：`预算 / max(每请求预留 + stream, 80 KiB) + …`。
 
 2026-12-11 定了三件事：

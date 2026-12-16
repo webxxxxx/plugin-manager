@@ -197,7 +197,7 @@
 |---|---|---|---|
 | `contract.limits.max_nodes` | `validate.rs::the_node_budget_is_enforced`；`engine/parameter_matrix_tests.rs::contract_limits_count_expanded_nodes_and_depth` | 展开后计数超过即 issue `flow.limit.nodes` | 现有 / 新增 |
 | `contract.limits.max_depth`（图嵌套深度） | `engine/parameter_matrix_tests.rs::contract_limits_count_expanded_nodes_and_depth` | issue `flow.limit.depth` | 新增 |
-| 部署档 `Caps.max_nodes` / `max_depth` | `deployment.rs::a_node_claim_above_the_profile_is_rejected_with_the_cap`；`deployment.rs::nested_region_bodies_count_toward_the_node_cap`；`deployment.rs::a_document_over_the_profile_node_cap_is_rejected` | 档位夹取/拒绝路径精确 | 现有 |
+| 部署档 `Caps.max_depth` | `deployment.rs::the_same_document_fits_a_wider_profile`；`deployment.rs::limits_inside_the_profile_pass` | 档位夹取/拒绝路径精确；节点数不再按档位限制 | 现有 |
 | 递归 `measure` 严格递减 | `engine/scheduler_tests.rs::recurse_measure_must_strictly_decrease`；`scheduler_tests.rs::subflow_recursion_measure_must_decrease_across_calls` | class=`implementation_error` | 现有 |
 | 递归深度（文档 / 档位取小） | `scheduler_tests.rs::recurse_depth_limit_is_a_limit_failure`；`scheduler_tests.rs::the_profile_depth_cap_clamps_a_declared_recursion`；`engine/nesting_tests.rs::n7_mutual_recursion_over_the_depth_budget_fails` | detail 带夹取后的 `max_depth=N` | 现有 / 新增 |
 | 递归调用数 | `scheduler_tests.rs::recurse_max_calls_is_shared_across_frames`；`scheduler_tests.rs::subflow_recursion_shares_the_depth_budget` | 跨帧/跨 flow 共享 | 现有 |
@@ -209,7 +209,7 @@
 | 单事件字节上限 | `journal/tests.rs::an_oversized_event_is_rejected`；`blob_tests.rs::a_small_event_limit_forces_blob_and_shrinks_preview` | 拒绝或转 blob | 现有 |
 | 求值步数/集合/累加字节 | `engine/tests.rs::an_expression_that_exceeds_the_budget_fails_as_limit`；`expr/tests.rs::limits_come_from_the_caller_defaulting_to_the_documented_values`；`expr/tests.rs::split_stops_at_the_limit_without_collecting_every_slice` | 每类预算独立 | 现有 |
 | 输出内联/blob 阈值 | `blob_tests.rs::the_inline_limit_is_measured_on_the_serialized_value`；`blob_tests.rs::a_zero_inline_limit_projects_every_output`；`blob_tests.rs::an_inline_candidate_that_would_overflow_the_event_limit_becomes_a_blob` | 阈值边界精确 | 现有 |
-| 节点预算（profile 实际节点数） | `deployment.rs::a_document_over_the_profile_node_cap_is_rejected`；`deployment.rs::exactly_max_nodes_is_accepted` | 边界值接受/拒绝 | 现有 |
+| 节点数不再按部署档限制 | `deployment.rs::many_nodes_are_not_rejected_by_the_profile`；`deployment.rs::a_node_limit_claim_is_not_rejected_by_the_profile` | 各档位接受超过旧上限的节点数 | 现有 |
 
 ## 5. 恢复维度
 

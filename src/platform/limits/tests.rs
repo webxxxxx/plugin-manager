@@ -1056,7 +1056,7 @@ fn an_explicit_profile_beats_the_budget_derivation() {
     let derived = derive_with(&settings, &ResourceProfile::default());
 
     assert_eq!(derived.deployment.profile, DeploymentProfile::Server);
-    assert_eq!(derived.deployment.caps.max_nodes, 128);
+    assert_eq!(derived.deployment.caps.max_depth, 64);
     assert!(!derived
         .report
         .notes

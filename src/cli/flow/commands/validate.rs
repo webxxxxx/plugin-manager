@@ -122,15 +122,21 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_deployment_rejects_a_document_above_its_caps() {
+    fn an_edge_deployment_rejects_a_declared_depth_above_its_caps() {
         use crate::platform::profile::{Caps, DeploymentProfile};
         let edge = DeploymentCaps::new(
             DeploymentProfile::Edge,
             Caps::table(DeploymentProfile::Edge),
         );
         let mut value = definition();
-        value["contract"]["limits"] = json!({"max_nodes": 100});
+        value["graph"]["nodes"][0]["kind"] = json!("value");
+        value["graph"]["nodes"][0]["out"] = json!({});
+        value["graph"]["nodes"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("uses");
+        value["contract"]["limits"] = json!({"max_depth": 9});
         let issues = check_v4(value, &edge).expect_err("issues");
-        assert!(issues.iter().any(|issue| issue.code == "flow.limit.nodes"));
+        assert!(issues.iter().any(|issue| issue.code == "flow.limit.depth"));
     }
 }

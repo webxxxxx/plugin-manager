@@ -637,7 +637,6 @@ v4 单 run 内按图顺序执行，并发只有「并发根 run」（`flow_max_r
 
 | 项 | edge | pc | server | 强制面 |
 |---|---|---|---|---|
-| 展开节点数 | 64 | 128 | 128 | 加载期按实际图规模（含 `region`/`recursion` 的嵌套 body）拒绝；subflow 是另一条 run，各自检查 |
 | 递归深度 | 8 | 32 | 64 | 运行期取文档声明值与档位值的较小者 |
 | journal 事件 | 5 000 | 50 000 | 200 000 | 运行期上限；超限按 `flow_journal_on_exceed`（默认 `pause`） |
 | journal 字节 | 1 MiB | 16 MiB | 64 MiB | 磁盘预算（segment，不含 blob），不进常驻内存 |
@@ -647,7 +646,7 @@ v4 单 run 内按图顺序执行，并发只有「并发根 run」（`flow_max_r
 | 集合算子项数 | 1 000 | 200 000 | 1 000 000 | `$split`/`$map` 等一次处理的项数 |
 | `$reduce` 累加字节 | 1 MiB | 16 MiB | 1 GiB | 累加值的序列化字节 |
 
-- 加载期：`contract.limits` 声明不能超过档位上限；文档实际规模（节点数）同样不能超过。
+- 加载期：`contract.limits` 声明不能超过档位上限；节点数不再按部署档限制（文档仍可用自己的 `contract.limits.max_nodes` 声明静态上限）。
 - 运行期：递归深度按档位夹取；journal、事件与求值预算超限失败或按 `flow_journal_on_exceed` 处理，不静默截断。
 - 单条 run 的视图要把内联输出压在 1 MiB 本机管理帧内（#814）；列表只带状态与 blob 引用，不带节点表、输入与输出。
 - 表里是**硬上限**，operator 在 `svcd.conf` 里的同名键默认更小（journal 事件默认 50 000、内联默认 8 KiB），只能收窄；写超的值被夹取并记 `profile-cap`。
