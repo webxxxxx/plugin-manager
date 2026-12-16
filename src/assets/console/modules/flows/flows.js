@@ -27,7 +27,7 @@ let FLOW_LOADING = false;
 let RUN_LOADING = false;
 let FLOW_ERROR = null;
 let FLOW_QUERY = '';
-// 编排列表的来源筛选：默认只看根级 flow，应用自带 flow 可通过筛选查看。
+// 编排列表的来源筛选：默认只看自建 flow，插件导入的 flow 可通过筛选查看。
 let FLOW_SOURCE = 'root';
 // 能力目录只取一次；编辑器保存新能力后刷新页面即可，控制台不做后台重拉。
 let FLOW_TARGETS = null;
@@ -543,23 +543,14 @@ function setFlowQuery(value) {
   renderFlows();
 }
 
-function renderFlowSourceFilter(flows) {
+function renderFlowSourceFilter() {
   const select = $('flowSourceFilter');
   if (!select) return;
-  const apps = new Map();
-  (flows || []).forEach(function (flow) {
-    if (!flow.app) return;
-    if (!apps.has(flow.app)) apps.set(flow.app, flow.appName || flow.app);
-  });
   const options = [
-    { value: 'root', label: '根级' },
-    { value: 'all', label: '全部来源' },
+    { value: 'root', label: '自建' },
+    { value: 'all', label: '全部' },
+    { value: 'plugin', label: '插件' },
   ];
-  Array.from(apps.entries()).sort(function (left, right) {
-    return String(left[1]).localeCompare(String(right[1])) || String(left[0]).localeCompare(String(right[0]));
-  }).forEach(function (entry) {
-    options.push({ value: 'app:' + entry[0], label: entry[1] + '（' + entry[0] + '）' });
-  });
   if (!options.some(function (option) { return option.value === FLOW_SOURCE; })) {
     FLOW_SOURCE = 'root';
   }
@@ -580,14 +571,26 @@ function setFlowSource(value) {
 
 function flowInSource(flow) {
   if (FLOW_SOURCE === 'all') return true;
-  if (FLOW_SOURCE.indexOf('app:') === 0) return flow.app === FLOW_SOURCE.slice(4);
+  if (FLOW_SOURCE === 'plugin') return Boolean(flow.app);
   return !flow.app;
+}
+
+// 插件导入的 flow 在界面上用 `<pluginId>-<flowId>` 展示，底层 id 仍保持
+// 宿主注册的 `<pluginId>.<flowId>` 不变。
+function flowDisplayId(flowOrId) {
+  const flow = typeof flowOrId === 'string'
+    ? (FLOW_ROSTER || []).find(function (item) { return item.id === flowOrId; })
+    : flowOrId;
+  if (flow && flow.app) {
+    return flow.app + '-' + (flow.flowName || String(flow.id || '').replace(flow.app + '.', ''));
+  }
+  return flow && flow.id ? flow.id : String(flowOrId || '');
 }
 
 function renderFlows() {
   if (!$('flowRows')) return;
   const all = FLOW_ROSTER || [];
-  renderFlowSourceFilter(all);
+  renderFlowSourceFilter();
   const scoped = all.filter(flowInSource);
   const flows = FLOW_QUERY.trim() ? scoped.filter(flowMatches) : scoped;
   $('flowError').hidden = !FLOW_ERROR;
@@ -626,7 +629,7 @@ function renderFlows() {
       emptyHint.textContent = '换个关键词，或清空搜索。';
     } else {
       emptyTitle.textContent = '这个来源下还没有编排流';
-      emptyHint.textContent = '切换来源，或选择「全部来源」查看已安装应用的 flow。';
+      emptyHint.textContent = '切换来源，或选择「全部」查看插件导入的 flow。';
     }
   } else {
     emptyTitle.textContent = '还没有编排流';
@@ -749,11 +752,11 @@ function flowGroupRow(group) {
 function flowRow(flow) {
   const row = flowEl('tr');
   const nameCell = flowEl('td', 'flow-cell');
-  const shownName = flow.app ? (flow.flowName || flow.id) : flow.id;
+  const shownName = flowDisplayId(flow);
   const nameButton = flowEl('button', 'flow-name', flowNameText(shownName));
   nameButton.type = 'button';
-  nameButton.title = String(flow.id);
-  nameButton.setAttribute('aria-label', '打开编排 ' + flow.id);
+  nameButton.title = shownName;
+  nameButton.setAttribute('aria-label', '打开编排 ' + shownName);
   nameButton.onclick = function () { openFlowDocument(flow.id); };
   nameCell.appendChild(nameButton);
   if (flow.valid === false) nameCell.appendChild(flowIssueList(flow));
@@ -2676,7 +2679,7 @@ function openRunDialog(flowId) {
   flowField.appendChild(flowEl('span', 'flow-field-name', '流'));
   const flowSelect = document.createElement('select');
   (FLOW_ROSTER || []).forEach(function (flow) {
-    const option = flowEl('option', null, flow.id + (flow.version ? ' @' + flow.version : '') + (flow.valid === false ? '（无效定义）' : ''));
+    const option = flowEl('option', null, flowDisplayId(flow) + (flow.version ? ' @' + flow.version : '') + (flow.valid === false ? '（无效定义）' : ''));
     option.value = flow.id;
     flowSelect.appendChild(option);
   });
@@ -3166,7 +3169,7 @@ function renderRunDetail(run) {
 function runHead(run) {
   const head = flowEl('div', 'run-title');
   head.appendChild(flowEl('span', 'run-id', run.run_id));
-  head.appendChild(flowTag(run.flow + (run.version ? ' @' + run.version : ''), 'info'));
+  head.appendChild(flowTag(flowDisplayId(run.flow) + (run.version ? ' @' + run.version : ''), 'info'));
   head.appendChild(runStateTag(run));
   if (run.partial) head.appendChild(flowTag('部分成功', 'warn'));
   return head;

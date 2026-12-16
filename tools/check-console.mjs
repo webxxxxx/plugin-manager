@@ -5047,16 +5047,35 @@ const CHECKS = [
         throw new Error("the source filter must sit before the 日志 button");
       }
       if (!page.includes("let FLOW_SOURCE = 'root';")) {
-        throw new Error("the flow list must default to root flows only");
+        throw new Error("the flow list must default to self-built flows only");
+      }
+      const filter = functionBody(page, "renderFlowSourceFilter");
+      for (const label of ["'自建'", "'全部'", "'插件'"]) {
+        if (!filter.includes(label)) throw new Error("the source filter lost option " + label);
+      }
+      if (filter.includes("appName")) {
+        throw new Error("the source filter must be three fixed options, not one per app");
+      }
+      const scope = functionBody(page, "flowInSource");
+      if (!scope.includes("FLOW_SOURCE === 'plugin'") || !scope.includes("Boolean(flow.app)")) {
+        throw new Error("the plugin source filter must select app-owned flows");
       }
       const render = functionBody(page, "renderFlows");
-      for (const needle of ["renderFlowSourceFilter(all)", "all.filter(flowInSource)"]) {
+      for (const needle of ["renderFlowSourceFilter()", "all.filter(flowInSource)"]) {
         if (!render.includes(needle)) throw new Error("the flow list source filter is not applied: " + needle);
+      }
+      const display = functionBody(page, "flowDisplayId");
+      if (!display.includes("flow.app + '-' +")) {
+        throw new Error("plugin flow ids must be displayed as <pluginId>-<flowId>");
+      }
+      const row = functionBody(page, "flowRow");
+      if (!row.includes("flowDisplayId(flow)")) {
+        throw new Error("the flow row must show the plugin-prefixed id");
       }
       if (!page.includes("function setFlowSource(")) {
         throw new Error("the source filter has no change handler");
       }
-      return "the flow list filters by source before the 日志 button and defaults to root flows";
+      return "the flow list filters by 自建/全部/插件 before the 日志 button and prefixes plugin flow ids with pluginId-";
     },
     mutate(page) {
       return page.replace(/<select id="flowSourceFilter"[^>]*><\/select>/, "");
@@ -5436,8 +5455,8 @@ const CHECKS = [
       if (!row.includes("flowNameText(")) {
         throw new Error("the flow name is not clamped before it reaches the cell");
       }
-      if (!/nameButton\.title\s*=\s*String\(flow\.id\)/.test(row)) {
-        throw new Error("a clamped flow name has no tooltip with the full id");
+      if (!/nameButton\.title\s*=\s*shownName/.test(row)) {
+        throw new Error("a clamped flow name has no tooltip with the full displayed id");
       }
       const helper = functionBody(page, "flowNameText");
       if (!helper.includes("FLOW_NAME_LIMIT") || !helper.includes("'…'")) {
