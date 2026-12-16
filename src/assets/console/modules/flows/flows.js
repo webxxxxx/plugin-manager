@@ -724,10 +724,16 @@ function flowIssueList(flow) {
 // 列表是固定布局、名称列吃剩余宽度，光靠 CSS 省略号会让同一个 id 在不同窗口宽度
 // 下有时截、有时不截；这里按字数定死，长 id 也不再决定表格最小宽度。
 const FLOW_NAME_LIMIT = 30;
+const FLOW_DESC_LIMIT = 12;
 
 function flowNameText(id) {
   const text = String(id === undefined || id === null ? '' : id);
   return text.length > FLOW_NAME_LIMIT ? text.slice(0, FLOW_NAME_LIMIT) + '…' : text;
+}
+
+function flowDescText(desc) {
+  const text = String(desc === undefined || desc === null ? '' : desc);
+  return text.length > FLOW_DESC_LIMIT ? text.slice(0, FLOW_DESC_LIMIT) + '…' : text;
 }
 
 function flowGroupRow(group) {
@@ -752,6 +758,12 @@ function flowRow(flow) {
   nameButton.setAttribute('aria-label', '打开编排 ' + shownName);
   nameButton.onclick = function () { openFlowDocument(flow.id); };
   nameCell.appendChild(nameButton);
+  const description = typeof flow.desc === 'string' ? flow.desc.trim() : '';
+  if (description) {
+    const desc = flowEl('div', 'flow-desc', flowDescText(description));
+    desc.title = description;
+    nameCell.appendChild(desc);
+  }
   if (flow.valid === false) nameCell.appendChild(flowIssueList(flow));
   row.appendChild(nameCell);
 

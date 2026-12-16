@@ -5708,6 +5708,35 @@ const CHECKS = [
     },
   },
   {
+    id: "flow-list-shows-desc-below-name",
+    run(page) {
+      const row = functionBody(page, "flowRow");
+      for (const needle of [
+        "flow.desc",
+        "flowDescText(description)",
+        "desc.title = description",
+        "nameCell.appendChild(desc)",
+      ]) {
+        if (!row.includes(needle)) throw new Error("flowRow lost " + needle);
+      }
+      const helper = functionBody(page, "flowDescText");
+      for (const needle of ["FLOW_DESC_LIMIT", "slice(0, FLOW_DESC_LIMIT)", "'…'"]) {
+        if (!helper.includes(needle)) throw new Error("flowDescText lost " + needle);
+      }
+      if (!page.includes("const FLOW_DESC_LIMIT = 12;")) {
+        throw new Error("the flow description limit is not 12 characters");
+      }
+      const css = cssRule(page, ".flow-desc");
+      if (!css || !css.includes("text-overflow:ellipsis") || !css.includes("overflow:hidden")) {
+        throw new Error("the flow description is not clipped inside its cell");
+      }
+      return "the flow list shows a 12-character description below the flow id with the full text in its tooltip";
+    },
+    mutate(page) {
+      return page.replace("const FLOW_DESC_LIMIT = 12;", "const FLOW_DESC_LIMIT = 13;");
+    },
+  },
+  {
     id: "flow-name-hover-and-delete",
     run(page) {
       const hover = cssRule(page, ".flow-name:hover:not(:disabled)");
