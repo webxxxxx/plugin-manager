@@ -196,22 +196,9 @@ function renderInstalled(plugins) {
     const name = document.createElement('td');
     const cell = document.createElement('div');
     cell.className = 'plugin-cell';
-    // 复合应用包：应用行前面是可展开依赖子插件的手风琴按钮。
-    if (plugin.isComposite === true) {
-      const expanded = EXPANDED_APPS.has(plugin.id);
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'accordion-toggle';
-      toggle.innerHTML = expanded ? PLUGIN_COLLAPSE_ICON : PLUGIN_EXPAND_ICON;
-      toggle.title = expanded ? '收起依赖子插件' : '展开依赖子插件';
-      toggle.setAttribute('aria-expanded', String(expanded));
-      toggle.setAttribute('aria-label', (expanded ? '收起 ' : '展开 ') + (plugin.displayName || plugin.id) + ' 的依赖子插件');
-      toggle.onclick = function (event) {
-        event.stopPropagation();
-        toggleAppComponents(plugin.id);
-      };
-      cell.appendChild(toggle);
-    }
+    // 复合应用包：只有确实依赖子插件时才显示展开手风琴；只带 flow 的应用没有
+    // 可展开的组件，不显示这个按钮。
+    const componentCount = Array.isArray(plugin.components) ? plugin.components.length : 0;
     // The tint comes from the id, so a plugin keeps the same colour between
     // reloads; the letter is its own mark, not a stand-in for an icon it lacks.
     const mark = document.createElement('div');
@@ -249,6 +236,8 @@ function renderInstalled(plugins) {
 
     const main = document.createElement('div');
     main.className = 'plugin-main';
+    const nameLine = document.createElement('div');
+    nameLine.className = 'plugin-name-line';
     // The name is the same entry as the tile: one row, one primary target.
     const strong = document.createElement(target.entry ? 'button' : 'div');
     strong.className = 'plugin-name' + (target.entry ? ' plugin-name-link' : '');
@@ -260,7 +249,24 @@ function renderInstalled(plugins) {
       strong.onclick = function () { openPluginEntry(plugin); };
     }
     strong.textContent = plugin.displayName || plugin.id;
-    main.appendChild(strong);
+    nameLine.appendChild(strong);
+    // 展开/折叠依赖子插件的箭头跟在名称后面，比左侧大按钮更紧凑。
+    if (plugin.isComposite === true && componentCount > 0) {
+      const expanded = EXPANDED_APPS.has(plugin.id);
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'accordion-toggle';
+      toggle.innerHTML = expanded ? PLUGIN_ACCORDION_COLLAPSE_ICON : PLUGIN_ACCORDION_EXPAND_ICON;
+      toggle.title = expanded ? '收起依赖子插件' : '展开依赖子插件';
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.setAttribute('aria-label', (expanded ? '收起 ' : '展开 ') + (plugin.displayName || plugin.id) + ' 的依赖子插件');
+      toggle.onclick = function (event) {
+        event.stopPropagation();
+        toggleAppComponents(plugin.id);
+      };
+      nameLine.appendChild(toggle);
+    }
+    main.appendChild(nameLine);
     // The second line is the id plus the plugin root it sits on: the number is
     // its position in the configured root list (1-based, the order the settings
     // page shows). The full path is long enough to ruin a row, so it only shows
@@ -383,7 +389,7 @@ function renderInstalled(plugins) {
     tr.appendChild(actions);
 
     rows.appendChild(tr);
-    if (plugin.isComposite === true && EXPANDED_APPS.has(plugin.id)) {
+    if (plugin.isComposite === true && componentCount > 0 && EXPANDED_APPS.has(plugin.id)) {
       (plugin.components || []).forEach(function (component) {
         rows.appendChild(componentRow(plugin, component));
       });

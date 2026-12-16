@@ -1,6 +1,8 @@
 .plugin-cell { display:flex; align-items:center; gap:13px; min-width:0; }
-/* 复合应用包（#955）：应用行可展开依赖子插件手风琴。 */
-.accordion-toggle { flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:6px; background:transparent; color:#5b6677; cursor:pointer; }
+/* 复合应用包（#955）：应用名称后面跟一个小箭头展开/折叠依赖子插件。 */
+.plugin-name-line { display:flex; align-items:center; gap:4px; min-width:0; }
+.plugin-name-line .plugin-name { min-width:0; }
+.accordion-toggle { flex:none; display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px; padding:0; border:0; border-radius:5px; background:transparent; color:#8b96a6; cursor:pointer; }
 .accordion-toggle:hover { background:var(--brand-soft); color:var(--brand); }
 .accordion-toggle:active { transform:none; }
 .plugin-component-row td { background:#fafbfe; border-top:1px solid var(--line-soft); }
