@@ -756,6 +756,38 @@
           });
         });
         refresh();
+      } else if (action === 'input-schema-add') {
+        var inputKeyBox = target.parentElement
+          ? target.parentElement.querySelector('input[data-role="input-schema-key"]')
+          : null;
+        var inputTypeBox = target.parentElement
+          ? target.parentElement.querySelector('select[data-role="input-schema-new-type"]')
+          : null;
+        var inputKeyName = inputKeyBox ? inputKeyBox.value.trim() : '';
+        var inputKind = inputTypeBox ? inputTypeBox.value : 'text';
+        var inputProps =
+          state().doc.doc.contract &&
+          state().doc.doc.contract.input &&
+          state().doc.doc.contract.input.properties;
+        if (!inputKeyName) {
+          state().setMessage('字段名不能为空', true);
+        } else if (inputProps && typeof inputProps === 'object' && inputProps[inputKeyName]) {
+          state().setMessage('字段 ' + inputKeyName + ' 已存在', true);
+        } else {
+          state().updateInputSchema(function (schema) {
+            schema.properties[inputKeyName] = global.FlowV4Schema.inputFieldSchema(inputKind, null, null);
+          });
+        }
+        refresh();
+      } else if (action === 'input-schema-remove') {
+        var inputRemoveKey = target.getAttribute('data-key');
+        state().updateInputSchema(function (schema) {
+          delete schema.properties[inputRemoveKey];
+          schema.required = schema.required.filter(function (item) {
+            return item !== inputRemoveKey;
+          });
+        });
+        refresh();
       } else if (action === 'map-source') {
         state().pickMapSource(target.getAttribute('data-pointer'));
         render();
@@ -1070,6 +1102,111 @@
             schema.properties = rebuilt;
             schema.required = schema.required.map(function (name) {
               return name === oldKey ? nextKey : name;
+            });
+          });
+          refresh();
+        }
+      } else if (action === 'input-schema-type') {
+        var inputTypeKey = target.getAttribute('data-key');
+        var inputTypeKind = target.value;
+        state().updateInputSchema(function (schema) {
+          var prop = schema.properties[inputTypeKey];
+          if (!prop || inputTypeKind === 'custom') return;
+          schema.properties[inputTypeKey] = global.FlowV4Schema.inputFieldSchema(inputTypeKind, null, prop);
+        });
+        refresh();
+      } else if (action === 'input-schema-file-source') {
+        var inputSourceKey = target.getAttribute('data-key');
+        var inputSource = target.value;
+        state().updateInputSchema(function (schema) {
+          var prop = schema.properties[inputSourceKey];
+          if (!prop) return;
+          schema.properties[inputSourceKey] = global.FlowV4Schema.inputFieldSchema('file', inputSource, prop);
+        });
+        refresh();
+      } else if (action === 'input-schema-options') {
+        var inputOptionsKey = target.getAttribute('data-key');
+        var parsedOptions = [];
+        String(target.value || '')
+          .split(/[,，\n]/)
+          .map(function (item) {
+            return item.trim();
+          })
+          .forEach(function (item) {
+            if (item && parsedOptions.indexOf(item) < 0) parsedOptions.push(item);
+          });
+        state().updateInputSchema(function (schema) {
+          var prop = schema.properties[inputOptionsKey];
+          if (!prop) return;
+          var kind = global.FlowV4Schema.inputFieldKind(prop);
+          if (kind === 'select') {
+            prop.enum = parsedOptions.slice();
+          } else if (kind === 'multiselect') {
+            if (!prop.items || typeof prop.items !== 'object' || Array.isArray(prop.items)) {
+              prop.items = { type: 'string' };
+            }
+            prop.items.type = 'string';
+            prop.items.enum = parsedOptions.slice();
+          }
+        });
+        refresh();
+      } else if (action === 'input-schema-title') {
+        var inputTitleKey = target.getAttribute('data-key');
+        var inputTitle = target.value.trim();
+        state().updateInputSchema(function (schema) {
+          var prop = schema.properties[inputTitleKey];
+          if (!prop || typeof prop !== 'object' || Array.isArray(prop)) return;
+          if (inputTitle) prop.title = inputTitle;
+          else delete prop.title;
+        });
+        refresh();
+      } else if (action === 'input-schema-required') {
+        var inputRequiredKey = target.getAttribute('data-key');
+        var inputRequired = target.checked;
+        state().updateInputSchema(function (schema) {
+          if (!schema.properties[inputRequiredKey]) return;
+          if (inputRequired) {
+            if (schema.required.indexOf(inputRequiredKey) < 0) schema.required.push(inputRequiredKey);
+          } else {
+            schema.required = schema.required.filter(function (item) {
+              return item !== inputRequiredKey;
+            });
+          }
+        });
+        refresh();
+      } else if (action === 'input-schema-additional') {
+        var inputAdditional = target.checked;
+        state().updateInputSchema(function (schema) {
+          schema.additionalProperties = inputAdditional;
+        });
+        refresh();
+      } else if (action === 'input-schema-key') {
+        var inputOldKey = target.getAttribute('data-old');
+        var inputNextKey = target.value.trim();
+        var currentInputProps =
+          state().doc.doc.contract &&
+          state().doc.doc.contract.input &&
+          state().doc.doc.contract.input.properties;
+        if (!inputNextKey || inputNextKey === inputOldKey) {
+          refresh();
+        } else if (
+          currentInputProps &&
+          typeof currentInputProps === 'object' &&
+          currentInputProps[inputNextKey]
+        ) {
+          state().setMessage('字段 ' + inputNextKey + ' 已存在', true);
+          refresh();
+        } else {
+          state().updateInputSchema(function (schema) {
+            var prop = schema.properties[inputOldKey];
+            var rebuilt = {};
+            Object.keys(schema.properties).forEach(function (name) {
+              if (name === inputOldKey) rebuilt[inputNextKey] = prop;
+              else rebuilt[name] = schema.properties[name];
+            });
+            schema.properties = rebuilt;
+            schema.required = schema.required.map(function (name) {
+              return name === inputOldKey ? inputNextKey : name;
             });
           });
           refresh();

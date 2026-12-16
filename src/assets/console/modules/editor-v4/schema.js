@@ -212,7 +212,118 @@
     { key: 'port', label: '端口', type: 'string' }
   ];
 
+  // flow 级输入参数（contract.input）表单的常用字段类型。值映射到共享表单
+  // schema 子集：文本=string，文件=string + format（path/uri/binary），数字=number，
+  // 多选=array<string>（enum 即选项），单选=string（enum），布尔=boolean。
+  var INPUT_FIELD_TYPES = [
+    { value: 'text', label: '文本' },
+    { value: 'file', label: '文件' },
+    { value: 'number', label: '数字' },
+    { value: 'multiselect', label: '多选' },
+    { value: 'select', label: '单选' },
+    { value: 'boolean', label: '布尔' }
+  ];
+
+  var INPUT_FILE_SOURCES = [
+    { value: 'path', label: '路径' },
+    { value: 'uri', label: 'URL' },
+    { value: 'binary', label: '二进制' }
+  ];
+
   var clone = global.FlowV4Util.clone;
+  var isObject = global.FlowV4Util.isObject;
+
+  function stringOptions(value) {
+    return Array.isArray(value) &&
+      value.every(function (item) {
+        return typeof item === 'string';
+      })
+      ? value.slice()
+      : null;
+  }
+
+  function inputFieldOptions(prop) {
+    if (!isObject(prop)) return [];
+    var direct = stringOptions(prop.enum);
+    if (direct) return direct;
+    if (isObject(prop.items)) {
+      var nested = stringOptions(prop.items.enum);
+      if (nested) return nested;
+    }
+    return [];
+  }
+
+  function isInputFileFormat(format) {
+    return ['path', 'file-path', 'uri', 'url', 'binary'].indexOf(format) >= 0;
+  }
+
+  function inputFieldFileSource(prop) {
+    var format = isObject(prop) ? prop.format : undefined;
+    if (format === 'uri' || format === 'url') return 'uri';
+    if (format === 'binary') return 'binary';
+    return 'path';
+  }
+
+  /// 把一个字段 schema 折成表单认识的最接近类型；子集外/复杂 schema 归 custom。
+  function inputFieldKind(prop) {
+    if (!isObject(prop)) return 'custom';
+    var type = prop.type;
+    if (type === 'boolean') return 'boolean';
+    if (type === 'number' || type === 'integer') return 'number';
+    if (type === 'string') {
+      if (prop.enum !== undefined) return stringOptions(prop.enum) ? 'select' : 'custom';
+      if (prop.format !== undefined) return isInputFileFormat(prop.format) ? 'file' : 'custom';
+      return 'text';
+    }
+    if (type === 'array') {
+      if (!isObject(prop.items) || prop.items.type !== 'string') return 'custom';
+      if (prop.items.enum !== undefined && !stringOptions(prop.items.enum)) return 'custom';
+      return 'multiselect';
+    }
+    if (type === undefined) {
+      var advanced = ['enum', 'const', 'items', 'properties', 'oneOf', 'anyOf', 'allOf', 'not', '$ref'];
+      return advanced.some(function (key) {
+        return prop[key] !== undefined;
+      })
+        ? 'custom'
+        : 'text';
+    }
+    return 'custom';
+  }
+
+  /// 新建/切换字段类型时生成对应的 JSON Schema；注释字段保留，旧类型专属关键字清掉。
+  function inputFieldSchema(kind, source, existing) {
+    if (kind === 'custom') return clone(isObject(existing) ? existing : {});
+    var next;
+    if (kind === 'boolean') next = { type: 'boolean' };
+    else if (kind === 'number') next = { type: 'number' };
+    else if (kind === 'select') {
+      var selectOptions = inputFieldOptions(existing);
+      next = {
+        type: 'string',
+        enum: selectOptions.length ? selectOptions : ['选项1']
+      };
+    } else if (kind === 'multiselect') {
+      var multiOptions = inputFieldOptions(existing);
+      next = {
+        type: 'array',
+        items: { type: 'string', enum: multiOptions.length ? multiOptions : ['选项1'] }
+      };
+    } else if (kind === 'file') {
+      next = {
+        type: 'string',
+        format: source || inputFieldFileSource(existing)
+      };
+    } else {
+      next = { type: 'string' };
+    }
+    if (isObject(existing)) {
+      ['title', 'description', 'default'].forEach(function (key) {
+        if (existing[key] !== undefined) next[key] = clone(existing[key]);
+      });
+    }
+    return next;
+  }
 
   function fieldsOf(kind) {
     if (NODE_KINDS.indexOf(kind) < 0) throw new Error('unknown node kind: ' + kind);
@@ -300,6 +411,12 @@
     COMMON_FIELDS: COMMON_FIELDS,
     KIND_FIELDS: KIND_FIELDS,
     EDGE_FIELDS: EDGE_FIELDS,
+    INPUT_FIELD_TYPES: INPUT_FIELD_TYPES,
+    INPUT_FILE_SOURCES: INPUT_FILE_SOURCES,
+    inputFieldKind: inputFieldKind,
+    inputFieldSchema: inputFieldSchema,
+    inputFieldOptions: inputFieldOptions,
+    inputFieldFileSource: inputFieldFileSource,
     EXPRESSIONS: EXPRESSIONS,
     fieldsOf: fieldsOf,
     fieldOf: fieldOf,
