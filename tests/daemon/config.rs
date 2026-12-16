@@ -32,16 +32,15 @@ fn a_missing_services_dir_does_not_stall_boot() {
 /// document, so the assertions do not depend on the machine running the suite;
 /// the workload shape is derived, not stated.
 ///
-/// The configuration is over budget: the invariant charges a stack per loop and
-/// blocking thread, never per connection, so the pinned 4096 connections are a
-/// memory cost and the report has exactly two overrides: the body's upper bound
-/// and one invariant shrink.
+/// On pc/server the capacity mode defaults to interactive (ADR-0066 §3). The
+/// configuration is over budget in that mode: the report lists exactly one
+/// override, the body's upper bound.
 #[test]
 fn the_daemon_reports_the_memory_budget_it_derived() {
     let mut sandbox = Sandbox::new();
-    // 8 GiB of free memory -> a 2 GiB budget (auto takes a quarter), i.e. the
-    // streaming shape. The body is above that shape's share and the pinned
-    // 4096 connections sit on the spec's own ceiling.
+    // 8 GiB of free memory -> a 2 GiB budget (auto takes a quarter). On pc/server
+    // the capacity mode defaults to interactive (ADR-0066 §3); the body is above
+    // that mode's share and the pinned 4096 connections sit on the spec's ceiling.
     fs::write(
         sandbox.config.join("svcd.conf"),
         "probe_available_memory = 8589934592\nprobe_cpus = 4\nmax_connections = 4096\nmax_body_bytes = 1073741824\n",
@@ -69,13 +68,13 @@ fn the_daemon_reports_the_memory_budget_it_derived() {
         assert!(report.get(key).is_some(), "snapshot misses {key}: {text}");
     }
     assert_eq!(report["budget_quantized"], 2u64 * 1024 * 1024 * 1024);
-    assert_eq!(report["workload"], "streaming");
+    assert_eq!(report["workload"], "interactive");
     assert!(
         report["worst_case"].as_u64().unwrap() <= report["budget_quantized"].as_u64().unwrap(),
         "the derivation must fit its own budget: {text}"
     );
 
-    // Exactly the two rewrites, with their reason and both numbers.
+    // The body is the only rewrite, with its reason and both numbers.
     let notes = report["notes"].as_array().expect("notes");
     let summary: Vec<String> = notes
         .iter()
@@ -89,22 +88,12 @@ fn the_daemon_reports_the_memory_budget_it_derived() {
             )
         })
         .collect();
-    assert_eq!(notes.len(), 2, "{summary:?}");
+    assert_eq!(notes.len(), 1, "{summary:?}");
     assert!(
         summary
             .iter()
             .any(|line| line.starts_with("max_body_bytes 1073741824 ")
                 && line.ends_with("above-upper-bound")),
-        "{summary:?}"
-    );
-    // The second override is the invariant's: it pays with the connection count.
-    let mut invariant = summary
-        .iter()
-        .filter(|line| line.ends_with("invariant-shrink"));
-    let shrink = invariant.next().unwrap_or_else(|| panic!("{summary:?}"));
-    assert!(invariant.next().is_none(), "{summary:?}");
-    assert!(
-        shrink.starts_with("max_complete_body_bytes ") || shrink.starts_with("max_connections "),
         "{summary:?}"
     );
 
@@ -119,15 +108,15 @@ fn the_daemon_reports_the_memory_budget_it_derived() {
     for needle in [
         "source:  last start",
         "memory:",
-        "workload: streaming (derived)",
+        "workload: interactive (derived)",
         "worst case:",
-        "override: max_body_bytes: 1073741824 -> 536870912 (above-upper-bound)",
+        "override: max_body_bytes: 1073741824 -> 268435456 (above-upper-bound)",
         "stated:  probe_available_memory, probe_cpus",
     ] {
         assert!(shown.contains(needle), "missing {needle} in:\n{shown}");
     }
-    assert_eq!(shown.matches("override: ").count(), 2, "{shown}");
-    assert!(shown.contains("(invariant-shrink)"), "{shown}");
+    assert_eq!(shown.matches("override: ").count(), 1, "{shown}");
+    assert!(!shown.contains("(invariant-shrink)"), "{shown}");
 
     // The same report is in the startup log, once per override.
     let log = sandbox.daemon_log();
@@ -136,17 +125,17 @@ fn the_daemon_reports_the_memory_budget_it_derived() {
         "log misses the budget:\n{log}"
     );
     assert!(
-        log.contains("svcd workload: streaming (derived)"),
+        log.contains("svcd workload: interactive (derived)"),
         "log misses the shape:\n{log}"
     );
     assert_eq!(
         log.matches("svcd override: ").count(),
-        2,
+        1,
         "each override is logged once:\n{log}"
     );
     assert!(
-        log.contains("(invariant-shrink)"),
-        "log misses the invariant shrink:\n{log}"
+        !log.contains("(invariant-shrink)"),
+        "interactive mode needs no invariant shrink:\n{log}"
     );
 }
 
