@@ -247,7 +247,7 @@ function parseOptionalJson(text) {
 }
 
 // human/wait 的继续弹框：有 schema 渲染字段，否则保留 JSON textarea。
-function openContinueDialog(run, kind) {
+function openContinueDialog(run, kind, definition) {
   const isForm = kind === 'form';
   const signalSchema = run.form || run.signal_schema;
   const dialog = openDialog({
@@ -256,6 +256,20 @@ function openContinueDialog(run, kind) {
     className: 'run-dialog',
     width: '720px'
   });
+  const upstream = upstreamResultsSection(run, definition, run.pause_node);
+  if (upstream) {
+    dialog.body.appendChild(upstream);
+  } else if (!definition && run.pause_node) {
+    // 列表入口只有 run 投影，没有起跑文档快照；补拉一次，失败就不显示上游。
+    const slot = flowEl('div', 'run-upstream-slot');
+    dialog.body.appendChild(slot);
+    loadRunDefinition(run.run_id).then(function (loaded) {
+      const section = upstreamResultsSection(run, loaded, run.pause_node);
+      if (section) slot.replaceWith(section);
+      else slot.remove();
+      mountOutputClamps(dialog.body);
+    }).catch(function () { slot.remove(); });
+  }
   const body = flowEl('div', 'run-form');
   let payloadArea = null;
   if (isForm) {
@@ -271,6 +285,7 @@ function openContinueDialog(run, kind) {
     body.appendChild(field);
   }
   dialog.body.appendChild(body);
+  mountOutputClamps(dialog.body);
   const submit = button('提交', '', function () {
     try {
       if (isForm) {
@@ -1911,7 +1926,8 @@ function openRunContinue(run) {
       if (RUN_CONTINUE && RUN_CONTINUE.close === dialog.close) RUN_CONTINUE = null;
     }
   });
-  dialog.body.appendChild(pausePanel(run));
+  dialog.body.appendChild(pausePanel(run, RUN_GRAPH && RUN_GRAPH.definition));
+  mountOutputClamps(dialog.body);
   dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
   RUN_CONTINUE = { active: true, close: dialog.close };
 }
@@ -2178,6 +2194,14 @@ function inputTabBody(container, run, nodeId, node, definition) {
     container.appendChild(flowEl('pre', 'frg-json',
       submitted && submitted.length > 600 ? submitted.slice(0, 600) + '\n…（已截断）' : submitted));
   }
+  // 人工 / wait 没有 `in` 映射，但操作员仍需要看到直接上游的结果；按定义
+  // 入边和当前帧取 run 视图里的节点输出，不进入表单 schema 也不参与求值。
+  if ((kind === 'wait' || kind === 'human') && definition) {
+    const eventId = window.FlowRunCanvas.eventKeyAt(
+      run, definition, view.path, view.iteration, nodeId);
+    const upstream = upstreamResultsSection(run, definition, eventId);
+    if (upstream) container.appendChild(upstream);
+  }
   if (collected.sources.length) {
     container.appendChild(flowEl('p', 'frg-caption', '读到的上游值'));
     const list = flowEl('div', 'frg-sources');
@@ -2203,6 +2227,7 @@ function inputTabBody(container, run, nodeId, node, definition) {
     details.appendChild(flowEl('pre', 'frg-json', JSON.stringify(mapping, null, 2)));
     container.appendChild(details);
   }
+  mountOutputClamps(container);
 }
 
 function outputTabBody(container, run, nodeId, node) {
@@ -3001,6 +3026,7 @@ function openRunDetail(runId) {
     dialog: dialog,
     close: dialog.close,
     loading: false,
+    definition: null,
     nodeOrder: null,
     orderError: ''
   };
@@ -3012,11 +3038,17 @@ function openRunDetail(runId) {
 
 // 运行详情只算一次节点序：定义拿不到就退回事件顺序（#865），但把原因显式
 // 带到界面上，不再静默吞掉（#875）。
+function loadRunDefinition(runId) {
+  return api('/api/v1/runs/' + encodeURIComponent(runId) + '/definition').then(function (record) {
+    return record && record.definition !== undefined ? record.definition : record;
+  });
+}
+
 function loadRunOrder(state) {
   if (!state || state.nodeOrder || !state.id) return;
   state.nodeOrder = [];
-  api('/api/v1/runs/' + encodeURIComponent(state.id) + '/definition').then(function (record) {
-    const definition = record && record.definition !== undefined ? record.definition : record;
+  loadRunDefinition(state.id).then(function (definition) {
+    state.definition = definition;
     state.nodeOrder = graphOrder(definition);
     state.orderError = '';
     if (RUN_DIALOG === state && state.run) renderRunDetail(state.run);
@@ -3071,7 +3103,7 @@ function renderRunDetail(run) {
   body.textContent = '';
   body.appendChild(runHead(run));
   body.appendChild(runMeta(run));
-  body.appendChild(runControls(run));
+  body.appendChild(runControls(run, state.definition));
   body.appendChild(runNodes(run, state.nodeOrder, state.orderError));
   body.appendChild(runResult(run));
   mountNodeTables(body);
@@ -3121,7 +3153,7 @@ function runMeta(run) {
   return list;
 }
 
-function runControls(run) {
+function runControls(run, definition) {
   const box = flowEl('div', 'run-controls');
   const actions = flowEl('div', 'run-actions');
   // 暂停/恢复与提交、审批、取消并存，按状态显隐：运行中能暂停，手动暂停
@@ -3139,7 +3171,7 @@ function runControls(run) {
     actions.appendChild(button('删除运行记录', 'danger', function () { deleteRun(run); }));
   }
   if (actions.children.length) box.appendChild(actions);
-  if (run.status === 'paused') box.appendChild(pausePanel(run));
+  if (run.status === 'paused') box.appendChild(pausePanel(run, definition));
   return box;
 }
 
@@ -3151,18 +3183,55 @@ function pauseHeading(title, hint) {
   return head;
 }
 
-function pausePanel(run) {
+// 暂停面板 / 输入页的只读上游上下文：按定义入边取直接上游节点，复用节点
+// 输出的 preview/blob/error 投影，操作员不用切到别的节点找上下文。
+function upstreamResultsSection(run, definition, eventId) {
+  if (!run || !definition || !eventId || !window.FlowRunCanvas) return null;
+  const results = window.FlowRunCanvas.upstreamResults(run, definition, eventId);
+  if (!results.length) return null;
+  const section = flowEl('section', 'run-upstream');
+  section.appendChild(flowEl('h5', 'run-upstream-title', '上游结果'));
+  let shown = 0;
+  results.forEach(function (item) {
+    const node = item.node;
+    if (!node) return;
+    if (!node.error && !node.pruned && !node.blob && !node.preview && node.output === undefined) return;
+    const row = flowEl('div', 'run-upstream-item');
+    const head = flowEl('div', 'run-upstream-head');
+    head.appendChild(flowEl('code', 'run-upstream-id', item.key));
+    if (node.state) head.appendChild(nodeStateTag(node));
+    row.appendChild(head);
+    if (!node.error && !node.pruned && !node.blob && !node.preview && node.output !== undefined) {
+      row.appendChild(clampedPreview(JSON.stringify(node.output, null, 2)));
+    } else {
+      appendOutputBlocks(row, run, node, { nodeId: item.key });
+    }
+    section.appendChild(row);
+    shown += 1;
+  });
+  return shown ? section : null;
+}
+
+function appendPauseUpstream(panel, run, definition) {
+  const upstream = upstreamResultsSection(run, definition, run && run.pause_node);
+  if (upstream) panel.appendChild(upstream);
+}
+
+function pausePanel(run, definition) {
   const panel = flowEl('div', 'run-pause');
   const actions = flowEl('div', 'run-pause-actions');
   if (run.pause_reason === 'gate') {
     panel.appendChild(pauseHeading('等待审批'));
+    appendPauseUpstream(panel, run, definition);
     actions.appendChild(button('提交', '', function () { approveRun(run); }));
   } else if (run.pause_reason === 'wait_input') {
     panel.appendChild(pauseHeading('等待数据'));
+    appendPauseUpstream(panel, run, definition);
     panel.appendChild(runFormFields(run.form));
     actions.appendChild(button('提交', '', function () { submitRunForm(run, panel); }));
   } else if (run.pause_reason === 'wait') {
     panel.appendChild(pauseHeading('等待数据', run.signal ? '信号 ' + run.signal : undefined));
+    appendPauseUpstream(panel, run, definition);
     const schema = run.form || run.signal_schema;
     if (schema && schema.properties && Object.keys(schema.properties).length) {
       // 字段由引擎从下游引用推导（#828）；值按 JSON 解析，解析不了按字符串。
@@ -3181,6 +3250,7 @@ function pausePanel(run) {
     }
   } else if (run.pause_reason === 'interrupted') {
     panel.appendChild(pauseHeading('等待裁决', '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
+    appendPauseUpstream(panel, run, definition);
     panel.appendChild(recoverFields(run));
     actions.appendChild(button('提交', '', function () { recoverRun(run, panel); }));
   } else if (run.pause_reason === 'manual') {

@@ -4594,7 +4594,7 @@ const CHECKS = [
     id: "run-detail-shows-nodes-and-errors",
     run(page) {
       const detail = functionBody(page, "renderRunDetail");
-      for (const needle of ["runHead(run)", "runMeta(run)", "runControls(run)", "runNodes(run, state.nodeOrder, state.orderError)", "runResult(run)"]) {
+      for (const needle of ["runHead(run)", "runMeta(run)", "runControls(run, state.definition)", "runNodes(run, state.nodeOrder, state.orderError)", "runResult(run)"]) {
         if (!detail.includes(needle)) throw new Error("the run detail lost its " + needle);
       }
       const nodes = functionBody(page, "runNodes");
@@ -4810,7 +4810,7 @@ const CHECKS = [
         "cancelRun(run)",
         "isTerminalStatus(run.status)",
         "deleteRun(run)",
-        "pausePanel(run)",
+        "pausePanel(run, definition)",
       ]) {
         if (!controls.includes(needle)) throw new Error("the run controls lost " + needle);
       }
@@ -5713,7 +5713,7 @@ const CHECKS = [
         throw new Error("the pause hint has no 继续 / 审批 action");
       }
       const cont = functionBody(page, "openRunContinue");
-      if (!cont.includes("pausePanel(run)")) {
+      if (!cont.includes("pausePanel(run, RUN_GRAPH && RUN_GRAPH.definition)")) {
         throw new Error("the continue dialog does not reuse the pause form");
       }
       const panel = functionBody(page, "renderRunGraphPanel");
@@ -5727,7 +5727,7 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace(
-        "  dialog.body.appendChild(pausePanel(run));",
+        "  dialog.body.appendChild(pausePanel(run, RUN_GRAPH && RUN_GRAPH.definition));",
         "  dialog.body.appendChild(document.createElement('div'));",
       );
     },
@@ -6821,6 +6821,94 @@ const CHECKS = [
       return page.replace(
         "if (list.indexOf(mapping.$from) < 0) list.push(mapping.$from);",
         "return list;",
+      );
+    },
+  },
+  {
+    id: "human-pause-shows-direct-upstream-results",
+    run(page) {
+      const panel = functionBody(page, "pausePanel");
+      if (panel.split("appendPauseUpstream(panel, run, definition)").length - 1 < 4) {
+        throw new Error("pause panels do not show upstream results for paused nodes");
+      }
+      const section = functionBody(page, "upstreamResultsSection");
+      for (const needle of [
+        "FlowRunCanvas.upstreamResults(",
+        "appendOutputBlocks(",
+        "上游结果",
+      ]) {
+        if (!section.includes(needle)) throw new Error("the upstream section lost " + needle);
+      }
+      const detail = functionBody(page, "renderRunDetail");
+      if (!detail.includes("runControls(run, state.definition)")) {
+        throw new Error("the run detail does not pass its definition to the pause panel");
+      }
+      const order = functionBody(page, "loadRunOrder");
+      if (!order.includes("state.definition = definition")) {
+        throw new Error("the run detail drops the frozen definition snapshot");
+      }
+      const cont = functionBody(page, "openRunContinue");
+      if (!cont.includes("pausePanel(run, RUN_GRAPH && RUN_GRAPH.definition)")) {
+        throw new Error("the graph continue dialog does not pass the definition");
+      }
+      const input = functionBody(page, "inputTabBody");
+      if (!input.includes("FlowRunCanvas.eventKeyAt(")) {
+        throw new Error("the human/wait input tab does not resolve its event key");
+      }
+      const canvasStart = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const canvasEnd = page.indexOf(marker, canvasStart);
+      if (canvasStart < 0 || canvasEnd < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(canvasStart, canvasEnd + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      const definition = {
+        graph: {
+          nodes: [
+            { id: "read", kind: "task", uses: "file.read@0" },
+            { id: "ask", kind: "human", form: { schema: { type: "object" } } },
+            {
+              id: "loop",
+              kind: "region",
+              mode: "loop",
+              body: {
+                nodes: [
+                  { id: "step", kind: "task", uses: "file.read@0" },
+                  { id: "ask2", kind: "human", form: { schema: { type: "object" } } },
+                ],
+                edges: [{ from: "step", to: "ask2" }],
+              },
+            },
+          ],
+          edges: [{ from: "read", to: "ask" }, { from: "read", to: "ask" }],
+        },
+      };
+      const run = {
+        nodes: {
+          read: { state: "succeeded", preview: '{"text":"hi"}', truncated: false },
+          "loop#1/step": { state: "succeeded", preview: '{"text":"nested"}', truncated: false },
+        },
+      };
+      const root = canvas.upstreamResults(run, definition, "ask");
+      if (root.length !== 1 || root[0].id !== "read" || root[0].key !== "read" ||
+          !root[0].node || root[0].node.preview !== '{"text":"hi"}') {
+        throw new Error("a human node does not resolve its direct upstream result");
+      }
+      const nested = canvas.upstreamResults(run, definition, "loop#1/ask2");
+      if (nested.length !== 1 || nested[0].key !== "loop#1/step" || !nested[0].node ||
+          nested[0].node.preview !== '{"text":"nested"}') {
+        throw new Error("a framed human node does not resolve its upstream in the same frame");
+      }
+      if (canvas.upstreamResults(run, definition, "missing").length !== 0) {
+        throw new Error("an unknown node must not invent upstream results");
+      }
+      return "human/wait pause panels show direct upstream results without an in mapping";
+    },
+    mutate(page) {
+      return page.replace(
+        "results.push({ id: edge.from, key: key, node: nodes[key] || null });",
+        "results.push({ id: edge.from, key: key, node: null });",
       );
     },
   },

@@ -788,6 +788,54 @@
     return source;
   }
 
+  /// 定义里按逻辑 id 找节点及它所在的那张图（根或某个容器 body）。
+  /// flow/2.0 的节点 id 在整份文档里唯一，第一处就是它。
+  function locateNode(definition, id) {
+    function walk(body) {
+      var nodes = body && Array.isArray(body.nodes) ? body.nodes : [];
+      var index;
+      for (index = 0; index < nodes.length; index += 1) {
+        if (nodes[index] && nodes[index].id === id) {
+          return { node: nodes[index], body: body };
+        }
+      }
+      for (index = 0; index < nodes.length; index += 1) {
+        var inner = nodes[index] ? bodyOf(nodes[index]) : null;
+        if (!inner || !inner.nodes.length) continue;
+        var found = walk(inner);
+        if (found) return found;
+      }
+      return null;
+    }
+    return walk({ nodes: graphOf(definition).nodes || [], edges: graphOf(definition).edges || [] });
+  }
+
+  /// 一个（可能带帧前缀的）节点在当前 run 里的直接上游：按定义入边取源节点，
+  /// 并给出它们在本帧的 run key 与 NodeView。人工 / wait 节点没有 `in` 映射，
+  /// 控制台用它在暂停面板与输入页展示上游结果，不改变求值或 journal。
+  function upstreamResults(run, definition, eventId) {
+    if (!run || !definition || !eventId) return [];
+    var split = splitKey(eventId);
+    if (!split) return [];
+    var located = locateNode(definition, split.id);
+    if (!located) return [];
+    var prefix = split.frames.map(function (frame) {
+      return frame.owner + '#' + frame.frame;
+    });
+    var nodes = run.nodes && typeof run.nodes === 'object' ? run.nodes : {};
+    var seen = {};
+    var results = [];
+    var edges = Array.isArray(located.body.edges) ? located.body.edges : [];
+    edges.forEach(function (edge) {
+      if (!edge || edge.to !== split.id || !edge.from) return;
+      if (Object.prototype.hasOwnProperty.call(seen, edge.from)) return;
+      seen[edge.from] = true;
+      var key = prefix.concat([edge.from]).join('/');
+      results.push({ id: edge.from, key: key, node: nodes[key] || null });
+    });
+    return results;
+  }
+
   /// 一个没有 `in` 的节点读到的上游值：`{ sources, pointers }`。
   function inputSources(run, definition, path, iteration, node, nodeView) {
     if (!node) return { sources: [], pointers: [] };
@@ -1120,6 +1168,7 @@
     childRunId: childRunId,
     eventKeyAt: eventKeyAt,
     inputSources: inputSources,
+    upstreamResults: upstreamResults,
     collectPointers: collectPointers
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
