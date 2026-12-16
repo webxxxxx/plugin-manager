@@ -356,6 +356,108 @@ fn a_v2_schema_array_round_trips_and_enforces_min_items() {
 }
 
 #[test]
+fn a_v2_multi_field_renders_options_and_round_trips_selected_platforms() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[59; 32]);
+    fs::write(
+        sandbox.trust.join("test.pub"),
+        pem_from_public(&key.verifying_key().to_bytes()),
+    )
+    .expect("trust key");
+    let schema = r#"{
+        "schema": 2,
+        "title": "模板工具链",
+        "format": "json",
+        "fields": [
+            {
+                "key": "default_platforms",
+                "label": "默认目标平台",
+                "type": "multi",
+                "options": [
+                    "x86_64-unknown-linux-musl",
+                    "aarch64-unknown-linux-musl",
+                    "armv7-unknown-linux-musleabihf",
+                    "x86_64-unknown-linux-gnu",
+                    "x86_64-pc-windows-msvc",
+                    "aarch64-apple-darwin",
+                    "x86_64-apple-darwin"
+                ]
+            }
+        ]
+    }"#;
+    let config = br#"{"default_platforms":["x86_64-pc-windows-msvc"]}"#;
+    let package = schema_plugin_bundle(&key, "multi-demo", config, schema.as_bytes());
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = raw_request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(
+        installed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&installed.body)
+    );
+
+    let form = raw_request(&address, "GET", "/api/v1/config/multi-demo/form", "", b"");
+    assert_eq!(form.status, 200, "{}", String::from_utf8_lossy(&form.body));
+    let body = json_body(&form);
+    assert_eq!(body["available"], true);
+    assert_eq!(body["schema"]["fields"][0]["type"], "multi");
+    assert_eq!(
+        body["schema"]["fields"][0]["options"]
+            .as_array()
+            .expect("options")
+            .len(),
+        7
+    );
+    assert_eq!(
+        body["values"]["default_platforms"],
+        serde_json::json!(["x86_64-pc-windows-msvc"])
+    );
+
+    let saved = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/multi-demo/form",
+        "application/json",
+        br#"{"values":{"default_platforms":["x86_64-pc-windows-msvc","x86_64-unknown-linux-musl"]}}"#,
+    );
+    assert_eq!(
+        saved.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let raw = raw_request(&address, "GET", "/api/v1/config/multi-demo", "", b"");
+    let text = String::from_utf8_lossy(&raw.body);
+    let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(
+        value["default_platforms"],
+        serde_json::json!(["x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl"])
+    );
+
+    let invalid = raw_request(
+        &address,
+        "PUT",
+        "/api/v1/config/multi-demo/form",
+        "application/json",
+        br#"{"values":{"default_platforms":["bogus"]}}"#,
+    );
+    assert_eq!(
+        invalid.status,
+        400,
+        "{}",
+        String::from_utf8_lossy(&invalid.body)
+    );
+    assert_eq!(json_body(&invalid)["error"]["fields"][0]["kind"], "type");
+}
+
+#[test]
 fn a_v2_nested_array_round_trips_without_dropping_unknown_siblings() {
     let mut sandbox = Sandbox::new();
     let key = SigningKey::from_bytes(&[55; 32]);
