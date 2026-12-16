@@ -4914,11 +4914,11 @@ const CHECKS = [
   {
     id: "pause-form-lays-out-one-field-per-row",
     run(page) {
-      // 暂停面板（#835）：标题只表达等待什么，字段一行（左名右控件），提交/取消。
+      // 暂停面板（#835）：标题用节点描述/名称，字段一行（左描述右控件），提交/取消。
       const panel = functionBody(page, "pausePanel");
       for (const needle of [
-        "pauseHeading('等待审批'",
-        "pauseHeading('等待数据'",
+        "pauseHeading(pauseTitle(run, definition, '等待审批'))",
+        "pauseHeading(pauseTitle(run, definition, '等待数据'))",
         "run-pause-actions",
         "button('取消任务'",
         "cancelRun(run)",
@@ -4926,7 +4926,10 @@ const CHECKS = [
         if (!panel.includes(needle)) throw new Error("pausePanel lost " + needle);
       }
       const field = functionBody(page, "formField");
-      if (!field.includes("schema.type !== 'json'")) {
+      if (!field.includes("schema.title || schema.description")) {
+        throw new Error("输入框前面不再显示字段描述");
+      }
+      if (field.includes("schema.type !== 'json'")) {
         throw new Error("字段名后面还在显示默认 json 类型");
       }
       const css = cssRule(page, ".run-form .flow-field");
@@ -4934,13 +4937,17 @@ const CHECKS = [
         throw new Error("暂停表单不是一行两列布局");
       }
       const dialog = functionBody(page, "openContinueDialog");
-      for (const needle of ["'等待数据'", "button('关闭'", "run.signal"]) {
+      for (const needle of [
+        "pauseTitle(run, definition, '等待数据')",
+        "button('关闭'",
+        "run.signal",
+      ]) {
         if (!dialog.includes(needle)) throw new Error("continue dialog lost " + needle);
       }
       if (dialog.includes("字段由下游引用推导")) {
         throw new Error("等待数据弹框还带着通用说明文字");
       }
-      return "暂停表单一行一字段、标题用等待审批/等待数据，提交与取消（弹框关闭）";
+      return "暂停表单一行一字段、标题优先节点描述/名称，提交与取消（弹框关闭）";
     },
     mutate(page) {
       return page.replace("flowEl('div', 'run-pause-actions')", "flowEl('div', 'run-pause')");
@@ -4968,8 +4975,9 @@ const CHECKS = [
       const open = functionBody(page, "openListContinue");
       for (const needle of [
         "'/api/v1/runs/'",
-        "openContinueDialog(full, 'form')",
-        "openContinueDialog(full, 'signal')",
+        "loadRunDefinition(id)",
+        "openContinueDialog(full, 'form', definition)",
+        "openContinueDialog(full, 'signal', definition)",
         "approveRun(full)",
       ]) {
         if (!open.includes(needle)) throw new Error("openListContinue lost " + needle);
@@ -7012,11 +7020,16 @@ const CHECKS = [
       const display = functionBody(page, "appendPauseDisplay");
       for (const needle of [
         "run.display",
-        "展示字段",
         "Object.keys(display)",
+        "run-display-row",
+        "run-display-key",
+        "run-display-value",
         "clampedPreview(",
       ]) {
         if (!display.includes(needle)) throw new Error("the display section lost " + needle);
+      }
+      if (display.includes("展示字段") || display.includes("run-display-title")) {
+        throw new Error("展示字段块还带着标题");
       }
       const text = functionBody(page, "displayValueText");
       for (const needle of ["typeof value === 'string'", "JSON.stringify(value, null, 2)"]) {
@@ -7042,6 +7055,54 @@ const CHECKS = [
     },
     mutate(page) {
       return page.replace("const keys = Object.keys(display);", "const keys = [];");
+    },
+  },
+  {
+    id: "pause-title-and-field-labels-prefer-description",
+    run(page) {
+      const title = functionBody(page, "pauseTitle");
+      for (const needle of [
+        "run.pause_node",
+        "logicalNodeId(run.pause_node)",
+        "definitionNodeById(definition, nodeId)",
+        "node.desc",
+        "return nodeId || fallback",
+      ]) {
+        if (!title.includes(needle)) throw new Error("pauseTitle lost " + needle);
+      }
+      const panel = functionBody(page, "pausePanel");
+      for (const needle of [
+        "pauseHeading(pauseTitle(run, definition, '等待审批'))",
+        "pauseHeading(pauseTitle(run, definition, '等待数据'))",
+      ]) {
+        if (!panel.includes(needle)) throw new Error("pausePanel does not use pauseTitle: " + needle);
+      }
+      const dialog = functionBody(page, "openContinueDialog");
+      if (!dialog.includes("title: pauseTitle(run, definition, '等待数据')")) {
+        throw new Error("continue dialog title does not use pauseTitle");
+      }
+      const open = functionBody(page, "openListContinue");
+      if (!open.includes("loadRunDefinition(id)") ||
+          !open.includes("openContinueDialog(full, 'form', definition)")) {
+        throw new Error("list continue does not load the frozen definition for the title");
+      }
+      const field = functionBody(page, "formField");
+      for (const needle of [
+        "const description = schema.title || schema.description || '';",
+        "(description || name) + (required ? ' *' : '')",
+      ]) {
+        if (!field.includes(needle)) throw new Error("formField lost " + needle);
+      }
+      if (field.includes("name + (required")) {
+        throw new Error("formField still prepends the raw field name");
+      }
+      return "pause titles follow node desc/name and form labels show only the field description";
+    },
+    mutate(page) {
+      return page.replace(
+        "const desc = node && typeof node.desc === 'string' ? node.desc.trim() : '';",
+        "const desc = '';",
+      );
     },
   },
   {
