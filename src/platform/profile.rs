@@ -11,8 +11,8 @@
 //! `GLOSSARY.md`「部署档」。
 //!
 //! 数值取自 §23.3 的表，已按 #747 的实测校准
-//! （`docs/perf/2026-12-09-flow-profile-budgets.md`）。节点数与递归深度在
-//! 加载/运行期强制（#815）；journal 字节是磁盘预算，不是常驻内存预算。
+//! （`docs/perf/2026-12-09-flow-profile-budgets.md`）。递归深度在加载/运行期
+//! 强制（#815）；节点数不再按部署档限制；journal 字节是磁盘预算，不是常驻内存预算。
 //! 内存预算比档位预期小时按比例缩小，避免在 64 MiB 的 edge 设备上承诺
 //! 128 MiB 档位的数值；放大则永远不发生。
 
@@ -83,13 +83,12 @@ impl fmt::Display for DeploymentProfile {
 
 /// 一个档位的 v4 硬上限。
 ///
-/// 覆盖 §23.3 的 v4 维度：静态图规模（节点、深度）、journal 上限与表达式求值
-/// 预算。v1 的调用数、并行 step、缓存条目与事件缓冲随 v1 执行器删除，不在档位
-/// 表里；循环由 `recursion` 的 `max_calls` 表达，没有单独的 loop items 上限。
+/// 覆盖 §23.3 的 v4 维度：递归深度、journal 上限与表达式求值预算。v1 的调用数、
+/// 并行 step、缓存条目与事件缓冲随 v1 执行器删除，不在档位表里；循环由
+/// `recursion` 的 `max_calls` 表达，没有单独的 loop items 上限。节点数不再按
+/// 部署档限制（图规模由文档自身与运行期预算约束）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
-    /// 展开后可加载的节点数。
-    pub max_nodes: u32,
     /// 图深度。
     pub max_depth: u32,
     /// 单 run journal 保留段的事件上限。
@@ -115,11 +114,10 @@ impl Caps {
     /// 求值预算按档位放大约一个数量级：edge 只允许小表达式，pc 能跑中等批处理，
     /// server 允许到配置解析上限（例如 1 MiB 文本按行聚合的十几万项）。校准见
     /// `docs/perf/2026-12-09-flow-profile-budgets.md`：内存不构成这些数值的约束，
-    /// 它们按产品语义与吞吐定；节点数与深度另有加载/运行期强制（#815）。
+    /// 它们按产品语义与吞吐定；递归深度另有加载/运行期强制（#815）。
     pub fn table(profile: DeploymentProfile) -> Caps {
         match profile {
             DeploymentProfile::Edge => Caps {
-                max_nodes: 64,
                 max_depth: 8,
                 journal_max_events: 5_000,
                 journal_max_bytes: MIB,
@@ -130,7 +128,6 @@ impl Caps {
                 eval_max_reduce_bytes: MIB as usize,
             },
             DeploymentProfile::Pc => Caps {
-                max_nodes: 128,
                 max_depth: 32,
                 journal_max_events: 50_000,
                 journal_max_bytes: 16 * MIB,
@@ -144,7 +141,6 @@ impl Caps {
                 eval_max_reduce_bytes: 16 * MIB as usize,
             },
             DeploymentProfile::Server => Caps {
-                max_nodes: 128,
                 max_depth: 64,
                 journal_max_events: 200_000,
                 journal_max_bytes: 64 * MIB,
@@ -164,7 +160,7 @@ impl Caps {
     /// **求值三项不缩放**（#915）：步数、集合项数、累加器字节是防跑飞的语义上限，
     /// 不是内存预留（见 [`Caps::table`] 的说明）。以前跟着内存等比缩到 1/4，
     /// 512 MiB 预算的 `server` 只剩 250k 项，operator 在配置里写多大都没用。
-    /// 真正和内存相关的是节点/深度、journal 事件与字节、单事件上限、输出内联。
+    /// 真正和内存相关的是深度、journal 事件与字节、单事件上限、输出内联。
     pub fn for_budget(profile: DeploymentProfile, bytes: u64) -> Caps {
         let expected = profile.expected_budget();
         let table = Caps::table(profile);
@@ -176,7 +172,6 @@ impl Caps {
             scaled.max(floor).min(value)
         };
         Caps {
-            max_nodes: scale(u64::from(table.max_nodes), 8) as u32,
             max_depth: scale(u64::from(table.max_depth), 2) as u32,
             journal_max_events: scale(table.journal_max_events, 1_000),
             journal_max_bytes: scale(table.journal_max_bytes, 256 * 1024),
@@ -192,7 +187,6 @@ impl Caps {
     #[cfg(test)]
     pub fn unbounded() -> Caps {
         Caps {
-            max_nodes: u32::MAX,
             max_depth: u32::MAX,
             journal_max_events: u64::MAX,
             journal_max_bytes: u64::MAX,
@@ -377,7 +371,6 @@ mod tests {
     #[test]
     fn the_table_matches_the_spec() {
         let edge = Caps::table(DeploymentProfile::Edge);
-        assert_eq!(edge.max_nodes, 64);
         assert_eq!(edge.journal_max_bytes, MIB);
         assert_eq!(edge.max_depth, 8);
         assert_eq!(edge.journal_max_event_bytes, 64 * 1024);
@@ -392,7 +385,6 @@ mod tests {
         assert_eq!(pc.eval_max_reduce_bytes, 16 * MIB as usize);
 
         let server = Caps::table(DeploymentProfile::Server);
-        assert_eq!(server.max_nodes, 128);
         assert_eq!(server.max_depth, 64);
         assert_eq!(server.journal_max_bytes, 64 * MIB);
         assert_eq!(server.journal_max_event_bytes, 16 * MIB);
@@ -405,7 +397,6 @@ mod tests {
     #[test]
     fn unbounded_caps_every_new_field_at_its_maximum() {
         let caps = Caps::unbounded();
-        assert_eq!(caps.max_nodes, u32::MAX);
         assert_eq!(caps.max_depth, u32::MAX);
         assert_eq!(caps.journal_max_events, u64::MAX);
         assert_eq!(caps.journal_max_bytes, u64::MAX);
@@ -419,7 +410,6 @@ mod tests {
     #[test]
     fn a_smaller_budget_shrinks_the_table_but_never_below_the_floor() {
         let half = Caps::for_budget(DeploymentProfile::Edge, 64 * MIB);
-        assert_eq!(half.max_nodes, 32);
         assert_eq!(half.journal_max_bytes, 512 * 1024);
         assert_eq!(half.journal_max_event_bytes, 32 * 1024);
         assert_eq!(half.output_inline_bytes, 2 * 1024);
@@ -429,7 +419,6 @@ mod tests {
         assert_eq!(half.eval_max_reduce_bytes, MIB as usize);
 
         let tiny = Caps::for_budget(DeploymentProfile::Edge, 1);
-        assert_eq!(tiny.max_nodes, 8);
         assert_eq!(tiny.max_depth, 2);
         assert_eq!(tiny.journal_max_bytes, 256 * 1024);
         assert_eq!(tiny.journal_max_events, 1_000);

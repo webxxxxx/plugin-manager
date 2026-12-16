@@ -958,6 +958,7 @@ function run() {
       );
       assert.ok(filled.includes("文件来源"), "flow input file source label");
       assert.ok(filled.includes('data-action="input-schema-options"'), "flow input options input");
+      assert.ok(filled.includes("多个选项用逗号分隔"), "flow input options hint");
       assert.ok(filled.includes('value="a, b"'), "flow input multi-select options");
       assert.ok(filled.includes("自定义 schema"), "custom schema row keeps a note");
       assert.equal(

@@ -39,3 +39,10 @@ Accepted（2026-12-08，#727 / P5-A）。新配置键 `profile`；不改内存�
 `profile`，或由不带 cap 的预算推导），再决定预算上限（edge 用 `MEM_LEVEL`，pc/server
 用可用内存减保留）与派生口径（edge 三列形状表、pc/server 容量模式）。flow 上限仍是
 它的职责之一，`profile-cap` 覆盖说明不变。
+
+## 修订（2026-12-16）
+
+部署档不再限制节点数：`Caps.max_nodes` 已删除，加载期不再按实际图规模（含嵌套 body）
+拒绝文档，也不再把 `contract.limits.max_nodes` 与档位比较。图规模只受文档自己声明的
+`contract.limits.max_nodes`（结构校验）与运行期预算约束；部署档保留递归深度等上限。
+当时按 #815 补的节点数强制随之撤销。

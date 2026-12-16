@@ -77,16 +77,16 @@ fn codes(doc: &FlowDoc, catalog: &Catalog) -> Vec<String> {
 }
 
 #[test]
-fn an_edge_deployment_rejects_a_document_above_its_caps() {
+fn an_edge_deployment_rejects_a_declared_depth_above_its_caps() {
     use crate::platform::profile::{Caps, DeploymentProfile};
 
     let doc = parse(json!({
         "ir": "flow/2.0",
-        "id": "big",
+        "id": "deep",
         "version": "1.0.0",
-        "contract": {"limits": {"max_nodes": 100}},
+        "contract": {"limits": {"max_depth": 9}},
         "interface": {},
-        "graph": {"nodes": [{"id": "a", "kind": "task", "uses": "a@1"}], "edges": []}
+        "graph": {"nodes": [{"id": "a", "kind": "value", "out": {}}], "edges": []}
     }));
     let flows = catalog(std::slice::from_ref(&doc));
     let edge = DeploymentCaps::new(
@@ -95,7 +95,7 @@ fn an_edge_deployment_rejects_a_document_above_its_caps() {
     );
     let issues = validate_with_catalog(&doc, &flows, &edge);
     assert!(
-        issues.iter().any(|issue| issue.code == "flow.limit.nodes"),
+        issues.iter().any(|issue| issue.code == "flow.limit.depth"),
         "{issues:?}"
     );
     assert!(validate_with_catalog(&doc, &flows, &DeploymentCaps::unbounded()).is_empty());

@@ -1667,11 +1667,12 @@
             '</select></div>';
         } else if (kind === 'select' || kind === 'multiselect') {
           extra =
-            '<div class="fv4-schema-line"><input class="fv4-inline" data-action="input-schema-options" data-key="' +
+            '<div class="fv4-schema-line"><span class="fv4-schema-sub">选项</span>' +
+            '<input class="fv4-inline" data-action="input-schema-options" data-key="' +
             attr(key) +
             '" value="' +
             attr(spec.inputFieldOptions(prop).join(', ')) +
-            '" placeholder="选项，用逗号分隔" aria-label="选项"></div>';
+            '" placeholder="多个选项用逗号分隔，如 A, B" aria-label="选项" title="多个选项用逗号或换行分隔"></div>';
         } else if (kind === 'custom') {
           extra = '<p class="fv4-note">自定义 schema；用「查看代码」编辑</p>';
         }

@@ -1,6 +1,6 @@
 #![cfg(test)]
 //! 运行时的帧预算与档位边界（#833 从 `tests.rs` 拆出）：本机管理帧内联上限、
-//! edge 档按实际节点数拒绝文档、edge 档钳制递归深度。共同的 `Harness` 脚手架由
+//! edge 档不再按节点数拒绝文档、edge 档钳制递归深度。共同的 `Harness` 脚手架由
 //! `tests.rs` 以 `pub(super)` 提供。
 
 use serde_json::json;
@@ -26,7 +26,6 @@ fn a_big_run_view_stays_inside_the_local_frame() {
     );
 
     let mut harness = Harness::with_settings(Settings {
-        // pc 档的上限正好是 128 个节点（#815 起加载期按实际节点数强制）。
         profile: Some(crate::platform::profile::DeploymentProfile::Pc),
         flow_output_inline_bytes: Some(16 * 1024),
         ..Settings::default()
@@ -94,9 +93,9 @@ fn a_big_run_view_stays_inside_the_local_frame() {
     );
 }
 
-/// #815：edge 档按实际节点数拒绝文档，不看它有没有声明 limits。
+/// edge 档不再按实际节点数拒绝文档：超过旧上限的图仍可加载运行。
 #[test]
-fn the_edge_profile_rejects_a_document_over_the_node_cap() {
+fn the_edge_profile_accepts_a_document_over_the_old_node_cap() {
     let mut harness = Harness::with_settings(Settings {
         profile: Some(crate::platform::profile::DeploymentProfile::Edge),
         ..Settings::default()
@@ -106,18 +105,15 @@ fn the_edge_profile_rejects_a_document_over_the_node_cap() {
         .collect();
     let doc = json!({
         "ir": "flow/2.0",
-        "id": "too-big",
+        "id": "big",
         "version": "1.0.0",
         "contract": {},
         "interface": {},
         "graph": {"nodes": nodes, "edges": []}
     });
-    let error = harness
-        .start_result(doc, json!({}))
-        .expect_err("65 个节点在 edge 档应被拒绝");
-    let detail = error.to_string();
-    assert!(detail.contains("flow.limit.nodes"), "{detail}");
-    assert!(detail.contains("65") && detail.contains("64"), "{detail}");
+    let run = harness.start(doc, json!({}));
+    let view = harness.terminal(&run);
+    assert_eq!(view.status, RunStatus::Succeeded, "{view:?}");
 }
 
 /// #815：edge 档把递归深度夹到 8，文档声明的 32 不生效。
