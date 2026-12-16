@@ -167,7 +167,7 @@ pub(super) fn assemble_manifest(
     } else {
         if options.fat {
             return Err(Problem::Invalid
-                .error("--fat requires a composite bundle (components/*.spk inputs)"));
+                .error("--fat requires a composite bundle (components/*.spk or flows/*.json inputs)"));
         }
         let declared_exec = manifest
             .get("exec")

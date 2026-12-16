@@ -488,6 +488,44 @@ fn composite_bundle_rejects_flows_without_fixed_bindings() {
 }
 
 #[test]
+fn composite_bundle_accepts_a_flow_only_app_without_components() {
+    let work = TempDir::new();
+    let key_path = key_file(&work, KEY_SEED);
+    let app = TempDir::new();
+    let skeleton = json!({
+        "id": "demoapp",
+        "name": "Demo App",
+        "version": "1.0.0",
+        "desc": "flow-only app",
+    });
+    write(
+        app.path(),
+        "manifest.json",
+        &serde_json::to_vec(&skeleton).expect("skeleton"),
+        0o644,
+    );
+    write(
+        app.path(),
+        "payload/web/index.html",
+        b"<!doctype html><html><body>flow-only</body></html>",
+        0o644,
+    );
+    write(
+        app.path(),
+        "flows/greet.flow.json",
+        &serde_json::to_vec(&app_flow()).expect("flow"),
+        0o644,
+    );
+    let out = work.path().join("flow-only.spk");
+    let path = bundle(&bundle_options(app.path(), &out, &key_path)).expect("flow-only bundle");
+    let package = inspect_signed(&fs::read(path).expect("bytes"));
+    assert!(package.manifest.is_composite());
+    assert!(package.manifest.components.is_empty());
+    assert_eq!(package.manifest.flows.len(), 1);
+    assert!(package.manifest.exec.is_none());
+}
+
+#[test]
 fn composite_bundle_rejects_a_stale_skeleton_lock() {
     let work = TempDir::new();
     let key_path = key_file(&work, KEY_SEED);

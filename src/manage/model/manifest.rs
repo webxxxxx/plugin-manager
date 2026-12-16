@@ -175,10 +175,11 @@ impl Manifest {
         self.modes.contains(&Mode::Tool)
     }
 
-    /// 复合应用包：外层 manifest 声明了组件依赖，不要求单一 `exec`
-    /// （ADR-0067）。`flows` / `configTabs` 只属于有组件的复合包。
+    /// 复合应用包：外层 manifest 声明了组件依赖或应用自带 flow，不要求单一
+    /// `exec`（ADR-0067）。只带一个应用 flow 或一个插件能力的应用也是复合包；
+    /// 组件与 flow 都为空时才是普通单插件。
     pub fn is_composite(&self) -> bool {
-        !self.components.is_empty()
+        !self.components.is_empty() || !self.flows.is_empty() || !self.config_tabs.is_empty()
     }
 }
 

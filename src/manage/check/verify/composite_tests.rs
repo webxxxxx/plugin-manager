@@ -311,34 +311,22 @@ fn a_component_source_must_be_a_small_string_object() {
 }
 
 #[test]
-fn flows_and_config_tabs_require_components() {
-    let mut outer = outer_manifest(
-        json!([component_reference(
-            "dep-a",
-            crate::platform::target(),
-            None
-        )]),
+fn flow_only_app_without_components_is_valid() {
+    let outer = outer_manifest(
+        json!([]),
         json!([]),
         json!([]),
         crate::platform::target(),
     );
-    outer.as_object_mut().expect("object").remove("components");
-    outer["exec"] = json!({"path": "payload/bin/demo"});
-    let files = vec![
-        ("payload/bin/demo".to_string(), b"\x7fELF".to_vec(), 0o755),
-        (
-            "payload/web/index.html".to_string(),
-            b"<html></html>".to_vec(),
-            0o644,
-        ),
-    ];
-    let error = verify(&sign_outer(outer, &files)).expect_err("flows without components");
-    assert!(
-        error
-            .detail()
-            .contains("flows/configTabs require components"),
-        "{error}"
-    );
+    let files = vec![(
+        "payload/web/index.html".to_string(),
+        b"<html></html>".to_vec(),
+        0o644,
+    )];
+    let package = verify(&sign_outer(outer, &files)).expect("flow-only app without components");
+    assert!(package.manifest.is_composite());
+    assert!(package.manifest.components.is_empty());
+    assert_eq!(package.manifest.flows.len(), 1);
 }
 
 #[test]
