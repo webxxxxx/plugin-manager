@@ -104,12 +104,19 @@ pub fn sandbox_dirs(prefix: &str) -> SandboxDirs {
 /// short system temp. Windows needs a target-local directory: a restricted
 /// `%TEMP%` ACL made sandbox creation fail there.
 pub fn sandbox_base() -> PathBuf {
-    if cfg!(windows) {
-        return std::env::var_os("CARGO_TARGET_TMPDIR")
+    let base = if cfg!(windows) {
+        std::env::var_os("CARGO_TARGET_TMPDIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")));
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")))
+    } else {
+        std::env::temp_dir()
+    };
+    // Cargo may hand Windows paths with `/`; normalize so assertions comparing
+    // a sandbox path string with the daemon's canonical `\` path agree.
+    if cfg!(windows) {
+        return PathBuf::from(base.to_string_lossy().replace('/', "\\"));
     }
-    std::env::temp_dir()
+    base
 }
 
 /// The platform string the running test binary was built for. Package

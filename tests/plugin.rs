@@ -46,6 +46,13 @@ impl Sandbox {
     }
 
     fn start_daemon(&mut self) {
+        // 沙箱用系统分配的端口，别和机器上已安装的 daemon 抢默认的 8787
+        // （测试会写在配置里 bind=0 的用例先落盘，这里不要覆盖它）。
+        let config_path = self.config.join("svcd.conf");
+        if !config_path.exists() {
+            fs::write(&config_path, format!("bind = {}\n", support::free_bind()))
+                .expect("write sandbox svcd.conf");
+        }
         let stderr = fs::File::create(&self.daemon_stderr).expect("daemon stderr");
         let mut command = Command::new(&self.svcd);
         command
