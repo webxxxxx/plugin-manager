@@ -218,7 +218,12 @@ function listContinueAction(run) {
 
 // 列表行是 roster 投影（没有 form/signal_schema）：点继续先拉完整视图。
 function openListContinue(run) {
-  api('/api/v1/runs/' + encodeURIComponent(run.run_id)).then(function (full) {
+  const id = run.run_id;
+  const runPromise = api('/api/v1/runs/' + encodeURIComponent(id));
+  const definitionPromise = loadRunDefinition(id).catch(function () { return null; });
+  Promise.all([runPromise, definitionPromise]).then(function (results) {
+    const full = results[0];
+    const definition = results[1];
     if (full.status !== 'paused') {
       toast('run 状态已变化，先刷新列表', 'info');
       refreshRuns();
@@ -229,11 +234,11 @@ function openListContinue(run) {
       return;
     }
     if (full.pause_reason === 'wait_input') {
-      openContinueDialog(full, 'form');
+      openContinueDialog(full, 'form', definition);
       return;
     }
     if (full.pause_reason === 'wait') {
-      openContinueDialog(full, 'signal');
+      openContinueDialog(full, 'signal', definition);
       return;
     }
     refreshRuns();
@@ -253,26 +258,14 @@ function openContinueDialog(run, kind, definition) {
   const isForm = kind === 'form';
   const signalSchema = run.form || run.signal_schema;
   const dialog = openDialog({
-    title: '等待数据',
+    title: pauseTitle(run, definition, '等待数据'),
     hint: run.signal ? '信号 ' + run.signal : undefined,
     className: 'run-dialog',
     width: '720px'
   });
   if (!appendPauseDisplay(dialog.body, run)) {
     const upstream = upstreamResultsSection(run, definition, run.pause_node);
-    if (upstream) {
-      dialog.body.appendChild(upstream);
-    } else if (!definition && run.pause_node) {
-      // 列表入口只有 run 投影，没有起跑文档快照；补拉一次，失败就不显示上游。
-      const slot = flowEl('div', 'run-upstream-slot');
-      dialog.body.appendChild(slot);
-      loadRunDefinition(run.run_id).then(function (loaded) {
-        const section = upstreamResultsSection(run, loaded, run.pause_node);
-        if (section) slot.replaceWith(section);
-        else slot.remove();
-        mountOutputClamps(dialog.body);
-      }).catch(function () { slot.remove(); });
-    }
+    if (upstream) dialog.body.appendChild(upstream);
   }
   const body = flowEl('div', 'run-form');
   let payloadArea = null;
@@ -3230,7 +3223,16 @@ function runControls(run, definition) {
   return box;
 }
 
-// 暂停面板的标题与副标题（#835）：标题只表达「在等什么」，信号名/原因放副标题。
+// 暂停标题：优先节点描述，没有描述就显示节点 id（按逻辑 id 取定义节点）。
+function pauseTitle(run, definition, fallback) {
+  const nodeId = run && run.pause_node ? logicalNodeId(run.pause_node) : '';
+  const node = nodeId ? definitionNodeById(definition, nodeId) : null;
+  const desc = node && typeof node.desc === 'string' ? node.desc.trim() : '';
+  if (desc) return desc;
+  return nodeId || fallback || '';
+}
+
+// 暂停面板的标题与副标题：标题优先节点描述/名称，信号名/原因放副标题。
 function pauseHeading(title, hint) {
   const head = flowEl('div', 'run-pause-head');
   head.appendChild(flowEl('h4', 'run-pause-title', title));
@@ -3284,12 +3286,13 @@ function appendPauseDisplay(container, run) {
   if (!display || typeof display !== 'object' || Array.isArray(display)) return false;
   const keys = Object.keys(display);
   if (!keys.length) return false;
-  const section = flowEl('section', 'run-display');
-  section.appendChild(flowEl('h5', 'run-display-title', '展示字段'));
+  const section = flowEl('div', 'run-display');
   keys.forEach(function (key) {
     const row = flowEl('div', 'run-display-row');
-    row.appendChild(flowEl('div', 'run-display-key', key));
-    row.appendChild(clampedPreview(displayValueText(display[key])));
+    row.appendChild(flowEl('span', 'run-display-key', key));
+    const value = flowEl('div', 'run-display-value');
+    value.appendChild(clampedPreview(displayValueText(display[key])));
+    row.appendChild(value);
     section.appendChild(row);
   });
   container.appendChild(section);
@@ -3305,16 +3308,18 @@ function pausePanel(run, definition) {
   const panel = flowEl('div', 'run-pause');
   const actions = flowEl('div', 'run-pause-actions');
   if (run.pause_reason === 'gate') {
-    panel.appendChild(pauseHeading('等待审批'));
+    panel.appendChild(pauseHeading(pauseTitle(run, definition, '等待审批')));
     appendPauseContext(panel, run, definition);
     actions.appendChild(button('提交', '', function () { approveRun(run); }));
   } else if (run.pause_reason === 'wait_input') {
-    panel.appendChild(pauseHeading('等待数据'));
+    panel.appendChild(pauseHeading(pauseTitle(run, definition, '等待数据')));
     appendPauseContext(panel, run, definition);
     panel.appendChild(runFormFields(run.form));
     actions.appendChild(button('提交', '', function () { submitRunForm(run, panel); }));
   } else if (run.pause_reason === 'wait') {
-    panel.appendChild(pauseHeading('等待数据', run.signal ? '信号 ' + run.signal : undefined));
+    panel.appendChild(pauseHeading(
+      pauseTitle(run, definition, '等待数据'),
+      run.signal ? '信号 ' + run.signal : undefined));
     appendPauseContext(panel, run, definition);
     const schema = run.form || run.signal_schema;
     if (schema && schema.properties && Object.keys(schema.properties).length) {
@@ -3333,7 +3338,9 @@ function pausePanel(run, definition) {
       actions.appendChild(button('提交', '', function () { signalRun(run, payload); }));
     }
   } else if (run.pause_reason === 'interrupted') {
-    panel.appendChild(pauseHeading('等待裁决', '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
+    panel.appendChild(pauseHeading(
+      pauseTitle(run, definition, '等待裁决'),
+      '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
     appendPauseContext(panel, run, definition);
     panel.appendChild(recoverFields(run));
     actions.appendChild(button('提交', '', function () { recoverRun(run, panel); }));
@@ -3366,11 +3373,9 @@ function journalLimitText(limit) {
 
 function formField(name, schema, required) {
   const field = flowEl('label', 'flow-field');
-  const label = flowEl('span', 'flow-field-name', name + (required ? ' *' : ''));
-  // 默认 json 类型不再显示在字段名后面（#841）；有 title/description/具体类型才给提示。
-  const hint = schema.title || schema.description
-    || (schema.type && schema.type !== 'json' ? schema.type : '');
-  if (hint) label.appendChild(flowEl('em', null, hint));
+  // 输入框前只显示字段描述（title/description），没有描述才退回字段名。
+  const description = schema.title || schema.description || '';
+  const label = flowEl('span', 'flow-field-name', (description || name) + (required ? ' *' : ''));
   field.appendChild(label);
   const type = Array.isArray(schema.type) ? schema.type.filter(function (item) { return item !== 'null'; })[0] : schema.type;
   let control;

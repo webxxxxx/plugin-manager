@@ -103,7 +103,8 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 schema、不参与求值，也不改变 journal。`human` / `wait` 没有 `in` 映射，未声明 `display` 时
 操作员仍能看到直接上游节点的结果；`extensions` 仍是注释型元数据，不承担输入或展示语义。
 文档层 `meta.desc` 是 flow 描述；每个节点还可写 `desc`（展示说明，不参与执行，也不进内容
-哈希）。
+哈希）。控制台暂停面板与继续弹框的标题优先显示暂停节点的 `desc`，没有则显示节点 id；
+继续表单的字段标签只显示 schema 的 `title` / `description`，缺省时才退回字段名。
 
 **定时等待的投影**（#861）：只有 `for.duration_ms` 的 `wait` 到点由 worker 自己接着跑，
 既没有表单要填，也没有人能「继续」它——journal 里它仍是 `paused(wait)`（重启后靠这个暂停
