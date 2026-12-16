@@ -260,8 +260,8 @@ function openContinueDialog(run, kind, definition) {
   const dialog = openDialog({
     title: pauseTitle(run, definition, '等待数据'),
     hint: run.signal ? '信号 ' + run.signal : undefined,
-    className: 'run-dialog',
-    width: '720px'
+    className: 'run-dialog run-continue-dialog',
+    width: '640px'
   });
   if (!appendPauseDisplay(dialog.body, run)) {
     const upstream = upstreamResultsSection(run, definition, run.pause_node);
