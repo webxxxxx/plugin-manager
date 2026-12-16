@@ -47,6 +47,7 @@ impl Daemon {
                                 "id": entry.id,
                                 "flowName": flow_name,
                                 "version": entry.version,
+                                "desc": entry.desc,
                                 "valid": entry.valid,
                                 "issues": entry.issues,
                                 "triggers": entry.triggers,

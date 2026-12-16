@@ -136,7 +136,8 @@ async function run() {
     loaded.moveNode("fetch", 42, 24);
     loaded.setDocPath(["meta", "title"], "演示");
     loaded.setDocPath(["extensions", "note"], "x");
-    assert.equal(loaded.contentText(), before, "layout/meta/extensions do not change content");
+    loaded.setNodePath("fetch", ["desc"], "读输入");
+    assert.equal(loaded.contentText(), before, "layout/meta/extensions/node desc do not change content");
     assert.equal(loaded.position("fetch").x, 42);
   }
 
@@ -340,6 +341,31 @@ async function run() {
     assert.deepEqual(codes(Validate.local(expr.doc, { catalog: CATALOG })), [
       "flow.mapping.enum @/graph/nodes/notify/in/level"
     ]);
+
+    assert.ok(Schema.COMMON_FIELDS.some((field) => field.key === "desc" && field.type === "string"));
+    assert.ok(
+      Schema.fieldsOf("human").some(
+        (field) => field.key === "display" && field.type === "mapping"
+      )
+    );
+    // human.display：每项是独立表达式，能看到上游输出，但不能读 /reply。
+    const displayDoc = newDoc();
+    displayDoc.addNode("value", { id: "up", out: { order: "A-1" } });
+    displayDoc.addNode("human", {
+      id: "ask",
+      form: { schema: { type: "object", properties: {} } },
+      display: { order: { $from: "/nodes/up/out/order" } }
+    });
+    displayDoc.addEdge({ from: "up", to: "ask" });
+    displayDoc.setDocPath(["interface", "capability", "entry"], "up");
+    assert.deepEqual(plain(Validate.local(displayDoc, { catalog: CATALOG })), []);
+    displayDoc.setNodePath("ask", ["display", "who"], { $from: "/reply/name" });
+    assert.ok(
+      codes(Validate.local(displayDoc, { catalog: CATALOG })).some((code) =>
+        code.startsWith("flow.mapping.pointer @/graph/nodes/ask/display/who")
+      ),
+      "display cannot read /reply"
+    );
 
     // 显式重复 id 不能被静默改名。
     let duplicate = null;

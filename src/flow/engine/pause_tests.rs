@@ -286,6 +286,135 @@ fn human_output_mapping_reads_reply_scope() {
     assert_eq!(view.nodes["ask"].output, Some(json!({"who": "ada"})));
 }
 
+#[test]
+fn human_display_mapping_evaluates_upstream_expressions_at_pause() {
+    let human = json!({
+        "id": "ask",
+        "kind": "human",
+        "form": {"schema": {"type": "object", "properties": {}}},
+        "display": {
+            "order": {"$from": "/nodes/up/out/order"},
+            "label": {"$concat": [{"$from": "/nodes/up/out/order"}, " x2"]}
+        }
+    });
+    let (doc, plan) = doc(
+        json!([
+            {"id": "up", "kind": "value", "out": {"order": "A-1"}},
+            human
+        ]),
+        json!([{"from": "up", "to": "ask"}]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("pause");
+    assert_eq!(view.pause_reason, Some(PauseReason::WaitInput));
+    assert_eq!(
+        view.display,
+        Some(json!({"order": "A-1", "label": "A-1 x2"}))
+    );
+
+    let view = submit(
+        &mut log,
+        &doc,
+        &plan,
+        &mut set,
+        &mut env,
+        "ask#1",
+        json!({}),
+    )
+    .expect("submit");
+    assert_eq!(view.display, None, "继续后清掉暂停展示值");
+}
+
+#[test]
+fn human_display_eval_failure_fails_the_node_instead_of_pausing() {
+    let (doc, plan) = doc(
+        json!([
+            {"id": "up", "kind": "value", "out": {"order": "A-1"}},
+            {
+                "id": "ask",
+                "kind": "human",
+                "form": {"schema": {"type": "object", "properties": {}}},
+                "display": {"bad": {"$from": "/nodes/up/out/missing"}}
+            }
+        ]),
+        json!([{"from": "up", "to": "ask"}]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    let mut log = run_log(&store, None);
+    let mut set = ProviderSet::new();
+    let mut clock = FakeClock::new(AT);
+    let mut cache = CallCache::new();
+    let mut env = Drive::new(&mut clock, &mut cache);
+
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut env).expect("run view");
+    assert_eq!(view.status, RunStatus::Failed);
+    assert_eq!(view.pause_reason, None);
+    assert_eq!(view.display, None);
+    assert_eq!(view.nodes["ask"].state, NodeState::Failed);
+    assert_eq!(
+        view.nodes["ask"].error.as_ref().expect("error").class,
+        "eval_failed"
+    );
+}
+
+#[test]
+fn human_display_mapping_is_validated_without_reply_scope() {
+    let issues = validate::parse(json!({
+        "ir": "flow/2.0",
+        "id": "bad-display",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{
+                "id": "ask",
+                "kind": "human",
+                "form": {"schema": {"type": "object"}},
+                "display": {"who": {"$from": "/reply/name"}}
+            }],
+            "edges": []
+        }
+    }))
+    .expect_err("display cannot read reply");
+    let issue = issues
+        .iter()
+        .find(|issue| {
+            issue.code == "flow.mapping.pointer"
+                && issue.path.starts_with("/graph/nodes/ask/display/who")
+        })
+        .expect("display mapping issue");
+    assert!(issue.detail.contains("/reply"), "{}", issue.detail);
+
+    let issues = validate::parse(json!({
+        "ir": "flow/2.0",
+        "id": "empty-display",
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{
+                "id": "ask",
+                "kind": "human",
+                "form": {"schema": {"type": "object"}},
+                "display": {"": {"$from": "/input/x"}}
+            }],
+            "edges": []
+        }
+    }))
+    .expect_err("empty display field");
+    assert!(issues
+        .iter()
+        .any(|issue| issue.code == "flow.human.display"));
+}
+
 fn timeout_doc(on_timeout: &str) -> (FlowDoc, Plan) {
     doc(json!([human(None, Some(10), on_timeout)]), json!([]))
 }

@@ -330,6 +330,8 @@ pub struct Entry {
     pub id: String,
     /// 无效文档没有版本（解析不出），空串表示「读不出来」。
     pub version: String,
+    /// 展示描述（`meta.desc`）；无效或旧文档为空串。
+    pub desc: String,
     pub valid: bool,
     pub issues: Vec<Issue>,
     pub triggers: Vec<Trigger>,
@@ -457,6 +459,11 @@ fn entry_from(
         version: doc
             .as_ref()
             .map(|doc| doc.version.clone())
+            .unwrap_or_default(),
+        desc: doc
+            .as_ref()
+            .and_then(|doc| doc.meta.as_ref())
+            .map(|meta| meta.desc.clone())
             .unwrap_or_default(),
         valid: issues.is_empty(),
         triggers: doc

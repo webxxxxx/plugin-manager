@@ -110,6 +110,8 @@ struct ChildPause {
     child_wait_id: Option<String>,
     reason: PauseReason,
     form: Option<Value>,
+    /// human 节点审核页的只读展示字段求值结果（有 display 时）。
+    display: Option<Value>,
     deadline_ms: Option<u64>,
     signal: Option<String>,
     /// 子 run 的 wait 暂停从下游引用推导出的 payload 字段（#828），转发给父视图。
@@ -781,6 +783,7 @@ fn child_pause_of(run_id: &str, view: &RunView) -> Result<ChildPause, EngineErro
             .pause_reason
             .ok_or_else(|| EngineError::Invalid("子 run 在 paused 却没有 reason".into()))?,
         form: view.form.clone(),
+        display: view.display.clone(),
         deadline_ms: view.deadline_ms,
         signal: view.signal.clone(),
         signal_schema: view.signal_schema.clone(),
@@ -806,6 +809,7 @@ fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
             node: Some(parent_event.to_string()),
             wait_id: None,
             form: None,
+            display: None,
             deadline_ms: None,
             signal: None,
             signal_schema: None,
@@ -823,6 +827,7 @@ fn child_pause_event(parent_event: &str, info: &ChildPause) -> RunPaused {
                 info.child_wait_id.as_deref().unwrap_or("child")
             )),
             form: info.form.clone(),
+            display: info.display.clone(),
             deadline_ms: info.deadline_ms,
             signal: info.signal.clone(),
             signal_schema: info.signal_schema.clone(),
@@ -1192,6 +1197,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         node: &str,
         wait_id: Option<String>,
         form: Option<Value>,
+        display: Option<Value>,
         deadline_ms: Option<u64>,
         signal: Option<String>,
         signal_schema: Option<Value>,
@@ -1202,6 +1208,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 node: Some(node.to_string()),
                 wait_id,
                 form,
+                display,
                 deadline_ms,
                 signal,
                 signal_schema,
@@ -1217,7 +1224,16 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
 
     /// 子流 reply 读不回：没有 wait 令牌，等操作员 `flow.recover` 裁决。
     fn pause_interrupted(&mut self, node: &str) -> Result<(), NodeError> {
-        self.pause(PauseReason::Interrupted, node, None, None, None, None, None)
+        self.pause(
+            PauseReason::Interrupted,
+            node,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
     }
 
     /// 子 run 暂停时，父 run 的 `run.paused`：node 是父 subflow 的事件 id。
@@ -1568,6 +1584,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                         None,
                         None,
                         None,
+                        None,
                     )?;
                     return Err(NodeError::Paused);
                 }
@@ -1596,7 +1613,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     partial: false,
                 })
             }
-            Node::Human(_) => self.exec_human(node, frame, admission),
+            Node::Human(_) => self.exec_human(node, frame, nodes, admission),
             Node::Wait(_) => self.exec_wait(doc, node, frame, admission),
             Node::Region(region) => {
                 self.exec_region(doc, prepared, region, frame, nodes, admission)
@@ -1617,6 +1634,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         &mut self,
         node: &Node,
         frame: &Frame,
+        nodes: &BTreeMap<String, Value>,
         admission: Value,
     ) -> Result<NodeOutput, NodeError> {
         let Node::Human(human) = node else {
@@ -1628,6 +1646,13 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
         let attempt = self.start_node(&id, admission, None, Some(frame))?;
         let event = self.event_id(&id);
         let wait_id = format!("{event}#{attempt}");
+        let display = match human_display(human, frame, nodes, &self.eval_limits) {
+            Ok(display) => display,
+            Err(error) => {
+                self.fail_node(&id, attempt, error.clone())?;
+                return Err(NodeError::Run(error));
+            }
+        };
         let deadline_ms = human.timeout_secs.map(|secs| {
             self.clock
                 .now_ms()
@@ -1638,6 +1663,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             &event,
             Some(wait_id),
             Some(human.form.schema.clone()),
+            display,
             deadline_ms,
             None,
             None,
@@ -1669,6 +1695,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     &event,
                     Some(wait_id),
                     None,
+                    None,
                     Some(deadline),
                     None,
                     None,
@@ -1681,6 +1708,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     &event,
                     Some(wait_id),
                     form,
+                    None,
                     None,
                     Some(signal.clone()),
                     signal_schema,
@@ -3192,6 +3220,24 @@ fn measure_of(
             detail: format!("flow {} 的 measure 必须是整数", doc.id),
         })
     })
+}
+
+/// human 节点审核页的只读展示字段：每一项是独立表达式，暂停时按当前求值
+/// 作用域求值（没有 `/reply`；可引用上游 `/nodes/<id>/out`、`/input` 等）。
+fn human_display(
+    human: &HumanNode,
+    frame: &Frame,
+    nodes: &BTreeMap<String, Value>,
+    limits: &Limits,
+) -> Result<Option<Value>, RunError> {
+    if human.display.is_empty() {
+        return Ok(None);
+    }
+    let mut rendered = Map::new();
+    for (field, expression) in &human.display {
+        rendered.insert(field.clone(), eval(expression, frame, nodes, None, limits)?);
+    }
+    Ok(Some(Value::Object(rendered)))
 }
 
 fn eval(

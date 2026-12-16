@@ -171,6 +171,9 @@ pub struct RunView {
     /// human 表单 schema，或 wait 显式 `form.schema`，原样来自 `run.paused`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Value>,
+    /// human 节点 `display` 映射在暂停时的求值结果（字段名 → 值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Value>,
     /// wait 节点未声明显式表单时从下游引用推导出的 payload 字段 schema（#828）；
     /// 其它暂停为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -270,6 +273,7 @@ impl RunView {
             pause_node: None,
             wait_id: None,
             form: None,
+            display: None,
             signal_schema: None,
             deadline_ms: None,
             signal: None,
@@ -338,6 +342,7 @@ impl RunView {
         self.input = None;
         self.params = None;
         self.form = None;
+        self.display = None;
         self.output = None;
         self.preview = None;
         self.settle_timer_wait();

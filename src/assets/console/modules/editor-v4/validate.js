@@ -593,6 +593,15 @@
       if (!isObject(node.form) || !isObject(node.form.schema)) {
         issues.push(issue(at + '/form/schema', 'flow.human.form', 'form.schema 必须是 JSON Schema 对象'));
       }
+      if (node.display !== undefined && !isObject(node.display)) {
+        issues.push(issue(at + '/display', 'flow.human.display', 'display 必须是对象映射'));
+      } else if (isObject(node.display)) {
+        Object.keys(node.display).forEach(function (key) {
+          if (!String(key).trim()) {
+            issues.push(issue(at + '/display', 'flow.human.display', '展示字段名不能为空'));
+          }
+        });
+      }
       if (node.timeout_secs === 0) {
         issues.push(issue(at + '/timeout_secs', 'flow.human.timeout', 'timeout_secs 必须大于 0'));
       }

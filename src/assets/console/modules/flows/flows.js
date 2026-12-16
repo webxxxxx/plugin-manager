@@ -258,19 +258,21 @@ function openContinueDialog(run, kind, definition) {
     className: 'run-dialog',
     width: '720px'
   });
-  const upstream = upstreamResultsSection(run, definition, run.pause_node);
-  if (upstream) {
-    dialog.body.appendChild(upstream);
-  } else if (!definition && run.pause_node) {
-    // 列表入口只有 run 投影，没有起跑文档快照；补拉一次，失败就不显示上游。
-    const slot = flowEl('div', 'run-upstream-slot');
-    dialog.body.appendChild(slot);
-    loadRunDefinition(run.run_id).then(function (loaded) {
-      const section = upstreamResultsSection(run, loaded, run.pause_node);
-      if (section) slot.replaceWith(section);
-      else slot.remove();
-      mountOutputClamps(dialog.body);
-    }).catch(function () { slot.remove(); });
+  if (!appendPauseDisplay(dialog.body, run)) {
+    const upstream = upstreamResultsSection(run, definition, run.pause_node);
+    if (upstream) {
+      dialog.body.appendChild(upstream);
+    } else if (!definition && run.pause_node) {
+      // 列表入口只有 run 投影，没有起跑文档快照；补拉一次，失败就不显示上游。
+      const slot = flowEl('div', 'run-upstream-slot');
+      dialog.body.appendChild(slot);
+      loadRunDefinition(run.run_id).then(function (loaded) {
+        const section = upstreamResultsSection(run, loaded, run.pause_node);
+        if (section) slot.replaceWith(section);
+        else slot.remove();
+        mountOutputClamps(dialog.body);
+      }).catch(function () { slot.remove(); });
+    }
   }
   const body = flowEl('div', 'run-form');
   let payloadArea = null;
@@ -3267,21 +3269,50 @@ function appendPauseUpstream(panel, run, definition) {
   if (upstream) panel.appendChild(upstream);
 }
 
+function displayValueText(value) {
+  if (typeof value === 'string') return value;
+  if (value === undefined) return '';
+  return JSON.stringify(value, null, 2);
+}
+
+// 人工节点 display 映射的求值结果（run.display）：审核页按字段名只读展示。
+function appendPauseDisplay(container, run) {
+  const display = run && run.display;
+  if (!display || typeof display !== 'object' || Array.isArray(display)) return false;
+  const keys = Object.keys(display);
+  if (!keys.length) return false;
+  const section = flowEl('section', 'run-display');
+  section.appendChild(flowEl('h5', 'run-display-title', '展示字段'));
+  keys.forEach(function (key) {
+    const row = flowEl('div', 'run-display-row');
+    row.appendChild(flowEl('div', 'run-display-key', key));
+    row.appendChild(clampedPreview(displayValueText(display[key])));
+    section.appendChild(row);
+  });
+  container.appendChild(section);
+  return true;
+}
+
+function appendPauseContext(panel, run, definition) {
+  if (appendPauseDisplay(panel, run)) return;
+  appendPauseUpstream(panel, run, definition);
+}
+
 function pausePanel(run, definition) {
   const panel = flowEl('div', 'run-pause');
   const actions = flowEl('div', 'run-pause-actions');
   if (run.pause_reason === 'gate') {
     panel.appendChild(pauseHeading('等待审批'));
-    appendPauseUpstream(panel, run, definition);
+    appendPauseContext(panel, run, definition);
     actions.appendChild(button('提交', '', function () { approveRun(run); }));
   } else if (run.pause_reason === 'wait_input') {
     panel.appendChild(pauseHeading('等待数据'));
-    appendPauseUpstream(panel, run, definition);
+    appendPauseContext(panel, run, definition);
     panel.appendChild(runFormFields(run.form));
     actions.appendChild(button('提交', '', function () { submitRunForm(run, panel); }));
   } else if (run.pause_reason === 'wait') {
     panel.appendChild(pauseHeading('等待数据', run.signal ? '信号 ' + run.signal : undefined));
-    appendPauseUpstream(panel, run, definition);
+    appendPauseContext(panel, run, definition);
     const schema = run.form || run.signal_schema;
     if (schema && schema.properties && Object.keys(schema.properties).length) {
       // 字段由引擎从下游引用推导（#828）；值按 JSON 解析，解析不了按字符串。
@@ -3300,7 +3331,7 @@ function pausePanel(run, definition) {
     }
   } else if (run.pause_reason === 'interrupted') {
     panel.appendChild(pauseHeading('等待裁决', '中断恢复：选一个节点，决定重试、判失败还是直接给成功结果。'));
-    appendPauseUpstream(panel, run, definition);
+    appendPauseContext(panel, run, definition);
     panel.appendChild(recoverFields(run));
     actions.appendChild(button('提交', '', function () { recoverRun(run, panel); }));
   } else if (run.pause_reason === 'manual') {

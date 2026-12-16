@@ -205,6 +205,9 @@ pub struct RunPaused {
     /// human 的表单 schema，或 wait 节点显式声明的 `form.schema`（原样进事件，供渲染）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<Value>,
+    /// human 节点 `display` 映射在暂停时的求值结果（字段名 → 值），供审核页只读展示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Value>,
     /// 超时/wait 的绝对毫秒时间。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,

@@ -2,7 +2,7 @@
 // 也不认识 v1 的步骤文档。
 //
 // 文档对象就是磁盘上的 IR：`toJSON()` 返回可保存的整份文档；`contentJSON()`
-// 去掉 layout / meta / extensions，用它可以验证“移动节点不改变内容哈希”。
+// 去掉 layout / meta / extensions 与节点 desc，用它可以验证“移动节点不改变内容哈希”。
 // 编辑器状态（dirty / revision）只活在实例上，不写进文档。
 (function (global) {
   'use strict';
@@ -162,12 +162,15 @@
 
   // ---- 内容视图 ----------------------------------------------------------
 
-  // content hash 只看这些：layout / meta / extensions 不进哈希（compile.rs）。
+  // content hash 只看这些：layout / meta / extensions / 节点 desc 不进哈希（compile.rs）。
   FlowV4Doc.prototype.contentJSON = function () {
     var copy = clone(this.doc);
     delete copy.layout;
     delete copy.meta;
     delete copy.extensions;
+    eachNode(copy.graph, function (node) {
+      delete node.desc;
+    });
     return copy;
   };
 

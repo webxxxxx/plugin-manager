@@ -50,13 +50,14 @@ pub fn compile(doc: &FlowDoc) -> Result<Plan, Vec<Issue>> {
     Ok(Plan { hash, order, roots })
 }
 
-/// 内容哈希：去掉 `layout`（编辑器坐标）、`meta`（展示信息）与 `extensions`
-/// （注释型扩展）后算。
+/// 内容哈希：去掉 `layout`（编辑器坐标）、`meta`（展示信息）、`extensions`
+/// （注释型扩展）与节点 `desc`（展示信息）后算。
 pub fn content_hash(doc: &FlowDoc) -> Result<String, Issue> {
     let mut canonical = doc.clone();
     canonical.layout = None;
     canonical.meta = None;
     canonical.extensions.clear();
+    clear_node_descs(&mut canonical.graph);
     canonicalize(&mut canonical);
     let bytes = serde_json::to_vec(&canonical)
         .map_err(|error| Issue::new("/", "flow.hash", format!("文档无法序列化为 JSON：{error}")))?;
@@ -72,6 +73,17 @@ pub fn content_hash(doc: &FlowDoc) -> Result<String, Issue> {
 
 /// canonical 形式：iterate 的 `until` 归一化成 self-edge 的 `when`，保证两种
 /// 等价写法得到同一个内容哈希（§7.4.10 加载期 5）。
+fn clear_node_descs(graph: &mut Graph) {
+    for node in &mut graph.nodes {
+        node.common_mut().desc.clear();
+        match node {
+            Node::Region(region) => clear_node_descs(&mut region.body),
+            Node::Recursion(recursion) => clear_node_descs(&mut recursion.body),
+            _ => {}
+        }
+    }
+}
+
 fn canonicalize(doc: &mut FlowDoc) {
     canonicalize_graph(&mut doc.graph);
 }
@@ -154,6 +166,7 @@ mod tests {
             ..Default::default()
         });
         first.extensions.insert("note".into(), json!("a"));
+        first.graph.nodes[0].common_mut().desc = "first node".into();
         let mut second = doc();
         second.meta = Some(Meta {
             title: "two".into(),

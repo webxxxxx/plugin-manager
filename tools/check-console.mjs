@@ -6903,8 +6903,8 @@ const CHECKS = [
     id: "human-pause-shows-direct-upstream-results",
     run(page) {
       const panel = functionBody(page, "pausePanel");
-      if (panel.split("appendPauseUpstream(panel, run, definition)").length - 1 < 4) {
-        throw new Error("pause panels do not show upstream results for paused nodes");
+      if (panel.split("appendPauseContext(panel, run, definition)").length - 1 < 4) {
+        throw new Error("pause panels do not show upstream context for paused nodes");
       }
       const section = functionBody(page, "upstreamResultsSection");
       for (const needle of [
@@ -6985,6 +6985,66 @@ const CHECKS = [
         "results.push({ id: edge.from, key: key, node: nodes[key] || null });",
         "results.push({ id: edge.from, key: key, node: null });",
       );
+    },
+  },
+  {
+    id: "human-display-fields-render-on-review",
+    run(page) {
+      const display = functionBody(page, "appendPauseDisplay");
+      for (const needle of [
+        "run.display",
+        "展示字段",
+        "Object.keys(display)",
+        "clampedPreview(",
+      ]) {
+        if (!display.includes(needle)) throw new Error("the display section lost " + needle);
+      }
+      const text = functionBody(page, "displayValueText");
+      for (const needle of ["typeof value === 'string'", "JSON.stringify(value, null, 2)"]) {
+        if (!text.includes(needle)) throw new Error("displayValueText lost " + needle);
+      }
+      const context = functionBody(page, "appendPauseContext");
+      if (!context.includes("if (appendPauseDisplay(panel, run)) return;") ||
+          !context.includes("appendPauseUpstream(panel, run, definition)")) {
+        throw new Error("explicit display fields do not take precedence over automatic upstream results");
+      }
+      const dialog = functionBody(page, "openContinueDialog");
+      if (!dialog.includes("appendPauseDisplay(dialog.body, run)")) {
+        throw new Error("the continue dialog does not render explicit display fields");
+      }
+      const panel = functionBody(page, "pausePanel");
+      if (panel.split("appendPauseContext(panel, run, definition)").length - 1 < 4) {
+        throw new Error("pause panels do not render explicit display fields");
+      }
+      if (!page.includes("key: 'display'") || !page.includes("label: '展示字段'")) {
+        throw new Error("the human node schema has no display mapping field");
+      }
+      return "human display mappings render as read-only fields on the review panel";
+    },
+    mutate(page) {
+      return page.replace("const keys = Object.keys(display);", "const keys = [];");
+    },
+  },
+  {
+    id: "flow-and-node-desc-are-editable-and-not-content",
+    run(page) {
+      if (!page.includes("key: 'desc'") || !page.includes("label: '描述'")) {
+        throw new Error("nodes have no desc field");
+      }
+      const inspector = functionBody(page, "inspector");
+      for (const needle of ["描述 desc", "jsonAttr(['meta', 'desc'])", "state.doc.doc.meta"]) {
+        if (!inspector.includes(needle)) throw new Error("flow desc editor lost " + needle);
+      }
+      const contentAt = page.indexOf("FlowV4Doc.prototype.contentJSON = function () {");
+      if (contentAt < 0) throw new Error("the editor has no contentJSON view");
+      const content = page.slice(contentAt, contentAt + 400);
+      for (const needle of ["eachNode(copy.graph", "delete node.desc;"]) {
+        if (!content.includes(needle)) throw new Error("content view lost " + needle);
+      }
+      return "flow and node descriptions are editable and node desc stays out of content";
+    },
+    mutate(page) {
+      return page.replace("delete node.desc;", "delete node.nothing;");
     },
   },
   {

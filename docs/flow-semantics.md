@@ -92,10 +92,18 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 暂停只停新派发，已派发调用照常收尾；继续不重跑已完成节点。所有暂停在 daemon 重启后
 保持 `paused`，仍可继续。
 
+`human.display` 是「字段名 → 表达式」映射，能力与其它映射一致（可引用 `/nodes/<id>/out`、
+`/input`、`/params`、`/const` 与当前帧），但没有 `/reply`。引擎在 human 暂停前求值并写进
+`run.paused.display` / run 视图的 `display`；审核页按字段名只读展示，不进入提交表单，
+继续后清掉。求值失败按节点的 `eval_failed` 失败；字段名不能为空。显式 `display` 优先于
+控制台的自动展示。
+
 控制台在暂停面板与运行图的节点输入页按起跑文档快照的入边展示当前暂停节点的**直接上游结果**：
 来源是 run 视图里已执行节点的输出（沿用 preview/blob/error 投影），只读、不进入表单
-schema、不参与求值，也不改变 journal。`human` / `wait` 没有 `in` 映射，操作员仍能看到
-直接上游节点的结果；`extensions` 仍是注释型元数据，不承担输入或展示语义。
+schema、不参与求值，也不改变 journal。`human` / `wait` 没有 `in` 映射，未声明 `display` 时
+操作员仍能看到直接上游节点的结果；`extensions` 仍是注释型元数据，不承担输入或展示语义。
+文档层 `meta.desc` 是 flow 描述；每个节点还可写 `desc`（展示说明，不参与执行，也不进内容
+哈希）。
 
 **定时等待的投影**（#861）：只有 `for.duration_ms` 的 `wait` 到点由 worker 自己接着跑，
 既没有表单要填，也没有人能「继续」它——journal 里它仍是 `paused(wait)`（重启后靠这个暂停
