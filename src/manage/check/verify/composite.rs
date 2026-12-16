@@ -11,13 +11,20 @@ use super::*;
 use serde_json::Value;
 
 use crate::kernel::registry::Kind;
-use crate::manage::model::component::ComponentRef;
+use crate::manage::model::component::{
+    canonical_component_archive, component_payload_dir, schema_value, valid_flow_id, ComponentRef,
+    COMPONENT_PAYLOAD_PREFIX,
+};
 use crate::manage::model::config_schema;
 use crate::manage::model::manifest::FileData;
 
 /// 复合包 manifest 的静态校验；单插件直接返回。
 pub(super) fn validate(manifest: &Manifest) -> Result<(), ProblemError> {
     if !manifest.is_composite() {
+        if !manifest.flows.is_empty() || !manifest.config_tabs.is_empty() {
+            return Err(Problem::Invalid
+                .error("flows/configTabs require components[] (a composite app package)"));
+        }
         return Ok(());
     }
     super::manifest::check_components(manifest)?;
@@ -25,6 +32,35 @@ pub(super) fn validate(manifest: &Manifest) -> Result<(), ProblemError> {
     check_flows(manifest)?;
     check_config_tabs(manifest)?;
     check_composite_capabilities(manifest)?;
+    Ok(())
+}
+
+/// `components[].source` 是精简包的商店来源元数据；只接受小而有界的
+/// 字符串对象，避免把任意 JSON 当成身份的一部分。
+fn check_component_source(id: &str, source: &Value) -> Result<(), ProblemError> {
+    let object = source.as_object().ok_or_else(|| {
+        Problem::Invalid.error(format!("components[{id}].source must be a JSON object"))
+    })?;
+    if object.is_empty() || object.len() > 16 {
+        return Err(
+            Problem::Invalid.error(format!("components[{id}].source must have 1..=16 keys"))
+        );
+    }
+    for (key, value) in object {
+        if key.is_empty() || key.len() > 64 || key.chars().any(char::is_control) {
+            return Err(Problem::Invalid.error(format!(
+                "components[{id}].source has an invalid key: {key:?}"
+            )));
+        }
+        let text = value.as_str().ok_or_else(|| {
+            Problem::Invalid.error(format!("components[{id}].source.{key} must be a string"))
+        })?;
+        if text.is_empty() || text.len() > 512 || text.chars().any(char::is_control) {
+            return Err(Problem::Invalid.error(format!(
+                "components[{id}].source.{key} must be 1..=512 non-control characters"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -37,6 +73,9 @@ fn check_component_paths(manifest: &Manifest) -> Result<(), ProblemError> {
                 Problem::Invalid.error(format!("components[{}].device: {}", reference.id, reason))
             })?;
         }
+        if let Some(source) = &reference.source {
+            check_component_source(&reference.id, source)?;
+        }
         let Some(path) = reference.path.as_deref() else {
             continue;
         };
@@ -47,9 +86,11 @@ fn check_component_paths(manifest: &Manifest) -> Result<(), ProblemError> {
                 error.detail()
             ))
         })?;
-        if !path.starts_with("payload/components/") || path.len() <= "payload/components/".len() {
+        if !path.starts_with(COMPONENT_PAYLOAD_PREFIX)
+            || path.len() <= COMPONENT_PAYLOAD_PREFIX.len()
+        {
             return Err(Problem::Invalid.error(format!(
-                "components[{}].path must be under payload/components/: {}",
+                "components[{}].path must be under {COMPONENT_PAYLOAD_PREFIX}: {}",
                 reference.id, path
             )));
         }
@@ -123,22 +164,6 @@ fn check_flows(manifest: &Manifest) -> Result<(), ProblemError> {
         }
     }
     Ok(())
-}
-
-#[cfg(feature = "flow")]
-fn valid_flow_id(id: &str) -> bool {
-    crate::flow::store::valid_id(id)
-}
-
-#[cfg(not(feature = "flow"))]
-fn valid_flow_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && !id.starts_with('.')
-        && !id.ends_with(".config")
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn check_config_tabs(manifest: &Manifest) -> Result<(), ProblemError> {
@@ -216,7 +241,7 @@ pub(super) fn verify_payload(manifest: &Manifest, files: &[FileData]) -> Result<
         .collect();
     let any_payload_file = files
         .iter()
-        .any(|file| file.path.starts_with("payload/components/"));
+        .any(|file| file.path.starts_with(COMPONENT_PAYLOAD_PREFIX));
     let any_declared_path = manifest
         .components
         .iter()
@@ -228,9 +253,9 @@ pub(super) fn verify_payload(manifest: &Manifest, files: &[FileData]) -> Result<
         return Err(undeclared_component_file(
             files
                 .iter()
-                .find(|file| file.path.starts_with("payload/components/"))
+                .find(|file| file.path.starts_with(COMPONENT_PAYLOAD_PREFIX))
                 .map(|file| file.path.as_str())
-                .unwrap_or("payload/components/"),
+                .unwrap_or(COMPONENT_PAYLOAD_PREFIX),
         ));
     }
     let mut component_dirs: Vec<(&ComponentRef, String)> = Vec::new();
@@ -238,7 +263,7 @@ pub(super) fn verify_payload(manifest: &Manifest, files: &[FileData]) -> Result<
         let dir = reference
             .path
             .clone()
-            .unwrap_or_else(|| format!("payload/components/{}", reference.id));
+            .unwrap_or_else(|| component_payload_dir(&reference.id));
         component_dirs.push((reference, dir));
     }
     for (reference, dir) in &component_dirs {
@@ -246,7 +271,7 @@ pub(super) fn verify_payload(manifest: &Manifest, files: &[FileData]) -> Result<
     }
     for file in files
         .iter()
-        .filter(|file| file.path.starts_with("payload/components/"))
+        .filter(|file| file.path.starts_with(COMPONENT_PAYLOAD_PREFIX))
     {
         let owned = component_dirs
             .iter()
@@ -388,7 +413,10 @@ fn verify_component_payload(
             )));
         }
     }
-    if let Some(signature) = by_path.get(format!("{prefix}signature.json").as_str()) {
+    let signature_file = by_path
+        .get(format!("{prefix}signature.json").as_str())
+        .copied();
+    if let Some(signature) = signature_file {
         let parsed: crate::manage::model::manifest::SignatureFile =
             serde_json::from_slice(&signature.data).map_err(|error| {
                 Problem::Invalid.error(format!(
@@ -408,6 +436,32 @@ fn verify_component_payload(
                 reference.id, parsed.key_id
             )));
         }
+    }
+
+    // 组件的 sha256 身份是原始 .spk 的哈希；完整包只带解包后的内容，因此按
+    // 规范 tar 布局重建归档来核对引用锁，防止锁与载荷脱节。
+    let nested_entries: Vec<(&str, &[u8], u32)> = nested_files
+        .iter()
+        .map(|(path, file)| (*path, file.data.as_slice(), file.mode & 0o777))
+        .collect();
+    let rebuilt = canonical_component_archive(
+        &manifest_file.data,
+        signature_file.map(|signature| signature.data.as_slice()),
+        &nested_entries,
+    )
+    .map_err(|error| {
+        Problem::Invalid.error(format!(
+            "component {} canonical archive: {}",
+            reference.id,
+            error.detail()
+        ))
+    })?;
+    let rebuilt_sha = hex_sha256(&rebuilt);
+    if rebuilt_sha != reference.sha256 {
+        return Err(Problem::Invalid.error(format!(
+            "component {} sha256 lock {} does not match its canonical archive {}",
+            reference.id, reference.sha256, rebuilt_sha
+        )));
     }
 
     let borrowed: Vec<(&str, &[u8])> = nested_files
@@ -512,13 +566,6 @@ fn verify_component_payload(
     }
     verify_component_capabilities(&nested, reference, manifest)?;
     Ok(())
-}
-
-fn schema_value(bytes: &[u8]) -> Result<Value, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "config schema is not UTF-8".to_string())?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    serde_json::from_str::<Value>(text)
-        .map_err(|error| format!("config schema is not JSON: {error}"))
 }
 
 fn verify_component_capabilities(

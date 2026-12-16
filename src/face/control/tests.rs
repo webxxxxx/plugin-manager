@@ -499,8 +499,6 @@ fn bundle_requires_absolute_paths_and_parses_every_option() {
             "interpreterArgs": ["-u"],
             "compat": ["sr6110"],
             "platform": "x86_64-unknown-linux-musl",
-            "fat": true,
-            "unsigned": true,
         }),
     ) else {
         panic!("plugin.bundle did not parse");
@@ -521,8 +519,7 @@ fn bundle_requires_absolute_paths_and_parses_every_option() {
         options.platform.as_deref(),
         Some("x86_64-unknown-linux-musl")
     );
-    assert!(options.unsigned);
-    assert!(options.fat);
+    assert!(!options.unsigned);
 
     for params in [
         json!({"out": out.to_string_lossy().to_string()}),

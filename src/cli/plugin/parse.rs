@@ -315,7 +315,6 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
             let mut platform = None;
             let mut unsigned = false;
             let mut fat = false;
-            let mut saw_thin = false;
             let mut kind = crate::kernel::registry::Kind::Plugin;
             let mut index = 1;
             while index < args.len() {
@@ -330,18 +329,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
                         key = Some(PathBuf::from(args.get(index).ok_or(())?));
                     }
                     "--unsigned" => unsigned = true,
-                    "--fat" | "--full" => {
-                        if saw_thin {
-                            return Err(());
-                        }
-                        fat = true;
-                    }
-                    "--thin" => {
-                        if fat {
-                            return Err(());
-                        }
-                        saw_thin = true;
-                    }
+                    "--fat" => fat = true,
                     "--key-id" => {
                         index += 1;
                         key_id = Some(args.get(index).ok_or(())?.clone());

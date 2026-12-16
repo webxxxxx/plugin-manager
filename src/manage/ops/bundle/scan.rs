@@ -213,7 +213,7 @@ pub(super) fn effective_mode(
     let _ = interpreter_runs_exec;
     // 完整包的组件载荷已带组件 manifest 里的 mode；外层不能再按路径重猜
     // （Windows 交叉打包时 payload/components/<dep>/payload/bin/... 会丢可执行位）。
-    if path.starts_with("payload/components/") {
+    if path.starts_with(crate::manage::model::component::COMPONENT_PAYLOAD_PREFIX) {
         return Ok(raw);
     }
     let wants_executable_mode = path == exec || hooks.contains(path);

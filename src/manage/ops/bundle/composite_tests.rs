@@ -341,6 +341,41 @@ fn composite_bundle_builds_thin_and_fat_packages() {
 }
 
 #[test]
+fn composite_bundle_preserves_an_explicit_exec_without_requiring_it() {
+    let work = TempDir::new();
+    let key_path = key_file(&work, KEY_SEED);
+    let dep = make_component(
+        &work,
+        &key_path,
+        "dep-a",
+        "1.0.0",
+        None,
+        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}]),
+        None,
+    );
+    let app = make_app(&[&dep]);
+    write(
+        app.path(),
+        "payload/bin/outer",
+        &exec_payload(b"outer"),
+        0o755,
+    );
+    let manifest_path = app.path().join("manifest.json");
+    let mut skeleton: Value =
+        serde_json::from_slice(&fs::read(&manifest_path).expect("skeleton")).expect("json");
+    skeleton["exec"] = json!({"path": "payload/bin/outer", "ready": "notify"});
+    fs::write(&manifest_path, serde_json::to_vec(&skeleton).expect("json")).expect("write");
+    let out = work.path().join("with-exec.spk");
+    let path = bundle(&bundle_options(app.path(), &out, &key_path)).expect("bundle with exec");
+    let bytes = fs::read(path).expect("bytes");
+    let manifest = inspect_signed(&bytes).manifest;
+    assert_eq!(
+        manifest.exec.as_ref().expect("exec").path,
+        "payload/bin/outer"
+    );
+}
+
+#[test]
 fn composite_bundle_rejects_a_component_for_another_platform() {
     let work = TempDir::new();
     let key_path = key_file(&work, KEY_SEED);

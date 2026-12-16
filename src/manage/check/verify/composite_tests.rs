@@ -1,5 +1,5 @@
 #![cfg(test)]
-#![allow(clippy::result_large_err)]
+#![allow(clippy::result_large_err)] // 测试与生产共用 ProblemError 的返回形状，不在测试里另包一层。
 
 use super::*;
 
@@ -128,6 +128,15 @@ fn fat_fixture() -> FatFixture {
         "files": nested_files,
     });
     let nested_bytes = serde_json::to_vec(&nested_manifest).expect("nested manifest");
+    let mut canonical = nested_payload.clone();
+    canonical.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut archive_entries: Vec<(&str, &[u8], u32)> =
+        vec![("manifest.json", nested_bytes.as_slice(), 0o644)];
+    for (path, data, mode) in &canonical {
+        archive_entries.push((path.as_str(), data.as_slice(), *mode));
+    }
+    let archive_sha256 =
+        hex_sha256(&crate::manage::write_tar(&archive_entries).expect("canonical archive"));
     let mut files = vec![
         (
             "payload/components/dep-a/manifest.json".to_string(),
@@ -156,7 +165,7 @@ fn fat_fixture() -> FatFixture {
         ),
     ];
     files.sort_by(|left, right| left.0.cmp(&right.0));
-    let outer = outer_manifest(
+    let mut outer = outer_manifest(
         json!([component_reference(
             "dep-a",
             crate::platform::target(),
@@ -174,6 +183,7 @@ fn fat_fixture() -> FatFixture {
         }]),
         crate::platform::target(),
     );
+    outer["components"][0]["sha256"] = json!(archive_sha256);
     let bytes = sign_outer(outer.clone(), &files);
     FatFixture {
         bytes,
@@ -250,6 +260,85 @@ fn a_component_platform_mismatch_is_rejected() {
     let error = verify(&bytes).expect_err("platform mismatch");
     assert_eq!(error.problem, Problem::UnsupportedPlatform);
     assert!(error.detail().contains("dep-a"), "{error}");
+}
+
+#[test]
+fn a_component_sha256_lock_must_match_the_canonical_payload_archive() {
+    let mut fixture = fat_fixture();
+    fixture.outer["components"][0]["sha256"] = json!("b".repeat(64));
+    let bytes = sign_outer(fixture.outer, &fixture.files);
+    let error = verify(&bytes).expect_err("lock hash mismatch");
+    assert!(
+        error.detail().contains("component dep-a sha256 lock"),
+        "{error}"
+    );
+    assert!(error.detail().contains("canonical archive"), "{error}");
+}
+
+#[test]
+fn a_component_source_must_be_a_small_string_object() {
+    let mut fixture = fat_fixture();
+    fixture.outer["components"][0]["source"] = json!({"store": 7});
+    let bytes = sign_outer(fixture.outer, &fixture.files);
+    let error = verify(&bytes).expect_err("bad source");
+    assert!(
+        error.detail().contains("components[dep-a].source.store"),
+        "{error}"
+    );
+
+    let outer = outer_manifest(
+        json!([component_reference(
+            "dep-a",
+            crate::platform::target(),
+            None
+        )]),
+        json!([]),
+        json!([]),
+        crate::platform::target(),
+    );
+    let files = vec![(
+        "payload/web/index.html".to_string(),
+        b"<html></html>".to_vec(),
+        0o644,
+    )];
+    let mut thin = outer;
+    thin["components"][0]["source"] = json!(["not", "an", "object"]);
+    let error = verify(&sign_outer(thin, &files)).expect_err("bad source shape");
+    assert!(
+        error.detail().contains("source must be a JSON object"),
+        "{error}"
+    );
+}
+
+#[test]
+fn flows_and_config_tabs_require_components() {
+    let mut outer = outer_manifest(
+        json!([component_reference(
+            "dep-a",
+            crate::platform::target(),
+            None
+        )]),
+        json!([]),
+        json!([]),
+        crate::platform::target(),
+    );
+    outer.as_object_mut().expect("object").remove("components");
+    outer["exec"] = json!({"path": "payload/bin/demo"});
+    let files = vec![
+        ("payload/bin/demo".to_string(), b"\x7fELF".to_vec(), 0o755),
+        (
+            "payload/web/index.html".to_string(),
+            b"<html></html>".to_vec(),
+            0o644,
+        ),
+    ];
+    let error = verify(&sign_outer(outer, &files)).expect_err("flows without components");
+    assert!(
+        error
+            .detail()
+            .contains("flows/configTabs require components"),
+        "{error}"
+    );
 }
 
 #[test]

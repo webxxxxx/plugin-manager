@@ -16,6 +16,61 @@ use crate::platform::paths::Paths;
 /// 安装版本目录里的身份标记文件名；包载荷不得声明这个路径。
 pub const IDENTITY_MARKER: &str = "component-identity.json";
 
+/// 完整包内组件解包目录的统一前缀（`payload/components/<dep>/`）。
+pub const COMPONENT_PAYLOAD_PREFIX: &str = "payload/components/";
+
+/// 一个组件在完整包里的解包目录。
+pub fn component_payload_dir(id: &str) -> String {
+    format!("{COMPONENT_PAYLOAD_PREFIX}{id}")
+}
+
+/// 应用 flow 内部 id 的合法性（与 flow store 同一规则；无 flow feature 时
+/// 保留相同形状检查，避免打包/校验在精简构建里静默放行非法 id）。
+pub(crate) fn valid_flow_id(id: &str) -> bool {
+    #[cfg(feature = "flow")]
+    {
+        return crate::flow::store::valid_id(id);
+    }
+    #[cfg(not(feature = "flow"))]
+    {
+        !id.is_empty()
+            && id.len() <= 64
+            && !id.starts_with('.')
+            && !id.ends_with(".config")
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    }
+}
+
+/// 读取一份 config schema 的原始 JSON 值（允许 UTF-8 BOM）；调用前应已通过
+/// `config_schema::parse_schema` 校验。
+pub(crate) fn schema_value(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "config schema is not UTF-8".to_string())?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    serde_json::from_str::<serde_json::Value>(text)
+        .map_err(|error| format!("config schema is not JSON: {error}"))
+}
+
+/// 按规范 `.spk` 布局（manifest、signature、按路径排序的 files[]）重建组件
+/// 归档字节，用于核对完整包里的 `components[].sha256` 锁与解包内容一致。
+/// 依赖 `.spk` 必须是 `plugin bundle` 产出的可复现归档。
+pub(crate) fn canonical_component_archive(
+    manifest_bytes: &[u8],
+    signature_bytes: Option<&[u8]>,
+    files: &[(&str, &[u8], u32)],
+) -> Result<Vec<u8>, ProblemError> {
+    let mut ordered: Vec<(&str, &[u8], u32)> = files.to_vec();
+    ordered.sort_by(|left, right| left.0.cmp(right.0));
+    let mut entries: Vec<(&str, &[u8], u32)> = Vec::with_capacity(ordered.len() + 2);
+    entries.push(("manifest.json", manifest_bytes, 0o644));
+    if let Some(signature) = signature_bytes {
+        entries.push(("signature.json", signature, 0o644));
+    }
+    entries.extend(ordered);
+    crate::manage::model::ustar::write_tar(&entries)
+}
+
 /// 复合包 manifest 里的一个子插件依赖锁。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ComponentRef {

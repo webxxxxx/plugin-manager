@@ -14,11 +14,11 @@
 //! `manifest.json` supplies author fields such as capabilities and arguments;
 //! `files[]` is always recomputed.
 //!
-//! 复合应用包（#954）由目录里的 `components/*.spk` 与 `flows/*.json` 触发：
-//! 外层 `exec` 不再必需，组件能力按 `<dep>.<cap>` 聚合，flow 写入 `flows[]`，
-//! 配置 schema 写入 `configTabs[]`。默认打精简包（只有引用锁）；`--fat`
-//! 把组件解包到 `payload/components/<dep>/` 并重算 `files[]` 后签名。包内不
-//! 注入 supervisor 二进制。
+//! 复合应用包（#954）由目录里的 `components/*.spk`（及可选的 `flows/*.json`）
+//! 触发：外层 `exec` 不再必需，组件能力按 `<dep>.<cap>` 聚合，flow 写入
+//! `flows[]`，配置 schema 写入 `configTabs[]`。默认打精简包（只有引用锁）；
+//! `--fat` 把组件解包到 `payload/components/<dep>/` 并重算 `files[]` 后签名。
+//! 包内不注入 supervisor 二进制。
 
 use std::fs;
 use std::path::{Path, PathBuf};

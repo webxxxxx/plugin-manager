@@ -129,16 +129,6 @@ pub(super) fn assemble_manifest(
         .unwrap_or_else(|| crate::platform::target().to_string());
     let is_composite = composite::detect(&manifest, sources);
     let exec_path: Option<String> = if is_composite {
-        if options.exec.is_some() {
-            return Err(Problem::Invalid.error(
-                "--exec cannot be used with a composite bundle; components carry their own exec",
-            ));
-        }
-        if manifest.contains_key("exec") {
-            return Err(Problem::Invalid.error(
-                "composite bundle manifest.json must not declare exec; components carry their own manifests",
-            ));
-        }
         if options.from_core
             || options.interpreter.is_some()
             || options.interpreter_version.is_some()
@@ -149,21 +139,35 @@ pub(super) fn assemble_manifest(
             ));
         }
         let parts = composite::prepare(&id, &platform, &manifest, sources, options.fat)?;
-        composite::require_content(&parts)?;
-        manifest.remove("exec");
         manifest.insert("components".into(), Value::Array(parts.components));
-        if let Some(capabilities) = parts.capabilities {
-            manifest.insert("capabilities".into(), Value::Array(capabilities));
-        }
+        manifest.insert("capabilities".into(), Value::Array(parts.capabilities));
         manifest.insert("flows".into(), Value::Array(parts.flows));
-        if let Some(tabs) = parts.config_tabs {
-            manifest.insert("configTabs".into(), Value::Array(tabs));
+        manifest.insert("configTabs".into(), Value::Array(parts.config_tabs));
+        // 复合包不要求单一 exec，也不自动探测；骨架显式声明或 --exec 指定时保留，
+        // 但不会替它注入 supervisor。
+        let declared_exec = manifest
+            .get("exec")
+            .and_then(Value::as_object)
+            .and_then(|exec| exec.get("path"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let composite_exec = match &options.exec {
+            Some(value) => Some(normalize_exec(value)?),
+            None => declared_exec,
+        };
+        if let Some(exec_path) = &composite_exec {
+            if !sources.iter().any(|source| source.path == *exec_path) {
+                return Err(
+                    Problem::Invalid.error(format!("exec.path is not in files[]: {}", exec_path))
+                );
+            }
+            crate::kernel::layout::check_path(exec_path)?;
         }
-        None
+        composite_exec
     } else {
         if options.fat {
             return Err(Problem::Invalid
-                .error("--fat requires a composite bundle (components/*.spk or flows/*.json)"));
+                .error("--fat requires a composite bundle (components/*.spk inputs)"));
         }
         let declared_exec = manifest
             .get("exec")

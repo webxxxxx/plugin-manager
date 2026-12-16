@@ -8,8 +8,9 @@
 //!   `payload/components/<dep>/`；精简包只保留依赖锁，不带这些文件。
 //! - `flows/*.json`：应用自带 `flow/2.0` 定义，`id` 会加 `<app>.` 前缀后
 //!   写进外层 manifest 的 `flows[]`；定义必须自带固定 `bindings`。
-//! - `manifest.json` 骨架：应用元数据；也可预先带 `components` 锁（只用于
-//!   精简包的引用锁输入，或给组件补充 `source` 元数据）。
+//! - `manifest.json` 骨架：应用元数据；可用 `components` 条目给组件补充
+//!   `source` 元数据或提供待核对的锁字段，能力与配置 tab 始终从组件包聚合。
+//!   至少需要一个 `components/*.spk`，否则不能成为复合包。
 //!
 //! 两种模式的 `files[]` 会重算；不会注入 supervisor 二进制。
 
@@ -20,18 +21,19 @@ use serde_json::{Map, Value};
 
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::manage as package;
-use crate::manage::model::component::ConfigTab;
+use crate::manage::model::component::{
+    canonical_component_archive, component_payload_dir, schema_value, valid_flow_id, ConfigTab,
+    COMPONENT_PAYLOAD_PREFIX,
+};
 use crate::manage::model::manifest::FileData;
 
 use super::scan::SourceFile;
 
 pub(super) struct CompositeParts {
     pub(super) components: Vec<Value>,
-    /// 有 `.spk` 组件时由组件 manifest 聚合生成；无组件输入时保留骨架。
-    pub(super) capabilities: Option<Vec<Value>>,
+    pub(super) capabilities: Vec<Value>,
     pub(super) flows: Vec<Value>,
-    /// 有 `.spk` 组件时由组件配置 schema 聚合生成；无组件输入时保留骨架。
-    pub(super) config_tabs: Option<Vec<Value>>,
+    pub(super) config_tabs: Vec<Value>,
 }
 
 pub(super) fn detect(skeleton: &Map<String, Value>, sources: &[SourceFile]) -> bool {
@@ -44,7 +46,7 @@ pub(super) fn detect(skeleton: &Map<String, Value>, sources: &[SourceFile]) -> b
 fn is_input_path(path: &str) -> bool {
     path.starts_with("components/")
         || path.starts_with("flows/")
-        || path.starts_with("payload/components/")
+        || path.starts_with(COMPONENT_PAYLOAD_PREFIX)
 }
 
 fn is_direct_child(path: &str, dir: &str, suffix: &str) -> bool {
@@ -81,9 +83,9 @@ pub(super) fn prepare(
                 )));
             }
             flow_inputs.push(source);
-        } else if source.path.starts_with("payload/components/") {
+        } else if source.path.starts_with(COMPONENT_PAYLOAD_PREFIX) {
             return Err(Problem::Invalid.error(format!(
-                "payload/components/ is managed by plugin bundle; move component packages to components/: {}",
+                "{COMPONENT_PAYLOAD_PREFIX} is managed by plugin bundle; move component packages to components/: {}",
                 source.path
             )));
         } else {
@@ -91,170 +93,165 @@ pub(super) fn prepare(
         }
     }
 
+    if component_inputs.is_empty() {
+        return Err(Problem::Invalid.error(
+            "composite bundle needs component packages under components/*.spk; capabilities and configTabs are aggregated from them",
+        ));
+    }
     let skeleton_components = parse_skeleton_components(skeleton)?;
-    let (components, capabilities, config_tabs) = if component_inputs.is_empty() {
+    let metadata = skeleton_component_metadata(&skeleton_components)?;
+    let mut components = Vec::with_capacity(component_inputs.len());
+    let mut capabilities = Vec::new();
+    let mut config_tabs = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut extracted = Vec::new();
+    for source in &component_inputs {
+        let label = &source.path;
+        let inspected =
+            package::inspect_bytes_with(&source.data, None, Path::new("")).map_err(|error| {
+                ProblemError::new(
+                    error.problem,
+                    format!("component {label}: {}", error.detail()),
+                )
+            })?;
+        let component = &inspected.package;
+        let manifest = &component.manifest;
+        if manifest.platform != platform {
+            return Err(Problem::UnsupportedPlatform.error(format!(
+                "component {} is for {}, bundle target is {}",
+                manifest.id(),
+                manifest.platform,
+                platform
+            )));
+        }
+        if manifest.kind != crate::kernel::registry::Kind::Plugin {
+            return Err(Problem::Invalid.error(format!(
+                "component {} must be a plugin package, not {:?}",
+                manifest.id(),
+                manifest.kind
+            )));
+        }
+        if manifest.is_composite() {
+            return Err(Problem::Invalid.error(format!(
+                "component {} is a composite package; nested composite components are not supported",
+                manifest.id()
+            )));
+        }
+        if manifest.id() == app_id {
+            return Err(Problem::Invalid.error(format!(
+                "component {} cannot have the same id as the app",
+                manifest.id()
+            )));
+        }
+        if !seen_ids.insert(manifest.id().to_string()) {
+            return Err(Problem::Invalid.error(format!(
+                "duplicate component id in {}: {}",
+                label,
+                manifest.id()
+            )));
+        }
+        let sha256 = component
+            .archive_sha256
+            .clone()
+            .unwrap_or_else(|| package::hex_sha256(&source.data));
+        let entries: Vec<(&str, &[u8], u32)> = component
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.data.as_slice(), file.mode))
+            .collect();
+        let signature =
+            (!component.signature_bytes.is_empty()).then_some(component.signature_bytes.as_slice());
+        let canonical = canonical_component_archive(&component.manifest_bytes, signature, &entries)
+            .map_err(|error| {
+                Problem::Invalid.error(format!(
+                    "component {} ({label}) canonical archive: {}",
+                    manifest.id(),
+                    error.detail()
+                ))
+            })?;
+        let canonical_sha = package::hex_sha256(&canonical);
+        if canonical_sha != sha256 {
+            return Err(Problem::Invalid.error(format!(
+                "component {} ({label}) is not a canonical .spk archive (sha256 {sha256}, canonical {canonical_sha}); rebuild it with plugin bundle",
+                manifest.id()
+            )));
+        }
+        let device = manifest
+            .compat
+            .as_ref()
+            .and_then(|compat| compat.devices.first())
+            .cloned();
+        if let Some(expected) = metadata.get(manifest.id()) {
+            check_skeleton_lock(expected, manifest, device.as_deref(), &sha256, label)?;
+        }
+        let dir = component_payload_dir(manifest.id());
+        let mut reference = Map::new();
+        reference.insert("id".into(), Value::String(manifest.id().to_string()));
+        reference.insert("version".into(), Value::String(manifest.version.clone()));
+        reference.insert("platform".into(), Value::String(manifest.platform.clone()));
+        if let Some(device) = &device {
+            reference.insert("device".into(), Value::String(device.clone()));
+        }
+        reference.insert("sha256".into(), Value::String(sha256.clone()));
         if fat {
-            return Err(
-                Problem::Invalid.error("--fat requires component .spk files under components/")
-            );
+            reference.insert("path".into(), Value::String(dir.clone()));
         }
-        if !skeleton_components.is_empty() {
-            let mut refs = Vec::with_capacity(skeleton_components.len());
-            let mut seen = BTreeSet::new();
-            for entry in skeleton_components {
-                let value = Value::Object(entry);
-                let id = value
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Problem::Invalid.error("components[] entries need a string id"))?
-                    .to_string();
-                if !seen.insert(id.clone()) {
-                    return Err(Problem::Invalid.error(format!("duplicate component id: {}", id)));
-                }
-                let mut object = value.as_object().cloned().unwrap_or_default();
-                // 精简包只带引用锁；输入骨架若带 path，输出也不保留载荷路径。
-                object.remove("path");
-                refs.push(Value::Object(object));
-            }
-            (refs, None, None)
-        } else {
-            (Vec::new(), None, None)
+        if let Some(source_meta) = metadata
+            .get(manifest.id())
+            .and_then(|entry| entry.get("source"))
+        {
+            reference.insert("source".into(), source_meta.clone());
         }
-    } else {
-        let metadata = skeleton_component_metadata(&skeleton_components)?;
-        let mut components = Vec::with_capacity(component_inputs.len());
-        let mut capabilities = Vec::new();
-        let mut config_tabs = Vec::new();
-        let mut seen_ids = BTreeSet::new();
-        let mut extracted = Vec::new();
-        for source in &component_inputs {
-            let label = &source.path;
-            let inspected = package::inspect_bytes_with(&source.data, None, Path::new(""))
-                .map_err(|error| {
-                    ProblemError::new(
-                        error.problem,
-                        format!("component {label}: {}", error.detail()),
-                    )
-                })?;
-            let component = &inspected.package;
-            let manifest = &component.manifest;
-            if manifest.platform != platform {
-                return Err(Problem::UnsupportedPlatform.error(format!(
-                    "component {} is for {}, bundle target is {}",
-                    manifest.id(),
-                    manifest.platform,
-                    platform
-                )));
-            }
-            if manifest.kind != crate::kernel::registry::Kind::Plugin {
-                return Err(Problem::Invalid.error(format!(
-                    "component {} must be a plugin package, not {:?}",
-                    manifest.id(),
-                    manifest.kind
-                )));
-            }
-            if manifest.is_composite() {
-                return Err(Problem::Invalid.error(format!(
-                    "component {} is a composite package; nested composite components are not supported",
-                    manifest.id()
-                )));
-            }
-            if manifest.id() == app_id {
-                return Err(Problem::Invalid.error(format!(
-                    "component {} cannot have the same id as the app",
-                    manifest.id()
-                )));
-            }
-            if !seen_ids.insert(manifest.id().to_string()) {
-                return Err(Problem::Invalid.error(format!(
-                    "duplicate component id in {}: {}",
-                    label,
-                    manifest.id()
-                )));
-            }
-            let sha256 = component
-                .archive_sha256
-                .clone()
-                .unwrap_or_else(|| package::hex_sha256(&source.data));
-            let device = manifest
-                .compat
-                .as_ref()
-                .and_then(|compat| compat.devices.first())
-                .cloned();
-            if let Some(expected) = metadata.get(manifest.id()) {
-                check_skeleton_lock(expected, manifest, device.as_deref(), &sha256, label)?;
-            }
-            let dir = format!("payload/components/{}", manifest.id());
-            let mut reference = Map::new();
-            reference.insert("id".into(), Value::String(manifest.id().to_string()));
-            reference.insert("version".into(), Value::String(manifest.version.clone()));
-            reference.insert("platform".into(), Value::String(manifest.platform.clone()));
-            if let Some(device) = &device {
-                reference.insert("device".into(), Value::String(device.clone()));
-            }
-            reference.insert("sha256".into(), Value::String(sha256.clone()));
-            if fat {
-                reference.insert("path".into(), Value::String(dir.clone()));
-            }
-            if let Some(source_meta) = metadata
-                .get(manifest.id())
-                .and_then(|entry| entry.get("source"))
-            {
-                reference.insert("source".into(), source_meta.clone());
-            }
-            components.push(Value::Object(reference));
+        components.push(Value::Object(reference));
 
-            for capability in &manifest.capabilities {
-                let mut value = Map::new();
-                value.insert(
-                    "name".into(),
-                    Value::String(format!("{}.{}", manifest.id(), capability.name)),
-                );
-                value.insert("desc".into(), Value::String(capability.desc.clone()));
-                value.insert("inputSchema".into(), capability.input_schema.clone());
-                if let Some(output) = &capability.output_schema {
-                    value.insert("outputSchema".into(), output.clone());
-                }
-                capabilities.push(Value::Object(value));
+        for capability in &manifest.capabilities {
+            let mut value = Map::new();
+            value.insert(
+                "name".into(),
+                Value::String(format!("{}.{}", manifest.id(), capability.name)),
+            );
+            value.insert("desc".into(), Value::String(capability.desc.clone()));
+            value.insert("inputSchema".into(), capability.input_schema.clone());
+            if let Some(output) = &capability.output_schema {
+                value.insert("outputSchema".into(), output.clone());
             }
-            if let Some(tab) = config_tab(manifest, &component.files)? {
-                config_tabs.push(serde_json::to_value(tab).map_err(|error| {
-                    Problem::Invalid.error(format!("serialize config tab: {error}"))
-                })?);
-            }
-            if fat {
-                let nested_manifest = format!("payload/components/{}/manifest.json", manifest.id());
+            capabilities.push(Value::Object(value));
+        }
+        if let Some(tab) = config_tab(manifest, &component.files)? {
+            config_tabs.push(serde_json::to_value(tab).map_err(|error| {
+                Problem::Invalid.error(format!("serialize config tab: {error}"))
+            })?);
+        }
+        if fat {
+            extracted.push(SourceFile {
+                path: format!("{dir}/manifest.json"),
+                data: inspected.package.manifest_bytes.clone(),
+                mode: 0o644,
+            });
+            if !inspected.package.signature_bytes.is_empty() {
                 extracted.push(SourceFile {
-                    path: nested_manifest,
-                    data: inspected.package.manifest_bytes.clone(),
+                    path: format!("{dir}/signature.json"),
+                    data: inspected.package.signature_bytes.clone(),
                     mode: 0o644,
                 });
-                if !inspected.package.signature_bytes.is_empty() {
-                    extracted.push(SourceFile {
-                        path: format!("payload/components/{}/signature.json", manifest.id()),
-                        data: inspected.package.signature_bytes.clone(),
-                        mode: 0o644,
-                    });
-                }
-                for file in &inspected.package.files {
-                    extracted.push(SourceFile {
-                        path: format!("payload/components/{}/{}", manifest.id(), file.path),
-                        data: file.data.clone(),
-                        mode: file.mode,
-                    });
-                }
+            }
+            for file in &inspected.package.files {
+                extracted.push(SourceFile {
+                    path: format!("{dir}/{}", file.path),
+                    data: file.data.clone(),
+                    mode: file.mode,
+                });
             }
         }
-        for id in metadata.keys() {
-            if !seen_ids.contains(id) {
-                return Err(Problem::Invalid.error(format!(
-                    "components[] entry {id} has no matching components/*.spk"
-                )));
-            }
+    }
+    for id in metadata.keys() {
+        if !seen_ids.contains(id) {
+            return Err(Problem::Invalid.error(format!(
+                "components[] entry {id} has no matching components/*.spk"
+            )));
         }
-        outer.extend(extracted);
-        (components, Some(capabilities), Some(config_tabs))
-    };
+    }
+    outer.extend(extracted);
 
     let mut flows = Vec::new();
     let mut flow_ids = BTreeSet::new();
@@ -438,13 +435,6 @@ fn config_tab(
     }))
 }
 
-fn schema_value(bytes: &[u8]) -> Result<Value, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "config schema is not UTF-8".to_string())?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    serde_json::from_str::<Value>(text)
-        .map_err(|error| format!("config schema is not JSON: {error}"))
-}
-
 fn normalize_flow(app_id: &str, source: &str, mut value: Value) -> Result<Value, ProblemError> {
     let object = value
         .as_object_mut()
@@ -498,31 +488,4 @@ fn normalize_flow(app_id: &str, source: &str, mut value: Value) -> Result<Value,
         }
     }
     Ok(value)
-}
-
-#[cfg(feature = "flow")]
-fn valid_flow_id(id: &str) -> bool {
-    crate::flow::store::valid_id(id)
-}
-
-#[cfg(not(feature = "flow"))]
-fn valid_flow_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && !id.starts_with('.')
-        && !id.ends_with(".config")
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-}
-
-/// 复合包至少要有一个组件引用或一条应用 flow；否则它既不是单插件包，
-/// 也没有可装载的复合内容。
-pub(super) fn require_content(parts: &CompositeParts) -> Result<(), ProblemError> {
-    if parts.components.is_empty() && parts.flows.is_empty() {
-        return Err(
-            Problem::Invalid.error("composite bundle needs components/*.spk or flows/*.json")
-        );
-    }
-    Ok(())
 }
