@@ -519,6 +519,7 @@
     "src/face/vendor_login.rs": "face",
     "src/face/webui.rs": "webui",
     "src/face/ws_frame.rs": "face",
+    "src/flow/app.rs": "flow",
     "src/flow/binding.rs": "flow",
     "src/flow/catalog.rs": "flow",
     "src/flow/compile.rs": "flow",

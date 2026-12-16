@@ -30,18 +30,17 @@ use crate::platform::paths::Paths;
 pub struct CompositeInstall {
     created_payloads: Vec<(ComponentIdentity, PathBuf)>,
     temp_dirs: Vec<PathBuf>,
-    backups: Vec<(PathBuf, Option<Vec<u8>>)>,
-    stale_flows: Vec<String>,
     stale_deps: Vec<String>,
+    #[cfg(feature = "flow")]
+    flow: Option<crate::flow::app::AppFlowInstall>,
 }
 
 impl CompositeInstall {
-    /// 安装事务成功：删旧 flow 与旧依赖的私有配置，再清理无引用载荷。
+    /// 安装事务成功：提交应用 flow 变更、删旧依赖的私有配置，再清理无引用载荷。
     pub fn commit(self, paths: &Paths, plugin_dir: &Path) {
-        for id in self.stale_flows {
-            if let Err(error) = flows::remove_flow(paths, &id) {
-                warn!("flow {id} stale cleanup after install: {}", error.detail());
-            }
+        #[cfg(feature = "flow")]
+        if let Some(flow) = self.flow {
+            flow.commit(&paths.flows_dir);
         }
         for dep in self.stale_deps {
             if !crate::kernel::registry::valid_id(&dep) {
@@ -68,21 +67,9 @@ impl CompositeInstall {
     /// 安装失败（或准备阶段失败）：恢复被改动的 flow 文件，删掉本次新建的
     /// 共享载荷（只在没有其他引用者时）与临时目录。
     pub fn rollback(self, paths: &Paths) {
-        for (path, previous) in self.backups.into_iter().rev() {
-            match previous {
-                Some(bytes) => {
-                    if let Err(error) = fs::write(&path, bytes) {
-                        warn!(
-                            "component install rollback: restore {}: {}",
-                            path.display(),
-                            error
-                        );
-                    }
-                }
-                None => {
-                    let _ = fs::remove_file(&path);
-                }
-            }
+        #[cfg(feature = "flow")]
+        if let Some(flow) = self.flow {
+            flow.rollback();
         }
         for dir in self.temp_dirs {
             let _ = fs::remove_dir_all(dir);
@@ -163,7 +150,13 @@ fn begin(
         let owners = flows::app_flow_owners(paths);
 
         prepare_payloads(paths, manifest, &source, &mut tx)?;
-        prepare_flows(paths, manifest, &old_flow_ids, &owners, &mut tx)?;
+        let flow = prepare_flows(paths, manifest, &old_flow_ids, &owners)?;
+        #[cfg(feature = "flow")]
+        {
+            tx.flow = flow;
+        }
+        #[cfg(not(feature = "flow"))]
+        let _ = flow;
 
         let old_deps: BTreeSet<String> = old_manifest
             .as_ref()
@@ -317,16 +310,15 @@ fn materialize_payload(
     result.map(|()| dir)
 }
 
+#[cfg(feature = "flow")]
 fn prepare_flows(
     paths: &Paths,
     manifest: &package::Manifest,
     old_flow_ids: &BTreeSet<String>,
     owners: &BTreeMap<String, AppFlowOwner>,
-    tx: &mut CompositeInstall,
-) -> Result<(), ProblemError> {
+) -> Result<Option<crate::flow::app::AppFlowInstall>, ProblemError> {
     let app_id = manifest.id();
     let new_flows = flows::manifest_flows(manifest)?;
-    let new_ids: BTreeSet<String> = new_flows.iter().map(|(id, _)| id.clone()).collect();
     for (id, _) in &new_flows {
         if let Some(owner) = owners.get(id) {
             if owner.app != app_id {
@@ -336,69 +328,46 @@ fn prepare_flows(
                 )));
             }
         }
-        if flows::flow_path(paths, id).exists() && !old_flow_ids.contains(id) {
-            if !owners.contains_key(id) {
-                return Err(Problem::Conflict.error(format!(
-                    "flow id {id} already exists; choose another flow name in the app"
-                )));
-            }
-        }
     }
-    for (id, value) in &new_flows {
-        let definition = flows::flow_path(paths, id);
-        let config = flows::config_path(paths, id);
-        backup_file(&mut tx.backups, &definition)?;
-        backup_file(&mut tx.backups, &config)?;
-        flows::write_flow(paths, id, value)?;
-        if !config.exists() {
-            flows::write_default_config(paths, id)?;
-        }
+    if new_flows.is_empty() && old_flow_ids.is_empty() {
+        return Ok(None);
     }
-    tx.stale_flows = old_flow_ids
-        .difference(&new_ids)
-        .cloned()
-        .collect::<Vec<_>>();
-    Ok(())
+    let old: Vec<String> = old_flow_ids.iter().cloned().collect();
+    crate::flow::app::AppFlowInstall::begin(&paths.flows_dir, &new_flows, &old).map(Some)
 }
 
-fn backup_file(
-    backups: &mut Vec<(PathBuf, Option<Vec<u8>>)>,
-    path: &Path,
-) -> Result<(), ProblemError> {
-    if backups.iter().any(|(existing, _)| existing == path) {
-        return Ok(());
+#[cfg(not(feature = "flow"))]
+fn prepare_flows(
+    _paths: &Paths,
+    manifest: &package::Manifest,
+    _old_flow_ids: &BTreeSet<String>,
+    _owners: &BTreeMap<String, AppFlowOwner>,
+) -> Result<Option<()>, ProblemError> {
+    if !manifest.flows.is_empty() {
+        return Err(
+            Problem::Invalid.error("this build has no flow support; cannot install app flows")
+        );
     }
-    let previous = match fs::read(path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(Problem::Internal.error(format!(
-                "read {} before install: {}",
-                path.display(),
-                error
-            )))
-        }
-    };
-    backups.push((path.to_path_buf(), previous));
-    Ok(())
+    Ok(None)
 }
 
 /// 卸载清理：删应用自己的 flow 定义/配置，按引用计数清共享载荷与实例目录。
 pub fn cleanup_uninstalled(paths: &Paths, manifest: Option<&package::Manifest>) {
+    #[cfg(feature = "flow")]
     if let Some(manifest) = manifest {
         if let Ok(flows) = flows::manifest_flows(manifest) {
-            for (id, _) in flows {
-                if let Err(error) = flows::remove_flow(paths, &id) {
-                    warn!(
-                        "plugin {}: uninstall could not remove flow {}: {}",
-                        manifest.id(),
-                        id,
-                        error.detail()
-                    );
-                }
+            let ids: Vec<String> = flows.into_iter().map(|(id, _)| id).collect();
+            if let Err(error) = crate::flow::app::remove_flows(&paths.flows_dir, &ids) {
+                warn!(
+                    "plugin {}: uninstall could not remove app flows: {}",
+                    manifest.id(),
+                    error.detail()
+                );
             }
         }
     }
+    #[cfg(not(feature = "flow"))]
+    let _ = manifest;
     prune_unreferenced_components(paths);
 }
 

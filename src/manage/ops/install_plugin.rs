@@ -24,7 +24,7 @@ mod retry;
 mod root;
 mod space;
 
-use composite::{installed_service, CompositeTxn};
+use composite::{installed_service, write_marker, CompositeTxn};
 
 #[cfg(test)]
 mod core_tests;
@@ -116,8 +116,6 @@ pub fn install_staged(
     let was_installed = current_version_at(&plugin_dir).is_some();
     let composite = CompositeTxn::prepare_staged(paths, &plugin_dir, &staged)?;
 
-    let marker_manifest = staged.manifest.clone();
-    let marker_sha = staged.archive_sha256.clone();
     let _ = fs::remove_file(
         staged
             .root
@@ -147,13 +145,6 @@ pub fn install_staged(
     };
     let result = composite.settle(result, paths, &plugin_dir);
     record_location(paths, Domain::Plugin, &id, &plugin_dir, result.is_ok());
-    if let (Ok(service), Some(sha)) = (&result, marker_sha.as_deref()) {
-        crate::manage::ops::component::write_install_marker(
-            &plugin_dir.join(&service.version),
-            &marker_manifest,
-            sha,
-        )?;
-    }
     result
 }
 
@@ -436,14 +427,6 @@ pub fn install_package(
         service
     });
     record_location(paths, domain, &id, &plugin_dir, result.is_ok());
-    if let (Ok(service), Some(sha)) = (&result, package.archive_sha256.as_deref()) {
-        crate::manage::ops::component::write_install_marker(
-            &plugin_dir.join(&service.version),
-            &package.manifest,
-            sha,
-        )
-        .map_err(InstallFailure::Refused)?;
-    }
     // A core package has no start/stop surface (ADR-0050), so a fresh install
     // is enabled: the host must start it for flows and the console to use its
     // 能力。工具型包按同一个开关理由启用；受监督插件保留历史的

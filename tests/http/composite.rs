@@ -2,22 +2,19 @@
 #![cfg(feature = "http")]
 
 use super::*;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn write_file(path: &Path, data: &[u8]) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create dir");
-    }
-    fs::write(path, data).expect("write file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
+    write_file_mode(path, data, 0o755);
 }
 
 fn write_package_file(path: &Path, data: &[u8]) {
+    write_file_mode(path, data, 0o644);
+}
+
+fn write_file_mode(path: &Path, data: &[u8], mode: u32) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("create dir");
     }
@@ -25,8 +22,10 @@ fn write_package_file(path: &Path, data: &[u8]) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).expect("chmod");
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
     }
+    #[cfg(not(unix))]
+    let _ = mode;
 }
 
 fn protocol_agent() -> (&'static str, Vec<u8>) {
@@ -183,14 +182,45 @@ impl BundleFixture {
         version: &str,
         components: &[&Path],
     ) -> PathBuf {
+        self.bundle_app_options(
+            sandbox, app, app_name, version, components, "greet", "1.0.0", false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bundle_app_options(
+        &self,
+        sandbox: &Sandbox,
+        app: &str,
+        app_name: &str,
+        version: &str,
+        components: &[&Path],
+        flow_name: &str,
+        flow_version: &str,
+        fail_hook: bool,
+    ) -> PathBuf {
         let dir = sandbox.root.join(format!("app-{app}-{version}"));
-        let manifest = json!({
+        let mut manifest = json!({
             "id": app,
             "name": app_name,
             "version": version,
             "desc": "fixture app",
             "ui": {"type": "web", "entry": "index.html"}
         });
+        if fail_hook {
+            let hook_path = if cfg!(windows) {
+                "hooks/post-install.cmd"
+            } else {
+                "hooks/post-install.sh"
+            };
+            let hook = if cfg!(windows) {
+                b"@echo off\r\nexit /b 1\r\n".to_vec()
+            } else {
+                b"#!/bin/sh\nexit 1\n".to_vec()
+            };
+            write_file(&dir.join(hook_path), &hook);
+            manifest["hooks"] = json!({"postInstall": hook_path});
+        }
         write_package_file(
             &dir.join("manifest.json"),
             &serde_json::to_vec_pretty(&manifest).expect("manifest"),
@@ -201,8 +231,8 @@ impl BundleFixture {
         );
         let flow = json!({
             "ir": "flow/2.0",
-            "id": "greet",
-            "version": "1.0.0",
+            "id": flow_name,
+            "version": flow_version,
             "meta": {"title": "Greeting", "desc": "fixture app flow"},
             "contract": {"input": {"type": "object"}, "output": {"type": "object"}},
             "interface": {},
@@ -215,7 +245,7 @@ impl BundleFixture {
             }
         });
         write_package_file(
-            &dir.join("flows/greet.flow.json"),
+            &dir.join(format!("flows/{flow_name}.flow.json")),
             &serde_json::to_vec_pretty(&flow).expect("flow"),
         );
         fs::create_dir_all(dir.join("components")).expect("components");
@@ -263,21 +293,30 @@ fn component_row(address: &str, app: &str, dep: &str) -> Option<Value> {
         .and_then(|rows| rows.into_iter().find(|row| row["dep"] == dep))
 }
 
-fn wait_component(address: &str, app: &str, dep: &str, state: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Some(row) = component_row(address, app, dep) {
-            if row["state"] == state {
-                return row;
+fn wait_component(sandbox: &Sandbox, address: &str, app: &str, dep: &str, state: &str) -> Value {
+    let last = RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("component {app}/{dep} reaches {state}"),
+        Duration::from_secs(10),
+        || {
+            if let Some(row) = component_row(address, app, dep) {
+                let ready = row["state"] == state;
+                *last.borrow_mut() = row;
+                ready
+            } else {
+                false
             }
-        }
-        assert!(
-            Instant::now() < deadline,
-            "component {app}/{dep} never reached {state}; services={:?}",
-            request(address, "GET", "/api/v1/services", "", b"").body
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        },
+        || {
+            format!(
+                "last row: {}; services: {}",
+                last.borrow(),
+                request(address, "GET", "/api/v1/services", "", b"").body
+            )
+        },
+    );
+    last.into_inner()
 }
 
 fn call_capability(address: &str, name: &str, arguments: Value) -> Response {
@@ -286,66 +325,74 @@ fn call_capability(address: &str, name: &str, arguments: Value) -> Response {
     request(address, "POST", "/api/v1/call", "application/json", &body)
 }
 
-fn wait_call_contains(address: &str, name: &str, arguments: Value, needle: &str) -> Response {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let response = call_capability(address, name, arguments.clone());
-        if response.status == 200 && response.body.to_string().contains(needle) {
-            return response;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{name} never answered with {needle:?}: status {} body {}",
-            response.status,
-            response.body
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+fn wait_call_contains(
+    sandbox: &Sandbox,
+    address: &str,
+    name: &str,
+    arguments: Value,
+    needle: &str,
+) -> Response {
+    let last = RefCell::new(None);
+    wait_until_within(
+        sandbox,
+        &format!("call {name} answers with {needle:?}"),
+        Duration::from_secs(10),
+        || {
+            let response = call_capability(address, name, arguments.clone());
+            let ready = response.status == 200 && response.body.to_string().contains(needle);
+            *last.borrow_mut() = Some(response);
+            ready
+        },
+        || match last.borrow().as_ref() {
+            Some(response) => format!("status {} body {}", response.status, response.body),
+            None => "no response yet".to_string(),
+        },
+    );
+    last.into_inner().expect("call response")
 }
 
-fn wait_flow_run(address: &str, flow_id: &str) -> Value {
-    for _ in 0..2 {
-        let started = request(
-            address,
-            "POST",
-            "/api/v1/runs",
-            "application/json",
-            &serde_json::to_vec(&json!({ "flow": flow_id })).expect("run body"),
-        );
-        if started.status == 202 {
-            let run_id = started.body["run_id"].as_str().expect("run_id").to_string();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let run = request(address, "GET", &format!("/api/v1/runs/{run_id}"), "", b"");
-                assert_eq!(run.status, 200, "{:?}", run.body);
-                if run.body["status"] == "succeeded" {
-                    return run.body;
-                }
-                if run.body["status"] == "failed" || run.body["status"] == "cancelled" {
-                    return run.body;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "run never finished: {:?}",
-                    run.body
+fn wait_flow_run(sandbox: &Sandbox, address: &str, flow_id: &str) -> Value {
+    let last_start = RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("flow {flow_id} starts"),
+        Duration::from_secs(10),
+        || {
+            let started = request(
+                address,
+                "POST",
+                "/api/v1/runs",
+                "application/json",
+                &serde_json::to_vec(&json!({ "flow": flow_id })).expect("run body"),
+            );
+            *last_start.borrow_mut() = json!({"status": started.status, "body": started.body});
+            started.status == 202
+        },
+        || format!("last start: {}", last_start.borrow()),
+    );
+    let run_id = last_start.borrow()["body"]["run_id"]
+        .as_str()
+        .expect("run_id")
+        .to_string();
+    let last_run = RefCell::new(Value::Null);
+    wait_until_within(
+        sandbox,
+        &format!("flow {flow_id} run {run_id} finishes"),
+        Duration::from_secs(10),
+        || {
+            let run = request(address, "GET", &format!("/api/v1/runs/{run_id}"), "", b"");
+            let body = run.body.clone();
+            let ready = run.status == 200
+                && matches!(
+                    body["status"].as_str(),
+                    Some("succeeded" | "failed" | "cancelled")
                 );
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-        // 首次安装后组件实例可能还在 ready 过程中，短暂重试一次起跑。
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let started = request(
-        address,
-        "POST",
-        "/api/v1/runs",
-        "application/json",
-        &serde_json::to_vec(&json!({ "flow": flow_id })).expect("run body"),
+            *last_run.borrow_mut() = body;
+            ready
+        },
+        || format!("last view: {}", last_run.borrow()),
     );
-    panic!(
-        "flow {flow_id} never started: {} {}",
-        started.status, started.body
-    );
+    last_run.into_inner()
 }
 
 #[test]
@@ -406,14 +453,15 @@ fn a_fat_composite_package_installs_runs_configures_flows_and_uninstalls_cleanly
         "a component without a config schema gets no tab"
     );
 
-    let component_running = wait_component(&address, "demoapp", "dep-a", "running");
-    wait_component(&address, "demoapp", "dep-b", "running");
+    let component_running = wait_component(&sandbox, &address, "demoapp", "dep-a", "running");
+    wait_component(&sandbox, &address, "demoapp", "dep-b", "running");
     let instance = component_running["instanceId"]
         .as_str()
         .expect("instance")
         .to_string();
 
     let echoed = wait_call_contains(
+        &sandbox,
         &address,
         "demoapp.dep-a.echo",
         json!({"message": "hello"}),
@@ -421,6 +469,31 @@ fn a_fat_composite_package_installs_runs_configures_flows_and_uninstalls_cleanly
     );
     assert_eq!(echoed.status, 200, "{:?}", echoed.body);
     assert!(echoed.body.to_string().contains("message=hello"));
+
+    // 同一份聚合能力也经 MCP 暴露并路由到该应用的组件实例。
+    let listed = sandbox.mcp_stdio(json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/list",
+        "params": {"_meta": modern_meta()},
+    }));
+    let list_text = listed.to_string();
+    assert!(list_text.contains("demoapp.dep-a.echo"), "{listed}");
+    assert!(list_text.contains("demoapp.dep-b.echo"), "{listed}");
+    let called = sandbox.mcp_stdio(json!({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+            "name": "demoapp.dep-a.echo",
+            "arguments": {"message": "mcp"},
+            "_meta": modern_meta(),
+        },
+    }));
+    assert_eq!(called["result"]["isError"], false, "{called}");
+    let called_text = called.to_string();
+    assert!(called_text.contains("template-token"), "{called}");
+    assert!(called_text.contains("message=mcp"), "{called}");
 
     // 组件 UI 页面通过应用作用域令牌打开。
     let token = request(
@@ -460,6 +533,7 @@ fn a_fat_composite_package_installs_runs_configures_flows_and_uninstalls_cleanly
     );
     assert_eq!(saved.status, 200, "{:?}", saved.body);
     wait_call_contains(
+        &sandbox,
         &address,
         "demoapp.dep-a.echo",
         json!({"message": "after-config"}),
@@ -548,7 +622,7 @@ fn a_fat_composite_package_installs_runs_configures_flows_and_uninstalls_cleanly
     );
     assert_eq!(armed.status, 200, "{:?}", armed.body);
     assert_eq!(armed.body["armed"], true);
-    let run = wait_flow_run(&address, "demoapp.greet");
+    let run = wait_flow_run(&sandbox, &address, "demoapp.greet");
     assert_eq!(run["status"], "succeeded", "{run:?}");
 
     // 卸载应用：应用条目、应用 flow、组件载荷与实例一起清掉。
@@ -606,8 +680,8 @@ fn composite_reference_counting_shares_payload_and_config_instances() {
         );
         assert_eq!(installed.status, 200, "{}", installed.body);
     }
-    wait_component(&address, "appa", "dep-a", "running");
-    wait_component(&address, "appb", "dep-a", "running");
+    wait_component(&sandbox, &address, "appa", "dep-a", "running");
+    wait_component(&sandbox, &address, "appb", "dep-a", "running");
 
     // 同一安装身份只装一份共享载荷。
     let store = sandbox
@@ -627,8 +701,8 @@ fn composite_reference_counting_shares_payload_and_config_instances() {
     assert_eq!(hashes.len(), 1, "one shared payload dir expected");
 
     // 默认隔离关闭：相同配置的两个应用共用同一实例/进程。
-    let row_a = wait_component(&address, "appa", "dep-a", "running");
-    let row_b = wait_component(&address, "appb", "dep-a", "running");
+    let row_a = wait_component(&sandbox, &address, "appa", "dep-a", "running");
+    let row_b = wait_component(&sandbox, &address, "appb", "dep-a", "running");
     assert_eq!(
         row_a["instanceId"], row_b["instanceId"],
         "same config shares one component instance by default"
@@ -644,6 +718,7 @@ fn composite_reference_counting_shares_payload_and_config_instances() {
     );
     assert_eq!(saved.status, 200, "{:?}", saved.body);
     wait_call_contains(
+        &sandbox,
         &address,
         "appa.dep-a.echo",
         json!({"message": "a"}),
@@ -657,8 +732,8 @@ fn composite_reference_counting_shares_payload_and_config_instances() {
         "{:?}",
         b_call.body
     );
-    let row_a = wait_component(&address, "appa", "dep-a", "running");
-    let row_b = wait_component(&address, "appb", "dep-a", "running");
+    let row_a = wait_component(&sandbox, &address, "appa", "dep-a", "running");
+    let row_b = wait_component(&sandbox, &address, "appb", "dep-a", "running");
     assert_ne!(row_a["instanceId"], row_b["instanceId"]);
     assert_ne!(row_a["pid"], row_b["pid"]);
 
@@ -671,19 +746,23 @@ fn composite_reference_counting_shares_payload_and_config_instances() {
         br#"{"values":{"token":"same-token"}}"#,
     );
     assert_eq!(restored.status, 200, "{:?}", restored.body);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let row_a = component_row(&address, "appa", "dep-a").unwrap_or(Value::Null);
-        let row_b = component_row(&address, "appb", "dep-a").unwrap_or(Value::Null);
-        if row_a["instanceId"] == row_b["instanceId"] && row_a["state"] == "running" {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "restored config never reused the shared instance: a={row_a} b={row_b}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let last_rows = RefCell::new((Value::Null, Value::Null));
+    wait_until_within(
+        &sandbox,
+        "restored config reuses the shared instance",
+        Duration::from_secs(10),
+        || {
+            let row_a = component_row(&address, "appa", "dep-a").unwrap_or(Value::Null);
+            let row_b = component_row(&address, "appb", "dep-a").unwrap_or(Value::Null);
+            let ready = row_a["instanceId"] == row_b["instanceId"] && row_a["state"] == "running";
+            *last_rows.borrow_mut() = (row_a, row_b);
+            ready
+        },
+        || {
+            let (a, b) = &*last_rows.borrow();
+            format!("a={a} b={b}")
+        },
+    );
 
     // 独立安装同身份插件：保留顶层条目，与依赖共享安装载荷；卸载被依赖的
     // 子插件被拒绝并列出依赖它的应用。
@@ -724,6 +803,7 @@ fn composite_reference_counting_shares_payload_and_config_instances() {
         "the app's private component configs are removed on uninstall"
     );
     let b_still = wait_call_contains(
+        &sandbox,
         &address,
         "appb.dep-a.echo",
         json!({"message": "still"}),
@@ -733,8 +813,12 @@ fn composite_reference_counting_shares_payload_and_config_instances() {
     assert!(!sandbox.data.join("flows").join("appa.greet.json").exists());
     assert!(sandbox.data.join("flows").join("appb.greet.json").exists());
     assert!(store.exists());
+    let shared_config = component_row(&address, "appb", "dep-a")
+        .and_then(|row| row["configPath"].as_str().map(str::to_string))
+        .expect("shared instance config path");
 
-    // 卸载最后一个依赖者 appb：独立安装仍在，载荷继续保留，flow 删除。
+    // 卸载最后一个依赖者 appb：独立安装仍在，载荷继续保留，flow 删除，不再被
+    // 引用的共享实例停止并清理。
     let removed_b = request(
         &address,
         "DELETE",
@@ -746,6 +830,13 @@ fn composite_reference_counting_shares_payload_and_config_instances() {
     assert!(service_row(&address, "dep-a").is_some());
     assert!(!sandbox.data.join("flows").join("appb.greet.json").exists());
     assert!(store.exists());
+    wait_until_within(
+        &sandbox,
+        "the shared component instance retires after the last app uninstall",
+        Duration::from_secs(10),
+        || !Path::new(&shared_config).exists(),
+        || format!("{shared_config} still exists"),
+    );
 
     // 最后卸载独立安装：共享载荷与实例目录按引用计数清理。
     let removed_dep = request(
@@ -786,8 +877,8 @@ fn isolation_upgrade_keeps_old_payload_and_config_referenced_by_another_app() {
         );
         assert_eq!(installed.status, 200, "{}", installed.body);
     }
-    wait_component(&address, "appa", "dep-a", "running");
-    wait_component(&address, "appb", "dep-a", "running");
+    wait_component(&sandbox, &address, "appa", "dep-a", "running");
+    wait_component(&sandbox, &address, "appb", "dep-a", "running");
     let row_a = component_row(&address, "appa", "dep-a").expect("appa row");
     let row_b = component_row(&address, "appb", "dep-a").expect("appb row");
     assert_eq!(row_a["configFingerprint"], row_b["configFingerprint"]);
@@ -796,6 +887,10 @@ fn isolation_upgrade_keeps_old_payload_and_config_referenced_by_another_app() {
         "isolation=true gives each app its own instance"
     );
     assert_ne!(row_a["pid"], row_b["pid"]);
+    let initial_config = row_a["configPath"]
+        .as_str()
+        .expect("initial config path")
+        .to_string();
 
     let saved = request(
         &address,
@@ -806,11 +901,22 @@ fn isolation_upgrade_keeps_old_payload_and_config_referenced_by_another_app() {
     );
     assert_eq!(saved.status, 200, "{:?}", saved.body);
     wait_call_contains(
+        &sandbox,
         &address,
         "appa.dep-a.echo",
         json!({"message": "a"}),
         "only-a",
     );
+    wait_until_within(
+        &sandbox,
+        "the unreferenced instance of appa's old config retires",
+        Duration::from_secs(10),
+        || !Path::new(&initial_config).exists(),
+        || format!("{initial_config} still exists"),
+    );
+    let upgraded_old_config = component_row(&address, "appa", "dep-a")
+        .and_then(|row| row["configPath"].as_str().map(str::to_string))
+        .expect("appa config path before upgrade");
 
     // 升级 appa 到依赖 dep-a 2.0.0：自己的配置保留，旧 1.0.0 载荷仍被 appb
     // 引用所以保留，appb 继续运行旧版本不受影响。
@@ -822,23 +928,32 @@ fn isolation_upgrade_keeps_old_payload_and_config_referenced_by_another_app() {
         &fs::read(&app_a_v2).expect("package"),
     );
     assert_eq!(upgraded.status, 200, "{}", upgraded.body);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let row = component_row(&address, "appa", "dep-a").unwrap_or(Value::Null);
-        if row["version"] == "2.0.0" && row["state"] == "running" {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "appa never switched to 2.0.0: {row}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let last_row = RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        "appa switches to dep-a 2.0.0",
+        Duration::from_secs(10),
+        || {
+            let row = component_row(&address, "appa", "dep-a").unwrap_or(Value::Null);
+            let ready = row["version"] == "2.0.0" && row["state"] == "running";
+            *last_row.borrow_mut() = row;
+            ready
+        },
+        || format!("last row: {}", last_row.borrow()),
+    );
     wait_call_contains(
+        &sandbox,
         &address,
         "appa.dep-a.echo",
         json!({"message": "v2"}),
         "only-a",
+    );
+    wait_until_within(
+        &sandbox,
+        "the old appa component instance retires after upgrade",
+        Duration::from_secs(10),
+        || !Path::new(&upgraded_old_config).exists(),
+        || format!("{upgraded_old_config} still exists"),
     );
     let b_call = call_capability(&address, "appb.dep-a.echo", json!({"message": "b"}));
     assert_eq!(b_call.status, 200, "{:?}", b_call.body);
@@ -873,6 +988,7 @@ fn isolation_upgrade_keeps_old_payload_and_config_referenced_by_another_app() {
     assert!(store.join("1.0.0").is_dir());
     assert!(!store.join("2.0.0").exists());
     let b_still = wait_call_contains(
+        &sandbox,
         &address,
         "appb.dep-a.echo",
         json!({"message": "still"}),
@@ -908,8 +1024,9 @@ fn package_path_install_also_resolves_composite_components_and_flows() {
         String::from_utf8_lossy(&output.stderr)
     );
     let address = sandbox.wait_for_http();
-    wait_component(&address, "pathapp", "dep-a", "running");
+    wait_component(&sandbox, &address, "pathapp", "dep-a", "running");
     wait_call_contains(
+        &sandbox,
         &address,
         "pathapp.dep-a.echo",
         json!({"message": "path"}),
@@ -957,8 +1074,9 @@ fn a_preinstalled_standalone_component_is_reused_by_a_composite_install() {
         &fs::read(&app_package).expect("app"),
     );
     assert_eq!(installed.status, 200, "{}", installed.body);
-    wait_component(&address, "reuseapp", "dep-a", "running");
+    wait_component(&sandbox, &address, "reuseapp", "dep-a", "running");
     wait_call_contains(
+        &sandbox,
         &address,
         "reuseapp.dep-a.echo",
         json!({"message": "reuse"}),
@@ -977,6 +1095,7 @@ fn a_preinstalled_standalone_component_is_reused_by_a_composite_install() {
     let started = request(&address, "POST", "/api/v1/services/dep-a/start", "", b"");
     assert_eq!(started.status, 200, "{:?}", started.body);
     wait_call_contains(
+        &sandbox,
         &address,
         "dep-a.echo",
         json!({"message": "top"}),
@@ -991,6 +1110,98 @@ fn a_preinstalled_standalone_component_is_reused_by_a_composite_install() {
     );
     assert_eq!(removed.status, 200, "{:?}", removed.body);
     assert!(service_row(&address, "dep-a").is_some());
+}
+
+#[test]
+fn a_failed_upgrade_hook_rolls_back_flows_and_component_payloads() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component_v1 = fixture.bundle_component(&sandbox, "dep-a", "v1-token");
+    let component_v2 =
+        fixture.bundle_component_full(&sandbox, "dep-a", "2.0.0", "v2-token", true, true);
+    let app_v1 = fixture.bundle_app(
+        &sandbox,
+        "rollbackapp",
+        "Rollback App",
+        "1.0.0",
+        &[&component_v1],
+    );
+    let app_v2 = fixture.bundle_app_options(
+        &sandbox,
+        "rollbackapp",
+        "Rollback App",
+        "2.0.0",
+        &[&component_v2],
+        "greet",
+        "2.0.0",
+        true,
+    );
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_v1).expect("v1 package"),
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    wait_component(&sandbox, &address, "rollbackapp", "dep-a", "running");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "rollbackapp.dep-a.echo",
+        json!({"message": "v1"}),
+        "v1-token",
+    );
+    let flow_file = sandbox.data.join("flows").join("rollbackapp.greet.json");
+    let flow_before = fs::read(&flow_file).expect("v1 flow");
+    let flow_config = sandbox
+        .data
+        .join("flows")
+        .join("rollbackapp.greet.config.json");
+    assert!(flow_config.is_file());
+
+    let failed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_v2).expect("v2 package"),
+    );
+    assert_ne!(
+        failed.status, 200,
+        "failing hook must fail the upgrade: {:?}",
+        failed.body
+    );
+    let app_row = service_row(&address, "rollbackapp").expect("app row");
+    assert_eq!(app_row["version"], "1.0.0");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "rollbackapp.dep-a.echo",
+        json!({"message": "still"}),
+        "v1-token",
+    );
+    assert_eq!(fs::read(&flow_file).expect("restored flow"), flow_before);
+    assert!(flow_config.is_file());
+    let store = sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a");
+    assert!(store.join("1.0.0").is_dir());
+    assert!(
+        !store.join("2.0.0").exists(),
+        "failed upgrade must not leave the new payload"
+    );
+    assert!(!sandbox
+        .data
+        .join("plugins")
+        .join("rollbackapp")
+        .join("2.0.0")
+        .exists());
 }
 
 #[test]

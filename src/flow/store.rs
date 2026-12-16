@@ -260,7 +260,7 @@ impl FlowStore {
     }
 
     fn path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}{SUFFIX}"))
+        definition_path(&self.dir, id)
     }
 
     /// 目录里所有能解析的文档，按 id。调度器重扫定义与 [`FlowStore::catalog`]
@@ -467,6 +467,11 @@ fn entry_from(
         revision: revision(bytes),
         updated_at: modified_at(path),
     }
+}
+
+/// 一条 flow 定义在 store 目录里的文件路径；路径命名由 flow 域统一持有。
+pub(super) fn definition_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}{SUFFIX}"))
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {

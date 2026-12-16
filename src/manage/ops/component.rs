@@ -253,6 +253,24 @@ pub fn app_component_config_path(paths: &Paths, app_id: &str, dep_id: &str) -> O
     Some(app_dir.join("components").join(dep_id).join("config"))
 }
 
+/// 给某个应用/组件配置的跨进程锁文件；与普通插件配置写入同一套串行规则。
+#[cfg(feature = "http")]
+pub fn lock_app_component_config(
+    paths: &Paths,
+    app_id: &str,
+    dep_id: &str,
+) -> Result<std::fs::File, ProblemError> {
+    let path = app_component_config_path(paths, app_id, dep_id)
+        .ok_or_else(|| Problem::UnknownPlugin.error(format!("unknown app plugin: {}", app_id)))?;
+    let directory = path.parent().ok_or_else(|| {
+        Problem::Internal.error(format!("config path has no parent: {}", path.display()))
+    })?;
+    std::fs::create_dir_all(directory).map_err(|error| {
+        Problem::Internal.error(format!("create {}: {}", directory.display(), error))
+    })?;
+    crate::manage::ops::config::lock_file(&directory.join("config.lock"))
+}
+
 /// 主插件对子插件的有效配置：保存过的配置优先，否则用组件自带模板。
 pub fn effective_app_component_config(
     paths: &Paths,
@@ -284,12 +302,7 @@ pub fn write_component_config(path: &Path, data: &[u8]) -> Result<(), ProblemErr
     if std::fs::read(path).ok().as_deref() == Some(data) {
         return Ok(());
     }
-    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let temporary = directory.join(format!(
-        "config.tmp.{}.{}",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let temporary = directory.join(format!("config.tmp.{}", std::process::id()));
     std::fs::write(&temporary, data).map_err(|error| {
         Problem::Internal.error(format!("write {}: {}", temporary.display(), error))
     })?;
@@ -314,6 +327,14 @@ pub fn write_app_component_config(
 ) -> Result<(), ProblemError> {
     let path = app_component_config_path(paths, app_id, dep_id)
         .ok_or_else(|| Problem::UnknownPlugin.error(format!("unknown app plugin: {}", app_id)))?;
+    if data.len() > 1024 * 1024 {
+        return Err(Problem::TooLarge.error("config exceeds 1 MiB"));
+    }
+    if let Ok(previous) = std::fs::read(&path) {
+        let last_good = path.with_file_name("config.last-good");
+        std::fs::write(&last_good, previous)
+            .map_err(|error| Problem::Internal.error(format!("save last-good: {}", error)))?;
+    }
     write_component_config(&path, data)
 }
 

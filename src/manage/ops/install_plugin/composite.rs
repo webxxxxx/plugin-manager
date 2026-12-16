@@ -30,6 +30,18 @@ pub(super) fn installed_service(
     Ok(service)
 }
 
+/// 给安装目录写安装身份标记；没有归档哈希（内存构造的包）时跳过。
+pub(super) fn write_marker(
+    version_dir: &Path,
+    manifest: &package::Manifest,
+    archive_sha256: Option<&str>,
+) -> Result<(), ProblemError> {
+    if let Some(sha) = archive_sha256 {
+        crate::manage::ops::component::write_install_marker(version_dir, manifest, sha)?;
+    }
+    Ok(())
+}
+
 /// 一次安装里复合资源的准备/提交/回滚句柄；单插件安装是空句柄。
 pub(super) struct CompositeTxn {
     inner: Option<crate::manage::ops::component::lifecycle::CompositeInstall>,
@@ -43,7 +55,7 @@ impl CompositeTxn {
     ) -> Result<Self, InstallFailure> {
         let inner = crate::manage::ops::component::begin_package(paths, plugin_dir, package)
             .map_err(InstallFailure::Refused)?;
-        Self::create_dir(paths, plugin_dir, inner)
+        Self::create_dir(paths, plugin_dir, inner).map_err(InstallFailure::Refused)
     }
 
     pub(super) fn prepare_staged(
@@ -52,28 +64,10 @@ impl CompositeTxn {
         staged: &package::StagedPackage,
     ) -> Result<Self, ProblemError> {
         let inner = crate::manage::ops::component::begin_staged(paths, plugin_dir, staged)?;
-        Self::create_dir_staged(paths, plugin_dir, inner)
+        Self::create_dir(paths, plugin_dir, inner)
     }
 
     fn create_dir(
-        paths: &Paths,
-        plugin_dir: &Path,
-        inner: Option<crate::manage::ops::component::lifecycle::CompositeInstall>,
-    ) -> Result<Self, InstallFailure> {
-        if let Err(error) = fs::create_dir_all(plugin_dir) {
-            if let Some(tx) = inner {
-                tx.rollback(paths);
-            }
-            return Err(InstallFailure::Refused(Problem::Internal.error(format!(
-                "create {}: {}",
-                plugin_dir.display(),
-                error
-            ))));
-        }
-        Ok(CompositeTxn { inner })
-    }
-
-    fn create_dir_staged(
         paths: &Paths,
         plugin_dir: &Path,
         inner: Option<crate::manage::ops::component::lifecycle::CompositeInstall>,

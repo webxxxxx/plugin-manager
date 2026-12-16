@@ -71,6 +71,7 @@ pub fn apply_component_form(
     app: &str,
     dep: &str,
     body: &[u8],
+    guard: &dyn Fn(&[u8]) -> Result<(), ProblemError>,
 ) -> Result<usize, FormError> {
     let manifest = app_manifest(paths, app).map_err(FormError::Problem)?;
     let schema_bytes = component_schema_bytes(paths, &manifest, dep)
@@ -86,6 +87,7 @@ pub fn apply_component_form(
     if changed == 0 {
         return Ok(0);
     }
+    guard(next.as_bytes()).map_err(FormError::Problem)?;
     super::write_app_component_config(paths, app, dep, next.as_bytes())
         .map_err(FormError::Problem)?;
     Ok(changed)

@@ -55,6 +55,18 @@ impl ApiFace {
             return response;
         }
         let body = call.body();
+        let _guard = plugin::config_lock();
+        let _lock = match crate::manage::ops::component::lock_app_component_config(
+            &self.config.paths,
+            &app,
+            &dep,
+        ) {
+            Ok(lock) => lock,
+            Err(error) => return problem_error_response(&error),
+        };
+        if let Err(error) = crate::manage::ops::mcp_guard::validate(&dep, body, self.self_bind()) {
+            return problem_error_response(&error);
+        }
         if let Err(error) = crate::manage::ops::component::write_app_component_config(
             &self.config.paths,
             &app,
@@ -84,12 +96,26 @@ impl ApiFace {
         if let Err(response) = self.component_effective(&app, &dep).map(|_| ()) {
             return response;
         }
-        match crate::manage::ops::component::apply_component_form(
-            &self.config.paths,
-            &app,
-            &dep,
-            call.body(),
-        ) {
+        let result = {
+            let _guard = plugin::config_lock();
+            let _lock = match crate::manage::ops::component::lock_app_component_config(
+                &self.config.paths,
+                &app,
+                &dep,
+            ) {
+                Ok(lock) => lock,
+                Err(error) => return problem_error_response(&error),
+            };
+            let bind = self.self_bind();
+            crate::manage::ops::component::apply_component_form(
+                &self.config.paths,
+                &app,
+                &dep,
+                call.body(),
+                &|bytes| crate::manage::ops::mcp_guard::validate(&dep, bytes, bind),
+            )
+        };
+        match result {
             Ok(changed) => Response::json(200, &json!({ "saved": true, "changed": changed })),
             Err(error) => component_form_error(&dep, error),
         }
@@ -151,41 +177,5 @@ impl ApiFace {
 }
 
 fn component_form_error(dep: &str, error: crate::manage::ops::config_form::FormError) -> Response {
-    use crate::manage::ops::config_form::FormError;
-    match error {
-        FormError::NoConfig => error_response(
-            404,
-            "not_found",
-            &format!("component {} has no config", dep),
-        ),
-        FormError::NoSchema => error_response(
-            404,
-            "not_found",
-            &format!("component {} has no config schema", dep),
-        ),
-        FormError::Schema(reason) => error_response(409, "conflict", &reason),
-        FormError::BadRequest { message, fields } => {
-            let fields: Vec<Value> = fields
-                .iter()
-                .map(|field| {
-                    json!({
-                        "key": field.key,
-                        "kind": field.kind,
-                        "message": field.message,
-                    })
-                })
-                .collect();
-            Response::json(
-                400,
-                &json!({
-                    "error": {
-                        "code": "bad_request",
-                        "message": message,
-                        "fields": fields,
-                    }
-                }),
-            )
-        }
-        FormError::Problem(error) => problem_error_response(&error),
-    }
+    super::config::form_error_response("component", dep, error)
 }

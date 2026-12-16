@@ -127,45 +127,12 @@ impl ApiFace {
         };
         match result {
             Ok(changed) => self.finish_save(budget, id, host_managed, previous, Some(changed)),
-            Err(FormError::NoConfig) => {
-                error_response(404, "not_found", &format!("plugin {} has no config", id))
-            }
-            Err(FormError::NoSchema) => error_response(
-                404,
-                "not_found",
-                &format!("plugin {} has no config schema", id),
-            ),
-            Err(FormError::Schema(reason)) => error_response(409, "conflict", &reason),
-            Err(FormError::BadRequest { message, fields }) => {
-                let fields: Vec<Value> = fields
-                    .iter()
-                    .map(|field| {
-                        json!({
-                            "key": field.key,
-                            "kind": field.kind,
-                            "message": field.message,
-                        })
-                    })
-                    .collect();
-                Response::json(
-                    400,
-                    &json!({
-                        "error": {
-                            "code": "bad_request",
-                            "message": message,
-                            "fields": fields,
-                        }
-                    }),
-                )
-            }
-            Err(FormError::Problem(error)) => problem_error_response(&error),
+            Err(error) => form_error_response("plugin", id, error),
         }
     }
 
-    /// The listener this host actually bound; the save-time loopback check uses
-    /// it rather than the requested bind (the no-password LAN fallback moves
-    /// the listener to loopback).
-    fn self_bind(&self) -> std::net::SocketAddr {
+    /// 本机实际绑定的监听地址；保存时的回环检查用它而不是请求里的 bind。
+    pub(super) fn self_bind(&self) -> std::net::SocketAddr {
         self.lan
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -270,6 +237,44 @@ impl ApiFace {
             return false;
         };
         crate::manage::ops::config::restore_config(&self.config.paths, id, &bytes).is_ok()
+    }
+}
+
+/// 配置表单失败在两处路由（普通插件、应用组件 tab）共用的响应映射。
+pub(super) fn form_error_response(noun: &str, id: &str, error: FormError) -> Response {
+    match error {
+        FormError::NoConfig => {
+            error_response(404, "not_found", &format!("{noun} {id} has no config"))
+        }
+        FormError::NoSchema => error_response(
+            404,
+            "not_found",
+            &format!("{noun} {id} has no config schema"),
+        ),
+        FormError::Schema(reason) => error_response(409, "conflict", &reason),
+        FormError::BadRequest { message, fields } => {
+            let fields: Vec<Value> = fields
+                .iter()
+                .map(|field| {
+                    json!({
+                        "key": field.key,
+                        "kind": field.kind,
+                        "message": field.message,
+                    })
+                })
+                .collect();
+            Response::json(
+                400,
+                &json!({
+                    "error": {
+                        "code": "bad_request",
+                        "message": message,
+                        "fields": fields,
+                    }
+                }),
+            )
+        }
+        FormError::Problem(error) => problem_error_response(&error),
     }
 }
 

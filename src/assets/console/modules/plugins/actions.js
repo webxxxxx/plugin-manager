@@ -1339,11 +1339,11 @@ function showCompositeConfigModal(app, results, activeDep) {
       candidate.button.setAttribute('aria-selected', String(on));
     });
     status.textContent = entry.statusText || '';
-    meta.hidden = Boolean(status.textContent);
+    meta.hidden = Boolean(status.textContent) || !entry.data;
     meta.textContent = entry.data
       ? ('格式 ' + (entry.data.format || '-') + (entry.controller ? ' · ' + entry.controller.fieldCount() + ' 个字段' : ''))
       : '';
-    save.disabled = !entry.controller || entry.data.available !== true;
+    save.disabled = !entry.controller || !entry.data || entry.data.available !== true;
   }
   function rememberStatus(entry, text) {
     entry.statusText = text || '';

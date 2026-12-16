@@ -113,8 +113,8 @@ impl Supervisor {
                 Status::of(&meta.service)
             };
             let manifest = &binding.install.manifest;
-            let has_schema =
-                crate::manage::model::config_schema::schema_path(manifest, |candidate| {
+            let has_schema = app.config_tabs.iter().any(|tab| tab.dep == binding.dep_id)
+                || crate::manage::model::config_schema::schema_path(manifest, |candidate| {
                     binding.install.dir.join(candidate).is_file()
                 })
                 .is_some();

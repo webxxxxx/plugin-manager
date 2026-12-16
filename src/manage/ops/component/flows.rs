@@ -1,13 +1,10 @@
-//! 应用自带 flow 的落盘与归属（#955）。
+//! 应用自带 flow 的归属查询与 manifest 形状读取（#955）。
 //!
-//! 包内 flow 以 `<app>.<flow>` 为内部 id 写进 flow store 目录；归属从已安装
-//! 复合应用包的 manifest 现场投影，不另外维护一份会漂移的索引。这里只做
-//! 文件读写与归属查询，安装事务的备份/回滚由 `lifecycle` 管。
+//! flow store 的写入/删除/旁路配置由 flow 域持有（`flow::app`）；这里只读取
+//! 已安装应用的 manifest 与 flow 文件名，供编排页分组、只读判定与升级/卸载
+//! 清理提供输入。
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 
@@ -23,15 +20,6 @@ pub struct AppFlowOwner {
     pub app: String,
     pub app_name: String,
     pub flow_name: String,
-}
-
-/// 一条应用 flow 的定义文件与旁路配置路径。
-pub fn flow_path(paths: &Paths, id: &str) -> PathBuf {
-    paths.flows_dir.join(format!("{id}.json"))
-}
-
-pub fn config_path(paths: &Paths, id: &str) -> PathBuf {
-    paths.flows_dir.join(format!("{id}.config.json"))
 }
 
 /// 从 manifest 的 `flows[]` 提取 `(内部 id, 文档)`；只做形状检查，完整校验在
@@ -57,38 +45,6 @@ pub fn manifest_flows(
         flows.push((id.to_string(), value.clone()));
     }
     Ok(flows)
-}
-
-/// 安装事务写入一份 flow 定义（先写同目录临时文件再原子替换）。
-pub fn write_flow(paths: &Paths, id: &str, value: &Value) -> Result<(), ProblemError> {
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| Problem::Internal.error(format!("encode flow {id}: {error}")))?;
-    write_atomic(&flow_path(paths, id), &bytes)
-}
-
-/// 安装事务给新 flow 写默认旁路配置：触发器默认不启用。已有配置保留。
-pub fn write_default_config(paths: &Paths, id: &str) -> Result<(), ProblemError> {
-    let bytes = serde_json::to_vec_pretty(&serde_json::json!({ "triggers_armed": false }))
-        .map_err(|error| Problem::Internal.error(format!("encode flow config {id}: {error}")))?;
-    write_atomic(&config_path(paths, id), &bytes)
-}
-
-/// 删除一条 flow 的定义与旁路配置；不存在的文件不算错误。
-pub fn remove_flow(paths: &Paths, id: &str) -> Result<(), ProblemError> {
-    for path in [flow_path(paths, id), config_path(paths, id)] {
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(Problem::Internal.error(format!(
-                    "remove {}: {}",
-                    path.display(),
-                    error
-                )))
-            }
-        }
-    }
-    Ok(())
 }
 
 /// 已安装复合应用包声明的全部 flow 归属。按文件扫描（坏清单跳过，不让一条
@@ -130,27 +86,4 @@ pub fn app_flow_owners(paths: &Paths) -> BTreeMap<String, AppFlowOwner> {
         }
     }
     owners
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ProblemError> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(dir)
-        .map_err(|error| Problem::Internal.error(format!("create {}: {}", dir.display(), error)))?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("flow.json");
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let temporary = dir.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = fs::write(&temporary, bytes)
-        .and_then(|_| fs::rename(&temporary, path))
-        .map_err(|error| Problem::Internal.error(format!("write {}: {}", path.display(), error)));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
 }

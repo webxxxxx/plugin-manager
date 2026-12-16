@@ -16,12 +16,17 @@ use crate::platform::paths::Paths;
 pub fn lock_config(paths: &Paths, id: &str) -> Result<fs::File, ProblemError> {
     let directory = package_dir(paths, id)
         .ok_or_else(|| Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)))?;
-    let path = directory.join("config.lock");
+    lock_file(&directory.join("config.lock"))
+}
+
+/// Open and exclusively lock a config lock file (Unix `flock`; Windows relies
+/// on the in-process mutex plus open handle).
+pub(crate) fn lock_file(path: &Path) -> Result<fs::File, ProblemError> {
     let file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(&path)
+        .open(path)
         .map_err(|error| Problem::Internal.error(format!("open {}: {}", path.display(), error)))?;
     #[cfg(unix)]
     {

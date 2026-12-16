@@ -162,6 +162,11 @@ pub(super) fn install_replace(
                 interpreter,
             )?;
             run_post_install(package, id, &version_dir, hooks)?;
+            write_marker(
+                &version_dir,
+                &package.manifest,
+                package.archive_sha256.as_deref(),
+            )?;
             Ok(service)
         });
 
@@ -222,6 +227,7 @@ pub(super) fn install_replace_staged(
     hooks: &mut dyn Hooks,
 ) -> Result<Service, ProblemError> {
     let manifest = staged.manifest.clone();
+    let archive_sha = staged.archive_sha256.clone();
     // The pointer is read next to the tree this install writes, not through the
     // plugin root index: a core lives in `data/cores` (ADR-0050).
     let old_version =
@@ -234,6 +240,7 @@ pub(super) fn install_replace_staged(
         let service =
             installed_service(paths, limits, &version_dir, &manifest, enabled, interpreter)?;
         run_post_install_manifest(&manifest, id, &version_dir, hooks)?;
+        write_marker(&version_dir, &manifest, archive_sha.as_deref())?;
         Ok(service)
     })();
     match result {
