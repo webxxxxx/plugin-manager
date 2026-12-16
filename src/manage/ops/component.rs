@@ -2,11 +2,13 @@
 //!
 //! 这里只读盘、只构造纯值；进程与实例由 `supervise` 的组件运行时监督。
 
+pub(crate) mod download;
 pub(crate) mod flows;
 #[cfg(feature = "http")]
 mod forms;
 pub(crate) mod lifecycle;
 mod payload;
+pub(crate) mod store;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -58,12 +60,15 @@ pub struct ComponentCatalog {
     pub apps: BTreeMap<String, ComponentApp>,
 }
 
+#[cfg(feature = "http")]
+pub(crate) use download::download_thin_components;
+pub(crate) use download::{ComponentDownloader, ComponentFetch};
 #[cfg(feature = "flow")]
 pub(crate) use flows::app_flow_owners;
 #[cfg(feature = "http")]
 pub(crate) use forms::{apply_component_form, read_component_form};
 pub(crate) use lifecycle::{
-    begin_package, begin_staged, cleanup_uninstalled, standalone_dependents,
+    begin_package_with, begin_staged_with, cleanup_uninstalled, standalone_dependents,
 };
 use payload::resolve_component;
 pub use payload::write_install_marker;

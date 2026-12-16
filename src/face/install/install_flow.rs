@@ -87,6 +87,7 @@ impl InstallFlow {
         match install_staged(
             config,
             &root,
+            &staged.manifest,
             &id,
             &version,
             &self.strategy,

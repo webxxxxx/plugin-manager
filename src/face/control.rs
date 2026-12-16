@@ -150,6 +150,19 @@ pub struct Install {
     pub root: Option<String>,
     /// The install domain (ADR-0050); a manifest cannot name it.
     pub domain: Domain,
+    /// 精简应用包在宿主临时目录里已下载好的组件 `.spk`（#956）。上传面在
+    /// 调用本方法前完成 store 下载，并把这些路径随请求交给 daemon。
+    pub components: Vec<ComponentPackage>,
+}
+
+/// 一个已下载到宿主临时目录的组件包。
+#[derive(Debug, Clone)]
+pub struct ComponentPackage {
+    pub id: String,
+    pub version: String,
+    pub platform: String,
+    pub sha256: String,
+    pub path: String,
 }
 
 /// A parsed tools/call / registry.call.
@@ -518,6 +531,7 @@ fn install(id: Option<Value>, params: &Value, staged: bool) -> Result<Install, r
             Problem::Invalid,
         ));
     }
+    let components = parse_component_packages(id.clone(), params)?;
     Ok(Install {
         path,
         strategy,
@@ -529,7 +543,57 @@ fn install(id: Option<Value>, params: &Value, staged: bool) -> Result<Install, r
             .and_then(Value::as_str)
             .map(str::to_string),
         domain,
+        components,
     })
+}
+
+fn parse_component_packages(
+    id: Option<Value>,
+    params: &Value,
+) -> Result<Vec<ComponentPackage>, rpc::Response> {
+    let items = match params.get("components") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => {
+            return Err(problem(
+                id,
+                -32006,
+                "components must be an array",
+                Problem::Invalid,
+            ))
+        }
+    };
+    let mut components = Vec::with_capacity(items.len());
+    for item in items {
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let (Some(id_value), Some(version), Some(platform), Some(sha256), Some(path)) = (
+            text("id"),
+            text("version"),
+            text("platform"),
+            text("sha256"),
+            text("path"),
+        ) else {
+            return Err(problem(
+                id,
+                -32006,
+                "each component requires id, version, platform, sha256 and path",
+                Problem::Invalid,
+            ));
+        };
+        components.push(ComponentPackage {
+            id: id_value,
+            version,
+            platform,
+            sha256,
+            path,
+        });
+    }
+    Ok(components)
 }
 
 #[allow(clippy::result_large_err)] // The response is the wire value, not an allocation per request.

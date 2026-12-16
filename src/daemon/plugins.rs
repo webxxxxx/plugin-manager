@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -233,7 +234,17 @@ impl Daemon {
             return self.commit_routed_core(staged, install, call, clock);
         }
         let host_interpreter = plugin::prepare_staged(&staged, allow_hooks)?;
-        self.commit_staged_install(staged, host_interpreter, &install, call, clock)
+        let mut resolver = PreloadedComponents {
+            packages: preloaded_components(&self.config.paths, &install.components)?,
+        };
+        self.commit_staged_install(
+            staged,
+            host_interpreter,
+            &install,
+            call,
+            clock,
+            &mut resolver,
+        )
     }
 
     /// Commit a staged package that routed into the core domain.
@@ -325,6 +336,7 @@ impl Daemon {
         install: &control::Install,
         call: CallId,
         clock: &Clock,
+        downloader: &mut dyn crate::manage::ops::component::ComponentDownloader,
     ) -> Result<Status, ProblemError> {
         let id = staged.manifest.id().to_string();
         let version = staged.manifest.version.clone();
@@ -349,7 +361,7 @@ impl Daemon {
                 &self.config.limits,
                 &mut poll,
             );
-            plugin::install_staged(
+            plugin::install_staged_with(
                 &self.config.paths,
                 &self.config.limits,
                 staged,
@@ -357,6 +369,8 @@ impl Daemon {
                 install.allow_hooks,
                 host_interpreter,
                 &mut hooks,
+                Some(downloader),
+                self.config.settings.allow_insecure_install,
             )?
         };
         self.finish_install(
@@ -389,6 +403,62 @@ impl Daemon {
 }
 
 /// 纯 I/O：读一个插件当前生效的配置文本。宿主阻塞池直接调它（#551）。
+/// 上传面预先下载到宿主临时目录的组件路径；只接受 temp_dir 里的文件。
+fn preloaded_components(
+    paths: &Paths,
+    components: &[control::ComponentPackage],
+) -> Result<BTreeMap<crate::manage::model::component::ComponentIdentity, PathBuf>, ProblemError> {
+    let temp = paths
+        .temp_dir
+        .canonicalize()
+        .unwrap_or_else(|_| paths.temp_dir.clone());
+    let mut map = BTreeMap::new();
+    for component in components {
+        let identity = crate::manage::model::component::ComponentIdentity {
+            id: component.id.clone(),
+            version: component.version.clone(),
+            platform: component.platform.clone(),
+            sha256: component.sha256.clone(),
+        };
+        identity.validate()?;
+        let path = PathBuf::from(&component.path)
+            .canonicalize()
+            .map_err(|error| {
+                Problem::MissingDependency.error(format!(
+                    "downloaded component {} {} path {}: {}",
+                    component.id, component.version, component.path, error
+                ))
+            })?;
+        if !path.starts_with(&temp) {
+            return Err(Problem::Invalid.error(format!(
+                "downloaded component {} {} is outside host temp",
+                component.id, component.version
+            )));
+        }
+        map.insert(identity, path);
+    }
+    Ok(map)
+}
+
+struct PreloadedComponents {
+    packages: BTreeMap<crate::manage::model::component::ComponentIdentity, PathBuf>,
+}
+
+impl crate::manage::ops::component::ComponentDownloader for PreloadedComponents {
+    fn download(
+        &mut self,
+        reference: &crate::manage::model::component::ComponentRef,
+    ) -> Result<PathBuf, ProblemError> {
+        let identity = crate::manage::model::component::ComponentIdentity::from_ref(reference);
+        self.packages.get(&identity).cloned().ok_or_else(|| {
+            Problem::MissingDependency.error(format!(
+                "component {} {} was not downloaded by the uploader",
+                reference.id, reference.version
+            ))
+        })
+    }
+}
+
 pub(super) fn read_config_text(config: &Config, id: &str) -> Result<Value, ProblemError> {
     let Some(path) = plugin::active_config(&config.paths, id) else {
         return Err(Problem::UnknownPlugin.error(format!("plugin {} has no config", id)));
@@ -520,7 +590,37 @@ fn temp_entry(temp: &Path, source: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::install_log_line;
+    use super::{install_log_line, preloaded_components};
+    use crate::face::control;
+    use crate::platform::paths::Paths;
+    use crate::platform::test_support::TempDir;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn preloaded_components_accept_only_host_temp_packages() {
+        let root = TempDir::new();
+        let paths = Paths::under(&root.path().join("data"));
+        fs::create_dir_all(&paths.temp_dir).expect("create temp dir");
+        let sha256 = "a".repeat(64);
+        let outside = root.path().join("outside.spk");
+        fs::write(&outside, b"outside").expect("write outside");
+        let package = |path: &Path| control::ComponentPackage {
+            id: "dep-a".to_string(),
+            version: "1.0.0".to_string(),
+            platform: crate::platform::target().to_string(),
+            sha256: sha256.clone(),
+            path: path.display().to_string(),
+        };
+        let error = preloaded_components(&paths, &[package(&outside)])
+            .expect_err("outside path must be refused");
+        assert!(error.detail().contains("outside host temp"), "{error}");
+
+        let inside = paths.temp_dir.join("dep-a.spk");
+        fs::write(&inside, b"inside").expect("write inside");
+        let map = preloaded_components(&paths, &[package(&inside)]).expect("inside path");
+        assert_eq!(map.len(), 1);
+    }
 
     #[test]
     fn the_install_log_line_pins_every_running_and_signature_combination() {

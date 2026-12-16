@@ -44,12 +44,47 @@ pub(crate) use upload::{exchange_with_gate, PackageTarget, PackageUploadStream};
 fn install_staged(
     config: &Config,
     root: &Path,
+    manifest: &crate::manage::Manifest,
     id: &str,
     version: &str,
     strategy: &str,
     allow_hooks: bool,
     budget: &CallBudget,
 ) -> Result<Value, Vec<u8>> {
+    let cancelled = || {
+        budget
+            .cancel
+            .as_ref()
+            .is_some_and(crate::server::http::CancelToken::is_cancelled)
+            || budget
+                .deadline
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    };
+    let downloaded = match crate::manage::ops::component::download_thin_components(
+        config,
+        manifest,
+        root,
+        allow_hooks,
+        &cancelled,
+    ) {
+        Ok(downloaded) => downloaded,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(root);
+            return Err(support::problem_response(&error));
+        }
+    };
+    let components: Vec<Value> = downloaded
+        .iter()
+        .map(|(reference, path)| {
+            json!({
+                "id": reference.id,
+                "version": reference.version,
+                "platform": reference.platform,
+                "sha256": reference.sha256,
+                "path": path.to_string_lossy(),
+            })
+        })
+        .collect();
     support::rpc(
         config.paths.control_dir(),
         "plugin.install_staged",
@@ -59,6 +94,7 @@ fn install_staged(
             "version": version,
             "strategy": strategy,
             "allowHooks": allow_hooks,
+            "components": components,
         }),
         budget,
     )

@@ -1,6 +1,7 @@
 //! #955 复合应用包的完整安装/卸载、配置 tabs、应用 flow 与引用计数回归。
 #![cfg(feature = "http")]
 
+use super::support::target;
 use super::*;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -112,6 +113,53 @@ impl BundleFixture {
         with_schema: bool,
         with_ui: bool,
     ) -> PathBuf {
+        let out = sandbox.root.join(format!("{id}-{version}.spk"));
+        self.bundle_component_signed(
+            sandbox,
+            id,
+            version,
+            token,
+            with_schema,
+            with_ui,
+            Some(&self.key_path),
+            &out,
+        )
+    }
+
+    fn bundle_component_unsigned(
+        &self,
+        sandbox: &Sandbox,
+        id: &str,
+        version: &str,
+        token: &str,
+        with_schema: bool,
+        with_ui: bool,
+    ) -> PathBuf {
+        let out = sandbox.root.join(format!("{id}-{version}-unsigned.spk"));
+        self.bundle_component_signed(
+            sandbox,
+            id,
+            version,
+            token,
+            with_schema,
+            with_ui,
+            None,
+            &out,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bundle_component_signed(
+        &self,
+        sandbox: &Sandbox,
+        id: &str,
+        version: &str,
+        token: &str,
+        with_schema: bool,
+        with_ui: bool,
+        key_path: Option<&Path>,
+        out: &Path,
+    ) -> PathBuf {
         let dir = sandbox.root.join(format!("component-{id}-{version}"));
         let (name, data) = protocol_agent();
         let exec_path = format!("payload/bin/{name}");
@@ -151,27 +199,25 @@ impl BundleFixture {
             &dir.join("manifest.json"),
             &serde_json::to_vec_pretty(&manifest).expect("manifest"),
         );
-        let out = sandbox.root.join(format!("{id}-{version}.spk"));
-        let output = run_plugin(
-            sandbox,
-            &[
-                "bundle",
-                dir.to_str().expect("dir"),
-                "--key",
-                self.key_path.to_str().expect("key"),
-                "--key-id",
-                "test",
-                "-o",
-                out.to_str().expect("out"),
-            ],
-        );
+        let mut args = vec![
+            "bundle",
+            dir.to_str().expect("dir"),
+            "-o",
+            out.to_str().expect("out"),
+        ];
+        if let Some(key_path) = key_path {
+            args.extend(["--key", key_path.to_str().expect("key"), "--key-id", "test"]);
+        } else {
+            args.push("--unsigned");
+        }
+        let output = run_plugin(sandbox, &args);
         assert_eq!(
             output.status.code(),
             Some(0),
             "bundle {id}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        out
+        out.to_path_buf()
     }
 
     fn bundle_app(
@@ -187,6 +233,19 @@ impl BundleFixture {
         )
     }
 
+    fn bundle_app_thin(
+        &self,
+        sandbox: &Sandbox,
+        app: &str,
+        app_name: &str,
+        version: &str,
+        components: &[&Path],
+    ) -> PathBuf {
+        self.bundle_app_full(
+            sandbox, app, app_name, version, components, "greet", "1.0.0", false, false,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn bundle_app_options(
         &self,
@@ -198,6 +257,32 @@ impl BundleFixture {
         flow_name: &str,
         flow_version: &str,
         fail_hook: bool,
+    ) -> PathBuf {
+        self.bundle_app_full(
+            sandbox,
+            app,
+            app_name,
+            version,
+            components,
+            flow_name,
+            flow_version,
+            fail_hook,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bundle_app_full(
+        &self,
+        sandbox: &Sandbox,
+        app: &str,
+        app_name: &str,
+        version: &str,
+        components: &[&Path],
+        flow_name: &str,
+        flow_version: &str,
+        fail_hook: bool,
+        fat: bool,
     ) -> PathBuf {
         let dir = sandbox.root.join(format!("app-{app}-{version}"));
         let mut manifest = json!({
@@ -253,21 +338,24 @@ impl BundleFixture {
             fs::copy(component, dir.join(format!("components/dep-{index}.spk")))
                 .expect("copy component");
         }
-        let out = sandbox.root.join(format!("{app}-{version}-fat.spk"));
-        let output = run_plugin(
-            sandbox,
-            &[
-                "bundle",
-                dir.to_str().expect("dir"),
-                "--key",
-                self.key_path.to_str().expect("key"),
-                "--key-id",
-                "test",
-                "--fat",
-                "-o",
-                out.to_str().expect("out"),
-            ],
-        );
+        let out = sandbox.root.join(format!(
+            "{app}-{version}-{}.spk",
+            if fat { "fat" } else { "thin" }
+        ));
+        let mut args = vec![
+            "bundle",
+            dir.to_str().expect("dir"),
+            "--key",
+            self.key_path.to_str().expect("key"),
+            "--key-id",
+            "test",
+            "-o",
+            out.to_str().expect("out"),
+        ];
+        if fat {
+            args.insert(6, "--fat");
+        }
+        let output = run_plugin(sandbox, &args);
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -276,6 +364,261 @@ impl BundleFixture {
         );
         out
     }
+
+    fn install_store(&self, sandbox: &Sandbox, address: &str) {
+        let feed = sandbox.root.join("store-feed");
+        let log = sandbox.root.join("store-downloads.log");
+        fs::create_dir_all(&feed).expect("store feed");
+        let (name, agent, interpreter) = store_agent(&feed, &log);
+        let exec = format!("payload/bin/{name}");
+        let files = vec![(exec.clone(), agent, 0o755)];
+        let manifest = json!({
+            "schema": 1,
+            "id": "store",
+            "name": "store",
+            "version": "1.0.0",
+            "desc": "thin component feed fixture",
+            "platform": target(),
+            "protocol": 2,
+            "exec": {"path": exec, "args": [], "ready": "notify"},
+            "interpreter": interpreter,
+            "capabilities": [
+                {"name": "download", "desc": "", "inputSchema": {"type": "object"}},
+                {"name": "download_status", "desc": "", "inputSchema": {"type": "object"}},
+                {"name": "download_cancel", "desc": "", "inputSchema": {"type": "object"}}
+            ]
+        });
+        let key = SigningKey::from_bytes(&[58u8; 32]);
+        let package = signed_package(&key, manifest, &files);
+        let installed = request(
+            address,
+            "POST",
+            "/api/v1/plugins",
+            "application/octet-stream",
+            &package,
+        );
+        assert_eq!(installed.status, 200, "{:?}", installed.body);
+    }
+}
+
+fn store_agent(feed: &Path, log: &Path) -> (&'static str, Vec<u8>, Value) {
+    let delay = feed
+        .parent()
+        .map(|root| root.join("store-delay-ms"))
+        .unwrap_or_else(|| PathBuf::from("store-delay-ms"));
+    if cfg!(windows) {
+        let script = r#"$ErrorActionPreference = 'Stop'
+$in = [Console]::OpenStandardInput()
+$out = [Console]::OpenStandardOutput()
+$incoming = Join-Path $env:SVCD_TEMP_DIR 'incoming'
+[IO.Directory]::CreateDirectory($incoming) | Out-Null
+$feed = '<FEED>'
+$log = '<LOG>'
+$delay = '<DELAY>'
+$current = $null
+$currentJob = '{"phase":"error","message":"no download"}'
+$len = [byte[]]::new(4)
+while ($true) {
+  $got = 0
+  while ($got -lt 4) {
+    $r = $in.Read($len, $got, 4 - $got)
+    if ($r -le 0) { exit 0 }
+    $got += $r
+  }
+  $n = ([uint32]$len[0] -shl 24) -bor ([uint32]$len[1] -shl 16) -bor ([uint32]$len[2] -shl 8) -bor [uint32]$len[3]
+  $body = New-Object byte[] $n
+  $got = 0
+  while ($got -lt $n) {
+    $r = $in.Read($body, $got, $n - $got)
+    if ($r -le 0) { exit 0 }
+    $got += $r
+  }
+  $text = [Text.Encoding]::UTF8.GetString($body)
+  $msg = $text | ConvertFrom-Json
+  $id = 1
+  if ($null -ne $msg.id) { $id = $msg.id }
+  $tool = ''
+  if ($msg.params -and $msg.params.name) { $tool = ('' + $msg.params.name).Split('.')[-1] }
+  $args = $null
+  if ($msg.params -and $msg.params.arguments) { $args = $msg.params.arguments }
+  $result = '{"content":[{"type":"text","text":"ok"}],"isError":false}'
+  if ($tool -eq 'download') {
+    [IO.File]::AppendAllText($log, ($args | ConvertTo-Json -Compress -Depth 8) + "`n")
+    $name = '' + $args.name
+    $version = '' + $args.version
+    $source = Join-Path $feed ($name + '-' + $version + '.spk')
+    if (-not (Test-Path -LiteralPath $source)) {
+      $message = 'package ' + $name + ' ' + $version + ' for ' + ('' + $args.platform) + ' not found'
+      $result = '{"content":[{"type":"text","text":"' + $message + '"}],"isError":true}'
+    } else {
+      if (Test-Path -LiteralPath $delay) {
+        $ms = [int](([IO.File]::ReadAllText($delay)).Trim())
+        if ($ms -gt 0) { Start-Sleep -Milliseconds $ms }
+      }
+      $dest = Join-Path $incoming ($name + '-' + $version + '.spk')
+      Copy-Item -LiteralPath $source -Destination $dest -Force
+      $path = $dest.Replace('\', '/')
+      $size = (Get-Item -LiteralPath $dest).Length
+      $current = $path
+      $currentJob = '{"phase":"ready","downloaded":' + $size + ',"total":' + $size + ',"message":"ready","done":true,"ok":true,"path":"' + $path + '"}'
+      $payload = '{"job":' + $currentJob + ',"path":"' + $path + '"}'
+      $escaped = $payload.Replace('"', '\"')
+      $result = '{"content":[{"type":"text","text":"' + $escaped + '"}],"isError":false}'
+    }
+  } elseif ($tool -eq 'download_status') {
+    $payload = '{"job":' + $currentJob + '}'
+    if ($null -ne $current) { $payload = '{"job":' + $currentJob + ',"path":"' + $current + '"}' }
+    $escaped = $payload.Replace('"', '\"')
+    $result = '{"content":[{"type":"text","text":"' + $escaped + '"}],"isError":false}'
+  } elseif ($tool -eq 'download_cancel') {
+    $current = $null
+    $currentJob = '{"phase":"error","message":"cancelled"}'
+    $result = '{"ok":true}'
+  }
+  $reply = [Text.Encoding]::UTF8.GetBytes('{"jsonrpc":"2.0","id":' + $id + ',"result":' + $result + '}')
+  $head = [byte[]]@((($reply.Length -shr 24) -band 255), (($reply.Length -shr 16) -band 255), (($reply.Length -shr 8) -band 255), ($reply.Length -band 255))
+  $out.Write($head, 0, 4)
+  $out.Write($reply, 0, $reply.Length)
+  $out.Flush()
+}
+"#;
+        let script = script
+            .replace("<FEED>", &feed.display().to_string().replace('\\', "/"))
+            .replace("<LOG>", &log.display().to_string().replace('\\', "/"))
+            .replace("<DELAY>", &delay.display().to_string().replace('\\', "/"));
+        (
+            "agent.ps1",
+            script.into_bytes(),
+            json!({"name": "powershell", "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]}),
+        )
+    } else {
+        let script = r#"#!/usr/bin/env python3
+import json, os, shutil, struct, sys, time
+
+FEED = '<FEED>'
+LOG = '<LOG>'
+DELAY = '<DELAY>'
+
+def main():
+    state = {"path": None, "job": {"phase": "error", "message": "no download"}}
+    incoming = os.path.join(os.environ["SVCD_TEMP_DIR"], "incoming")
+    os.makedirs(incoming, exist_ok=True)
+    inp, out = sys.stdin.buffer, sys.stdout.buffer
+    while True:
+        head = inp.read(4)
+        if len(head) < 4:
+            break
+        size = struct.unpack(">I", head)[0]
+        body = inp.read(size)
+        if len(body) < size:
+            break
+        try:
+            message = json.loads(body)
+        except ValueError:
+            continue
+        params = message.get("params") or {}
+        tool = (params.get("name") or "").rsplit(".", 1)[-1]
+        args = params.get("arguments") or {}
+        result = {"content": [{"type": "text", "text": "ok"}], "isError": False}
+        if tool == "download":
+            with open(LOG, "a", encoding="utf-8") as log:
+                log.write(json.dumps(args, sort_keys=True) + "\n")
+            name = str(args.get("name", ""))
+            version = str(args.get("version", ""))
+            source = os.path.join(FEED, f"{name}-{version}.spk")
+            if not os.path.isfile(source):
+                result = {
+                    "content": [{
+                        "type": "text",
+                        "text": f"package {name} {version} for {args.get('platform', '')} not found",
+                    }],
+                    "isError": True,
+                }
+            else:
+                if os.path.isfile(DELAY):
+                    delay = int(open(DELAY, encoding="utf-8").read().strip())
+                    if delay > 0:
+                        time.sleep(delay / 1000.0)
+                dest = os.path.join(incoming, f"{name}-{version}.spk")
+                shutil.copyfile(source, dest)
+                size = os.path.getsize(dest)
+                state["path"] = dest
+                state["job"] = {
+                    "phase": "ready", "downloaded": size, "total": size,
+                    "message": "ready", "done": True, "ok": True, "path": dest,
+                }
+                payload = {"job": state["job"], "path": dest}
+                result = {
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "isError": False,
+                }
+        elif tool == "download_status":
+            payload = {"job": state["job"]}
+            if state["path"]:
+                payload["path"] = state["path"]
+            result = {
+                "content": [{"type": "text", "text": json.dumps(payload)}],
+                "isError": False,
+            }
+        elif tool == "download_cancel":
+            state["path"] = None
+            state["job"] = {"phase": "error", "message": "cancelled"}
+            result = {"ok": True}
+        reply = json.dumps({"jsonrpc": "2.0", "id": message.get("id", 1), "result": result}).encode()
+        out.write(struct.pack(">I", len(reply)))
+        out.write(reply)
+        out.flush()
+
+main()
+"#;
+        let script = script
+            .replace("<FEED>", &feed.display().to_string())
+            .replace("<LOG>", &log.display().to_string())
+            .replace("<DELAY>", &delay.display().to_string());
+        (
+            "agent.py",
+            script.into_bytes(),
+            json!({"name": "python3", "version": ">=3.8"}),
+        )
+    }
+}
+
+fn feed_component(sandbox: &Sandbox, id: &str, version: &str, package: &Path) -> PathBuf {
+    let feed = sandbox.root.join("store-feed");
+    fs::create_dir_all(&feed).expect("store feed");
+    let target = feed.join(format!("{id}-{version}.spk"));
+    fs::copy(package, &target).expect("feed component");
+    target
+}
+
+fn store_downloads(sandbox: &Sandbox) -> Vec<Value> {
+    let log = sandbox.root.join("store-downloads.log");
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("download request json"))
+        .collect()
+}
+
+fn no_temp_spk(sandbox: &Sandbox) -> bool {
+    fn walk(dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if !walk(&path) {
+                    return false;
+                }
+            } else if path.extension().is_some_and(|extension| extension == "spk") {
+                return false;
+            }
+        }
+        true
+    }
+    walk(&sandbox.data.join("temp"))
 }
 
 fn service_row(address: &str, id: &str) -> Option<Value> {
@@ -1248,4 +1591,783 @@ fn a_conflicting_app_flow_rolls_back_payloads_and_leaves_no_partial_install() {
             .exists(),
         "newly installed component payload is rolled back"
     );
+}
+
+#[test]
+fn a_thin_composite_package_downloads_components_from_store() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "thin-token");
+    let dep_b = fixture.bundle_component_full(&sandbox, "dep-b", "1.0.0", "", false, false);
+    let app_package = fixture.bundle_app_thin(
+        &sandbox,
+        "thinapp",
+        "Thin App",
+        "1.0.0",
+        &[&component, &dep_b],
+    );
+    feed_component(&sandbox, "dep-a", "1.0.0", &component);
+    feed_component(&sandbox, "dep-b", "1.0.0", &dep_b);
+
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("thin app"),
+    );
+    assert_eq!(installed.status, 200, "{:?}", installed.body);
+    assert!(service_row(&address, "thinapp").is_some());
+    assert!(service_row(&address, "dep-a").is_none());
+    wait_component(&sandbox, &address, "thinapp", "dep-a", "running");
+    wait_component(&sandbox, &address, "thinapp", "dep-b", "running");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "thinapp.dep-a.echo",
+        json!({"message": "thin"}),
+        "thin-token",
+    );
+    assert!(sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .join("1.0.0")
+        .is_dir());
+    assert!(sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-b")
+        .join("1.0.0")
+        .is_dir());
+    let downloads = store_downloads(&sandbox);
+    assert_eq!(
+        downloads.len(),
+        2,
+        "each missing component is downloaded once: {downloads:?}"
+    );
+    let dep_a = downloads
+        .iter()
+        .find(|request| request["name"] == "dep-a")
+        .expect("dep-a download request");
+    assert_eq!(dep_a["kind"], "plugin");
+    assert_eq!(dep_a["version"], "1.0.0");
+    assert_eq!(dep_a["platform"], target());
+    assert_eq!(dep_a["device"], "");
+    assert!(sandbox
+        .data
+        .join("flows")
+        .join("thinapp.greet.json")
+        .is_file());
+    let flows = request(&address, "GET", "/api/v1/flows", "", b"");
+    assert_eq!(flows.status, 200, "{:?}", flows.body);
+    let flow = flows
+        .body
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == "thinapp.greet"))
+        .cloned()
+        .expect("thin app flow");
+    assert_eq!(flow["readOnly"], true);
+    let form = request(
+        &address,
+        "GET",
+        "/api/v1/apps/thinapp/components/dep-a/config/form",
+        "",
+        b"",
+    );
+    assert_eq!(form.status, 200, "{:?}", form.body);
+    assert_eq!(form.body["available"], true);
+}
+
+#[test]
+fn thin_package_cli_install_downloads_components_through_the_worker() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "cli-token");
+    let app_package =
+        fixture.bundle_app_thin(&sandbox, "cliapp", "CLI App", "1.0.0", &[&component]);
+    feed_component(&sandbox, "dep-a", "1.0.0", &component);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+
+    let output = run_plugin(&sandbox, &["install", app_package.to_str().expect("utf8")]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "install: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let address = sandbox.wait_for_http();
+    wait_component(&sandbox, &address, "cliapp", "dep-a", "running");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "cliapp.dep-a.echo",
+        json!({"message": "cli"}),
+        "cli-token",
+    );
+    assert_eq!(store_downloads(&sandbox).len(), 1);
+}
+
+#[test]
+fn thin_install_fails_atomically_and_lists_missing_components() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "present-token");
+    let dep_b = fixture.bundle_component_full(&sandbox, "dep-b", "1.0.0", "", false, false);
+    let app_package = fixture.bundle_app_thin(
+        &sandbox,
+        "missingapp",
+        "Missing App",
+        "1.0.0",
+        &[&component, &dep_b],
+    );
+    feed_component(&sandbox, "dep-a", "1.0.0", &component);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("app"),
+    );
+    assert_ne!(refused.status, 200, "{:?}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("dep-b"), "{message}");
+    assert!(message.contains("not found"), "{message}");
+    assert!(service_row(&address, "missingapp").is_none());
+    assert!(!sandbox.data.join("plugins").join("missingapp").exists());
+    assert!(!sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .exists());
+    assert!(!sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-b")
+        .exists());
+    assert!(!sandbox
+        .data
+        .join("flows")
+        .join("missingapp.greet.json")
+        .exists());
+    assert!(no_temp_spk(&sandbox));
+}
+
+#[test]
+fn thin_offline_install_does_not_fall_back_to_a_local_same_name_plugin() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let local = fixture.bundle_component(&sandbox, "dep-a", "local-token");
+    let local_path = sandbox.root.join("local-dep-a.spk");
+    fs::copy(&local, &local_path).expect("copy local");
+    let store_component = fixture.bundle_component(&sandbox, "dep-a", "store-token");
+    let app_package = fixture.bundle_app_thin(
+        &sandbox,
+        "localfallback",
+        "Local Fallback",
+        "1.0.0",
+        &[&store_component],
+    );
+    feed_component(&sandbox, "dep-a", "1.0.0", &store_component);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let installed_local = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&local_path).expect("local package"),
+    );
+    assert_eq!(installed_local.status, 200, "{:?}", installed_local.body);
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("app"),
+    );
+    assert_ne!(refused.status, 200, "{:?}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("dep-a"), "{message}");
+    assert!(message.contains("store"), "{message}");
+    assert!(!sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .exists());
+    assert!(!sandbox
+        .data
+        .join("flows")
+        .join("localfallback.greet.json")
+        .exists());
+    assert!(service_row(&address, "dep-a").is_some());
+
+    fixture.install_store(&sandbox, &address);
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("app"),
+    );
+    assert_eq!(installed.status, 200, "{:?}", installed.body);
+    wait_component(&sandbox, &address, "localfallback", "dep-a", "running");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "localfallback.dep-a.echo",
+        json!({"message": "from-store"}),
+        "store-token",
+    );
+    assert_eq!(store_downloads(&sandbox).len(), 1);
+    let started = request(&address, "POST", "/api/v1/services/dep-a/start", "", b"");
+    assert_eq!(started.status, 200, "{:?}", started.body);
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "dep-a.echo",
+        json!({"message": "local"}),
+        "local-token",
+    );
+}
+
+#[test]
+fn thin_install_rejects_hash_mismatch_without_partial_state() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let good = fixture.bundle_component(&sandbox, "dep-a", "good-token");
+    let app_package = fixture.bundle_app_thin(&sandbox, "hashapp", "Hash App", "1.0.0", &[&good]);
+    let bad = fixture.bundle_component(&sandbox, "dep-a", "bad-token");
+    feed_component(&sandbox, "dep-a", "1.0.0", &bad);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("app"),
+    );
+    assert_ne!(refused.status, 200, "{:?}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("dep-a"), "{message}");
+    assert!(message.contains("sha256 mismatch"), "{message}");
+    assert!(service_row(&address, "hashapp").is_none());
+    assert!(!sandbox.data.join("plugins").join("hashapp").exists());
+    assert!(!sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .exists());
+    assert!(no_temp_spk(&sandbox));
+}
+
+#[test]
+fn thin_install_rejects_an_untrusted_component_signature() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let alt = SigningKey::from_bytes(&[77u8; 32]);
+    let alt_key = sandbox.root.join("alt.key");
+    fs::write(&alt_key, pem_from_private(&alt.to_bytes())).expect("alt key");
+    let component_out = sandbox.root.join("alt-dep-a.spk");
+    let component = fixture.bundle_component_signed(
+        &sandbox,
+        "dep-a",
+        "1.0.0",
+        "alt-token",
+        true,
+        true,
+        Some(&alt_key),
+        &component_out,
+    );
+    let app_package =
+        fixture.bundle_app_thin(&sandbox, "trustapp", "Trust App", "1.0.0", &[&component]);
+    feed_component(&sandbox, "dep-a", "1.0.0", &component);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("app"),
+    );
+    assert_ne!(refused.status, 200, "{:?}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("dep-a"), "{message}");
+    assert!(
+        message.contains("signature") || message.contains("trust") || message.contains("key"),
+        "{message}"
+    );
+    assert!(service_row(&address, "trustapp").is_none());
+    assert!(!sandbox.data.join("plugins").join("trustapp").exists());
+    assert!(!sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .exists());
+    assert!(no_temp_spk(&sandbox));
+}
+
+#[test]
+fn thin_install_reuses_a_preinstalled_standalone_component_identity() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "shared-token");
+    let app_package = fixture.bundle_app_thin(
+        &sandbox,
+        "standaloneapp",
+        "Standalone App",
+        "1.0.0",
+        &[&component],
+    );
+    feed_component(&sandbox, "dep-a", "1.0.0", &component);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+
+    let standalone = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&component).expect("component"),
+    );
+    assert_eq!(standalone.status, 200, "{:?}", standalone.body);
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("app"),
+    );
+    assert_eq!(installed.status, 200, "{:?}", installed.body);
+    wait_component(&sandbox, &address, "standaloneapp", "dep-a", "running");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "standaloneapp.dep-a.echo",
+        json!({"message": "standalone"}),
+        "shared-token",
+    );
+    assert!(
+        store_downloads(&sandbox).is_empty(),
+        "the already-installed identity is reused without a download"
+    );
+    assert!(!sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .exists());
+    assert!(service_row(&address, "dep-a").is_some());
+}
+
+#[test]
+fn thin_install_downloads_a_shared_component_once_for_two_apps() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "shared-token");
+    let app_a = fixture.bundle_app_thin(&sandbox, "appa", "App A", "1.0.0", &[&component]);
+    let app_b = fixture.bundle_app_thin(&sandbox, "appb", "App B", "1.0.0", &[&component]);
+    feed_component(&sandbox, "dep-a", "1.0.0", &component);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+
+    for package in [&app_a, &app_b] {
+        let installed = request(
+            &address,
+            "POST",
+            "/api/v1/plugins",
+            "application/octet-stream",
+            &fs::read(package).expect("app"),
+        );
+        assert_eq!(installed.status, 200, "{:?}", installed.body);
+    }
+    wait_component(&sandbox, &address, "appa", "dep-a", "running");
+    wait_component(&sandbox, &address, "appb", "dep-a", "running");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "appa.dep-a.echo",
+        json!({"message": "a"}),
+        "shared-token",
+    );
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "appb.dep-a.echo",
+        json!({"message": "b"}),
+        "shared-token",
+    );
+    assert_eq!(store_downloads(&sandbox).len(), 1);
+    let row_a = component_row(&address, "appa", "dep-a").expect("appa row");
+    let row_b = component_row(&address, "appb", "dep-a").expect("appb row");
+    assert_eq!(row_a["instanceId"], row_b["instanceId"]);
+    let store = sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a");
+    assert!(store.join("1.0.0").is_dir());
+
+    let removed_a = request(&address, "DELETE", "/api/v1/plugins/appa", "", b"");
+    assert_eq!(removed_a.status, 200, "{:?}", removed_a.body);
+    assert!(store.join("1.0.0").is_dir());
+    let removed_b = request(
+        &address,
+        "DELETE",
+        "/api/v1/plugins/appb?purge=true",
+        "",
+        b"",
+    );
+    assert_eq!(removed_b.status, 200, "{:?}", removed_b.body);
+    assert!(
+        !store.exists(),
+        "the unreferenced downloaded payload is removed after the last app"
+    );
+}
+
+#[test]
+fn thin_upgrade_downloads_the_new_lock_and_keeps_referenced_old_payload() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component_v1 = fixture.bundle_component(&sandbox, "dep-a", "v1-token");
+    let app_v1 = fixture.bundle_app_thin(&sandbox, "appa", "App A", "1.0.0", &[&component_v1]);
+    let app_b = fixture.bundle_app_thin(&sandbox, "appb", "App B", "1.0.0", &[&component_v1]);
+    let component_v2 =
+        fixture.bundle_component_full(&sandbox, "dep-a", "2.0.0", "v2-token", true, true);
+    let app_v2 = fixture.bundle_app_thin(&sandbox, "appa", "App A", "2.0.0", &[&component_v2]);
+    feed_component(&sandbox, "dep-a", "1.0.0", &component_v1);
+    feed_component(&sandbox, "dep-a", "2.0.0", &component_v2);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+    for package in [&app_v1, &app_b] {
+        let installed = request(
+            &address,
+            "POST",
+            "/api/v1/plugins",
+            "application/octet-stream",
+            &fs::read(package).expect("app"),
+        );
+        assert_eq!(installed.status, 200, "{:?}", installed.body);
+    }
+    wait_component(&sandbox, &address, "appa", "dep-a", "running");
+    wait_component(&sandbox, &address, "appb", "dep-a", "running");
+    assert_eq!(store_downloads(&sandbox).len(), 1);
+
+    let upgraded = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_v2).expect("app v2"),
+    );
+    assert_eq!(upgraded.status, 200, "{:?}", upgraded.body);
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "appa.dep-a.echo",
+        json!({"message": "v2"}),
+        "v2-token",
+    );
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "appb.dep-a.echo",
+        json!({"message": "v1"}),
+        "v1-token",
+    );
+    assert_eq!(store_downloads(&sandbox).len(), 2);
+    let store = sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a");
+    assert!(store.join("1.0.0").is_dir());
+    assert!(store.join("2.0.0").is_dir());
+    let removed_a = request(
+        &address,
+        "DELETE",
+        "/api/v1/plugins/appa?purge=true",
+        "",
+        b"",
+    );
+    assert_eq!(removed_a.status, 200, "{:?}", removed_a.body);
+    assert!(store.join("1.0.0").is_dir());
+    assert!(!store.join("2.0.0").exists());
+    let removed_b = request(
+        &address,
+        "DELETE",
+        "/api/v1/plugins/appb?purge=true",
+        "",
+        b"",
+    );
+    assert_eq!(removed_b.status, 200, "{:?}", removed_b.body);
+    assert!(!store.exists());
+}
+
+#[test]
+fn allow_insecure_install_relaxes_only_the_component_signature() {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install_with("allow_insecure_install = true\n");
+    let fixture = BundleFixture::new(&sandbox);
+    let unsigned =
+        fixture.bundle_component_unsigned(&sandbox, "dep-a", "1.0.0", "unsigned-token", true, true);
+    let app_package = fixture.bundle_app_thin(
+        &sandbox,
+        "insecureapp",
+        "Insecure App",
+        "1.0.0",
+        &[&unsigned],
+    );
+    feed_component(&sandbox, "dep-a", "1.0.0", &unsigned);
+    let good_v2 =
+        fixture.bundle_component_unsigned(&sandbox, "dep-a", "2.0.0", "unsigned-v2", true, true);
+    let bad_app = fixture.bundle_app_thin(
+        &sandbox,
+        "insecurebad",
+        "Insecure Bad",
+        "1.0.0",
+        &[&good_v2],
+    );
+    let other_v2 =
+        fixture.bundle_component_unsigned(&sandbox, "dep-a", "2.0.0", "unsigned-other", true, true);
+    feed_component(&sandbox, "dep-a", "2.0.0", &other_v2);
+
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("app"),
+    );
+    assert_eq!(installed.status, 200, "{:?}", installed.body);
+    wait_component(&sandbox, &address, "insecureapp", "dep-a", "running");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "insecureapp.dep-a.echo",
+        json!({"message": "unsigned"}),
+        "unsigned-token",
+    );
+
+    let refused = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&bad_app).expect("bad app"),
+    );
+    assert_ne!(refused.status, 200, "{:?}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("dep-a"), "{message}");
+    assert!(message.contains("sha256 mismatch"), "{message}");
+    assert!(service_row(&address, "insecurebad").is_none());
+    assert!(!sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .join("2.0.0")
+        .exists());
+}
+
+#[test]
+fn a_thin_upload_cancelled_while_downloading_cleans_up() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "cancel-token");
+    let app_package =
+        fixture.bundle_app_thin(&sandbox, "cancelapp", "Cancel App", "1.0.0", &[&component]);
+    feed_component(&sandbox, "dep-a", "1.0.0", &component);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+    fs::write(sandbox.root.join("store-delay-ms"), b"1200").expect("delay file");
+
+    let body = fs::read(&app_package).expect("app package");
+    let mut stream = TcpStream::connect(&address).expect("connect");
+    let head = format!(
+        "POST /api/v1/plugins HTTP/1.1\r\nHost: {}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        address,
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).expect("write head");
+    stream.write_all(&body).expect("write body");
+    stream.flush().expect("flush");
+    wait_until_within(
+        &sandbox,
+        "the store download starts",
+        Duration::from_secs(10),
+        || !store_downloads(&sandbox).is_empty(),
+        || "no store download request".to_string(),
+    );
+    drop(stream);
+
+    let last = RefCell::new(0u16);
+    wait_until_within(
+        &sandbox,
+        "the cancelled upload releases the install gate",
+        Duration::from_secs(10),
+        || {
+            let response = request(
+                &address,
+                "POST",
+                "/api/v1/plugins",
+                "application/octet-stream",
+                b"",
+            );
+            let released = response.status != 409;
+            *last.borrow_mut() = response.status;
+            released
+        },
+        || format!("the install gate stayed busy with status {}", last.borrow()),
+    );
+    assert!(service_row(&address, "cancelapp").is_none());
+    assert!(!sandbox.data.join("plugins").join("cancelapp").exists());
+    assert!(!sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .exists());
+    assert!(!sandbox
+        .data
+        .join("flows")
+        .join("cancelapp.greet.json")
+        .exists());
+    assert!(no_temp_spk(&sandbox));
+}
+
+#[test]
+fn thin_lock_change_at_the_same_version_keeps_both_identities() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component_a = fixture.bundle_component(&sandbox, "dep-a", "token-a");
+    let bytes_a = fs::read(&component_a).expect("component a");
+    let short_a = hex_sha256(&bytes_a)[..32].to_string();
+    let app_a_v1 = fixture.bundle_app_thin(&sandbox, "appa", "App A", "1.0.0", &[&component_a]);
+    let app_b = fixture.bundle_app_thin(&sandbox, "appb", "App B", "1.0.0", &[&component_a]);
+    let component_b = fixture.bundle_component(&sandbox, "dep-a", "token-b");
+    let bytes_b = fs::read(&component_b).expect("component b");
+    let short_b = hex_sha256(&bytes_b)[..32].to_string();
+    let app_a_v2 = fixture.bundle_app_thin(&sandbox, "appa", "App A", "2.0.0", &[&component_b]);
+    let saved_a = sandbox.root.join("feed-a.spk");
+    fs::write(&saved_a, &bytes_a).expect("save component a");
+    feed_component(&sandbox, "dep-a", "1.0.0", &saved_a);
+
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    fixture.install_store(&sandbox, &address);
+    for package in [&app_a_v1, &app_b] {
+        let installed = request(
+            &address,
+            "POST",
+            "/api/v1/plugins",
+            "application/octet-stream",
+            &fs::read(package).expect("app"),
+        );
+        assert_eq!(installed.status, 200, "{:?}", installed.body);
+    }
+    wait_component(&sandbox, &address, "appa", "dep-a", "running");
+    wait_component(&sandbox, &address, "appb", "dep-a", "running");
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "appa.dep-a.echo",
+        json!({"message": "a"}),
+        "token-a",
+    );
+    assert_eq!(store_downloads(&sandbox).len(), 1);
+
+    feed_component(&sandbox, "dep-a", "1.0.0", &component_b);
+    let upgraded = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_a_v2).expect("app a v2"),
+    );
+    assert_eq!(upgraded.status, 200, "{:?}", upgraded.body);
+    assert_eq!(store_downloads(&sandbox).len(), 2);
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "appa.dep-a.echo",
+        json!({"message": "b"}),
+        "token-b",
+    );
+    wait_call_contains(
+        &sandbox,
+        &address,
+        "appb.dep-a.echo",
+        json!({"message": "a"}),
+        "token-a",
+    );
+    let version_dir = sandbox
+        .data
+        .join("components")
+        .join("installs")
+        .join("dep-a")
+        .join("1.0.0");
+    assert!(version_dir.join(&short_a).is_dir());
+    assert!(version_dir.join(&short_b).is_dir());
+
+    let removed_a = request(
+        &address,
+        "DELETE",
+        "/api/v1/plugins/appa?purge=true",
+        "",
+        b"",
+    );
+    assert_eq!(removed_a.status, 200, "{:?}", removed_a.body);
+    assert!(version_dir.join(&short_a).is_dir());
+    assert!(!version_dir.join(&short_b).exists());
+    let removed_b = request(
+        &address,
+        "DELETE",
+        "/api/v1/plugins/appb?purge=true",
+        "",
+        b"",
+    );
+    assert_eq!(removed_b.status, 200, "{:?}", removed_b.body);
+    assert!(!version_dir.join(&short_a).exists());
 }

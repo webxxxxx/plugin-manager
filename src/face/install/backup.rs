@@ -240,6 +240,7 @@ impl BackupSink {
         let status = match install_staged(
             config,
             &staged.root,
+            &staged.manifest,
             staged.manifest.id(),
             &staged.manifest.version,
             "replace",

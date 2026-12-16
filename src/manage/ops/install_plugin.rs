@@ -24,6 +24,7 @@ mod retry;
 mod root;
 mod space;
 
+pub use composite::install_package;
 use composite::{installed_service, write_marker, CompositeTxn};
 
 #[cfg(test)]
@@ -80,7 +81,8 @@ pub fn prepare_staged(
 
 /// Commit a streamed package. The caller must run [`prepare_staged`] first and
 /// must stop the running version before calling this for `Replace`.
-pub fn install_staged(
+#[allow(clippy::too_many_arguments)]
+pub fn install_staged_with(
     paths: &Paths,
     limits: &crate::platform::limits::Limits,
     staged: package::StagedPackage,
@@ -88,6 +90,8 @@ pub fn install_staged(
     opt_in_hooks: bool,
     host_interpreter: Option<Interpreter>,
     hooks: &mut dyn Hooks,
+    downloader: Option<&mut dyn crate::manage::ops::component::ComponentDownloader>,
+    allow_insecure: bool,
 ) -> Result<Service, ProblemError> {
     // The id, its charset and the reserved `svc` name were already rejected by
     // `parse_manifest`; a clash with a core service is refused by the registry
@@ -114,7 +118,12 @@ pub fn install_staged(
     // the store install job or the CLI, so this domain is fixed.
     ensure_domain_available(paths, Domain::Plugin, &id)?;
     let was_installed = current_version_at(&plugin_dir).is_some();
-    let composite = CompositeTxn::prepare_staged(paths, &plugin_dir, &staged)?;
+    let fetch = downloader.map(|downloader| crate::manage::ops::component::ComponentFetch {
+        downloader,
+        allow_insecure,
+        opt_in_hooks,
+    });
+    let composite = CompositeTxn::prepare_staged(paths, &plugin_dir, &staged, fetch)?;
 
     let _ = fs::remove_file(
         staged
@@ -351,8 +360,9 @@ impl From<ProblemError> for InstallFailure {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // The strategy split already carries every install input.
-pub fn install_package(
+/// 带精简组件下载器的 [`install_package`]。
+#[allow(clippy::too_many_arguments)]
+pub fn install_package_with(
     paths: &Paths,
     limits: &crate::platform::limits::Limits,
     package: &Package,
@@ -362,6 +372,8 @@ pub fn install_package(
     requested_root: Option<&Path>,
     domain: Domain,
     hooks: &mut dyn Hooks,
+    downloader: Option<&mut dyn crate::manage::ops::component::ComponentDownloader>,
+    allow_insecure: bool,
 ) -> Result<Service, InstallFailure> {
     // The id and the reserved `svc` name are already rejected by
     // `parse_manifest`; a core service with the same id is refused by the
@@ -380,7 +392,12 @@ pub fn install_package(
     let installed = current_version_at(&plugin_dir);
     ensure_version_move(domain, &id, installed.as_deref(), &package.manifest.version)?;
     let was_installed = installed.is_some();
-    let composite = CompositeTxn::prepare_package(paths, &plugin_dir, package)?;
+    let fetch = downloader.map(|downloader| crate::manage::ops::component::ComponentFetch {
+        downloader,
+        allow_insecure,
+        opt_in_hooks,
+    });
+    let composite = CompositeTxn::prepare_package(paths, &plugin_dir, package, fetch)?;
 
     let result: Result<Service, InstallFailure> = match strategy {
         Strategy::KeepOld => install_keep_old(
