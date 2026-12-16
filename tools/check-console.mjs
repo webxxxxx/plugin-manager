@@ -849,6 +849,41 @@ const CHECKS = [
     },
   },
   {
+    id: "app-accordion-only-with-components",
+    run(page) {
+      const render = functionBody(page, "renderInstalled");
+      if (!render.includes("const componentCount = Array.isArray(plugin.components) ? plugin.components.length : 0;")) {
+        throw new Error("the installed list must count the app's dependency components");
+      }
+      if (!render.includes("if (plugin.isComposite === true && componentCount > 0) {")) {
+        throw new Error("a flow-only app without components must not show the accordion toggle");
+      }
+      for (const needle of [
+        "const nameLine = document.createElement('div')",
+        "nameLine.className = 'plugin-name-line'",
+        "nameLine.appendChild(strong)",
+        "nameLine.appendChild(toggle)",
+        "PLUGIN_ACCORDION_EXPAND_ICON",
+        "PLUGIN_ACCORDION_COLLAPSE_ICON",
+      ]) {
+        if (!render.includes(needle)) {
+          throw new Error("the accordion toggle must sit after the name: " + needle);
+        }
+      }
+      const toggleCss = cssRule(page, ".accordion-toggle");
+      if (!toggleCss || !/width:\s*18px/.test(toggleCss)) {
+        throw new Error("the accordion toggle must be the small inline chevron");
+      }
+      return "the accordion appears only with dependency components and is a small toggle after the name";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (plugin.isComposite === true && componentCount > 0) {",
+        "if (plugin.isComposite === true) {",
+      );
+    },
+  },
+  {
     id: "stopped-ui-starts-before-opening",
     run(page) {
       const ensure = functionBody(page, "ensureStarted");
@@ -859,6 +894,7 @@ const CHECKS = [
         "current.state === 'running'",
         "/start",
         "waitForPlugin(plugin.id, 60000)",
+        "if (isProcesslessApp(current)) return true;",
       ]) {
         if (!ensure.includes(needle)) {
           throw new Error("opening a stopped plugin must start it and wait: " + needle);
@@ -876,7 +912,15 @@ const CHECKS = [
           throw new Error("the row entry must start the plugin first: " + needle);
         }
       }
-      return "opening a stopped plugin starts it and goes straight in";
+      const processless = functionBody(page, "isProcesslessApp");
+      if (!processless.includes("service.isComposite === true") || !processless.includes("service.components.length === 0")) {
+        throw new Error("an app with no components must be recognized as processless");
+      }
+      const desktop = functionBody(page, "ensurePluginRunning");
+      if (!desktop.includes("if (isProcesslessApp(current)) return current;")) {
+        throw new Error("the desktop shell must skip start for a processless app");
+      }
+      return "opening a stopped plugin starts it and goes straight in; processless apps open directly";
     },
     mutate(page) {
       return page.replace("    if (!(await ensureStarted(plugin))) return;\n", "");
@@ -4985,6 +5029,37 @@ const CHECKS = [
         "flowPost('/api/v1/runs', undefined, 'DELETE')",
         "flowPost('/api/v1/flows/clear', undefined, 'DELETE')",
       );
+    },
+  },
+  {
+    id: "flow-source-filter-before-logs",
+    run(page) {
+      const controls = page.indexOf('class="catalog-controls"');
+      const table = page.indexOf('id="flowTableWrap"', controls);
+      if (controls < 0 || table < 0) {
+        throw new Error("the 编排 toolbar or the definition table is gone");
+      }
+      const tools = page.slice(controls, table);
+      const filterAt = tools.indexOf('id="flowSourceFilter"');
+      const logsAt = tools.indexOf('id="flowLogsOpen"');
+      if (filterAt < 0) throw new Error("the 编排 toolbar has no source filter");
+      if (logsAt < 0 || filterAt > logsAt) {
+        throw new Error("the source filter must sit before the 日志 button");
+      }
+      if (!page.includes("let FLOW_SOURCE = 'root';")) {
+        throw new Error("the flow list must default to root flows only");
+      }
+      const render = functionBody(page, "renderFlows");
+      for (const needle of ["renderFlowSourceFilter(all)", "all.filter(flowInSource)"]) {
+        if (!render.includes(needle)) throw new Error("the flow list source filter is not applied: " + needle);
+      }
+      if (!page.includes("function setFlowSource(")) {
+        throw new Error("the source filter has no change handler");
+      }
+      return "the flow list filters by source before the 日志 button and defaults to root flows";
+    },
+    mutate(page) {
+      return page.replace(/<select id="flowSourceFilter"[^>]*><\/select>/, "");
     },
   },
   {

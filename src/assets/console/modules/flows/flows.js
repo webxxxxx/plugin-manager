@@ -27,6 +27,8 @@ let FLOW_LOADING = false;
 let RUN_LOADING = false;
 let FLOW_ERROR = null;
 let FLOW_QUERY = '';
+// 编排列表的来源筛选：默认只看根级 flow，应用自带 flow 可通过筛选查看。
+let FLOW_SOURCE = 'root';
 // 能力目录只取一次；编辑器保存新能力后刷新页面即可，控制台不做后台重拉。
 let FLOW_TARGETS = null;
 let RUN_DIALOG = null;
@@ -541,17 +543,60 @@ function setFlowQuery(value) {
   renderFlows();
 }
 
+function renderFlowSourceFilter(flows) {
+  const select = $('flowSourceFilter');
+  if (!select) return;
+  const apps = new Map();
+  (flows || []).forEach(function (flow) {
+    if (!flow.app) return;
+    if (!apps.has(flow.app)) apps.set(flow.app, flow.appName || flow.app);
+  });
+  const options = [
+    { value: 'root', label: '根级' },
+    { value: 'all', label: '全部来源' },
+  ];
+  Array.from(apps.entries()).sort(function (left, right) {
+    return String(left[1]).localeCompare(String(right[1])) || String(left[0]).localeCompare(String(right[0]));
+  }).forEach(function (entry) {
+    options.push({ value: 'app:' + entry[0], label: entry[1] + '（' + entry[0] + '）' });
+  });
+  if (!options.some(function (option) { return option.value === FLOW_SOURCE; })) {
+    FLOW_SOURCE = 'root';
+  }
+  select.textContent = '';
+  options.forEach(function (entry) {
+    const option = document.createElement('option');
+    option.value = entry.value;
+    option.textContent = entry.label;
+    select.appendChild(option);
+  });
+  select.value = FLOW_SOURCE;
+}
+
+function setFlowSource(value) {
+  FLOW_SOURCE = value || 'root';
+  renderFlows();
+}
+
+function flowInSource(flow) {
+  if (FLOW_SOURCE === 'all') return true;
+  if (FLOW_SOURCE.indexOf('app:') === 0) return flow.app === FLOW_SOURCE.slice(4);
+  return !flow.app;
+}
+
 function renderFlows() {
   if (!$('flowRows')) return;
   const all = FLOW_ROSTER || [];
-  const flows = FLOW_QUERY.trim() ? all.filter(flowMatches) : all;
+  renderFlowSourceFilter(all);
+  const scoped = all.filter(flowInSource);
+  const flows = FLOW_QUERY.trim() ? scoped.filter(flowMatches) : scoped;
   $('flowError').hidden = !FLOW_ERROR;
   $('flowError').textContent = FLOW_ERROR ? '加载编排失败：' + FLOW_ERROR : '';
   $('flowCount').textContent = String(flows.length);
   $('flowCount').hidden = flows.length === 0;
-  const invalid = all.filter(function (flow) { return flow.valid === false; }).length;
+  const invalid = scoped.filter(function (flow) { return flow.valid === false; }).length;
   $('flowSummary').textContent = all.length === 0 ? ''
-    : (FLOW_QUERY.trim() ? flows.length + '/' + all.length + ' · ' : '') +
+    : (FLOW_QUERY.trim() ? flows.length + '/' + scoped.length + ' · ' : '') +
       (invalid ? invalid + ' 个无效定义' : '定义全部有效');
   const rows = $('flowRows');
   rows.textContent = '';
@@ -576,8 +621,13 @@ function renderFlows() {
   const emptyTitle = $('flowEmpty').querySelector('.empty-title');
   const emptyHint = $('flowEmpty').querySelector('.muted');
   if (all.length && !flows.length) {
-    emptyTitle.textContent = '没有匹配的流';
-    emptyHint.textContent = '换个关键词，或清空搜索。';
+    if (FLOW_QUERY.trim()) {
+      emptyTitle.textContent = '没有匹配的流';
+      emptyHint.textContent = '换个关键词，或清空搜索。';
+    } else {
+      emptyTitle.textContent = '这个来源下还没有编排流';
+      emptyHint.textContent = '切换来源，或选择「全部来源」查看已安装应用的 flow。';
+    }
   } else {
     emptyTitle.textContent = '还没有编排流';
     emptyHint.textContent = '在 flows 目录里放一份 flow/2.0 定义，刷新之后就会出现在这里。';

@@ -5,6 +5,7 @@
 .topbar { flex:none; display:flex; align-items:center; gap:12px; padding:12px 28px 0; }
 .topbar .segmented { background:#f4f6fb; }
 .flow-error { flex:none; margin:14px 28px 0; padding:10px 12px; border:1px solid #f0cfcf; border-radius:10px; background:var(--danger-soft); color:#8f2f2f; font-size:12.5px; overflow-wrap:anywhere; }
+.flow-source-filter { height:34px; max-width:190px; }
 /* 卡片整页滚动；.list-card 本来是定高、overflow:hidden 的 flex 列，长列表
    交给这里滚动，而不是被截在卡片底边。 */
 #flowPage { overflow-y:auto; }
