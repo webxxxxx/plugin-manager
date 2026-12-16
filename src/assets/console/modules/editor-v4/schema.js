@@ -44,9 +44,9 @@
     },
     {
       key: 'extensions',
-      label: '扩展',
+      label: '扩展（注释）',
       type: 'json',
-      help: '注释型字段，不参与执行'
+      help: '注释型元数据，不参与执行，也不是输入；传数据用输入映射或表单 schema'
     }
   ];
 
