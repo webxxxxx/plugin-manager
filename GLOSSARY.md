@@ -639,6 +639,10 @@ _Avoid_: 瘦包、空包
 随复合应用包携带、安装到 flow store 的 flow：内部 id `<app>.<flow>`，在编排页按应用分组，定义只读，bindings 固定，触发器默认不启用。
 _Avoid_: 包内 flow（口语可用，正式词用本词）
 
+**应用命名空间（App namespace）**:
+复合应用包对外暴露的调用身份：能力名 `<app>.<dep>.<cap>`、自带 flow id `<app>.<flow>`；发布导出时页面动作与 flow 的 `uses` 已改写进这个命名空间，安装后只靠应用服务条目路由，不依赖宿主另装同名插件。应用 flow 的能力契约版本按绑定组件的 manifest 版本核对。
+_Avoid_: 别名、前缀（口语可用，但正式语义是路由身份）
+
 **应用 flow 分组（App flow group）**:
 flow 编排页上把应用自有 flow 单独划出的一组，组标题是应用名；普通 flow 留在根级。
 _Avoid_: 应用目录、命名空间（命名空间在 id 上，分组只在页面）

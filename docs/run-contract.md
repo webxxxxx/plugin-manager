@@ -80,6 +80,9 @@
   `bindings`；空对象 `{}` 也按固定绑定处理；带非空调用方 bindings 会 400（不再
   接受客户端另行指定）。实际固定的绑定写入 `run.queued.bindings` 的
   `requested_bindings`，并照常解析成 `run.bound`。
+- 应用 flow 的 `uses` 形如 `<dep>.<cap>@<major>`，provider 是应用服务 id
+  `<app>`；解析时该能力的契约版本取应用当前绑定的组件 manifest 版本（不是应用
+  包自身版本），所以应用的版本号不受依赖组件主版本影响。
 - `GET /api/v1/editor/descriptors` 对固定 bindings 的 flow 返回 `bindings: []` 与
   `fixedBindings`（文档里的固定映射）；描述符驱动的客户端按契约省略起 run 的
   `bindings` 或传 `{}`，不再把候选 provider 回填进去（见
