@@ -49,7 +49,7 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ProblemError> {
 }
 
 /// 复合包的组件引用锁（#952/#954 共用）；单插件清单的 components 为空。
-fn check_components(manifest: &Manifest) -> Result<(), ProblemError> {
+pub(super) fn check_components(manifest: &Manifest) -> Result<(), ProblemError> {
     let mut seen = BTreeSet::new();
     for reference in &manifest.components {
         let identity = crate::manage::model::component::ComponentIdentity::from_ref(reference);
@@ -269,6 +269,7 @@ fn check_version(value: &str) -> Result<(), ProblemError> {
 pub fn validate_manifest(manifest: &Manifest) -> Result<(), ProblemError> {
     check_schema(manifest)?;
     check_modes(manifest)?;
+    super::composite::validate(manifest)?;
     check_min_svcd(manifest)?;
     check_attribution(manifest)?;
     let ready = check_ready(manifest)?;

@@ -1,0 +1,34 @@
+{
+  "ir": "flow/2.0",
+  "id": "greet",
+  "version": "1.0.0",
+  "meta": {
+    "title": "Greeting",
+    "desc": "fixture app flow"
+  },
+  "contract": {
+    "input": {
+      "type": "object"
+    },
+    "output": {
+      "type": "object"
+    }
+  },
+  "interface": {},
+  "bindings": {
+    "dep-a.echo@1": {
+      "provider": "demoapp"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "call",
+        "kind": "task",
+        "uses": "dep-a.echo@1",
+        "in": {}
+      }
+    ],
+    "edges": []
+  }
+}

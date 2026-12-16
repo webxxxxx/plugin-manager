@@ -1,0 +1,15 @@
+{
+  "id": "demoapp",
+  "name": "Demo App",
+  "version": "1.0.0",
+  "desc": "fixture composite app",
+  "components": [
+    {
+      "id": "dep-a",
+      "source": {
+        "store": "fixture-store",
+        "name": "dep-a"
+      }
+    }
+  ]
+}

@@ -7,13 +7,13 @@ use std::fs;
 
 /// A fake native payload: bundling only reads `is_native_binary`'s magic bytes,
 /// so a packaging fixture never needs a host interpreter.
-fn exec_payload(text: &[u8]) -> Vec<u8> {
+pub(super) fn exec_payload(text: &[u8]) -> Vec<u8> {
     let mut data = vec![0x7f, b'E', b'L', b'F', 0x02, 0x01, 0x01, 0x00];
     data.extend_from_slice(text);
     data
 }
 
-fn write(dir: &Path, path: &str, data: &[u8], mode: u32) {
+pub(super) fn write(dir: &Path, path: &str, data: &[u8], mode: u32) {
     let path = dir.join(path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("parent");
@@ -47,13 +47,13 @@ fn pem_from_private(seed: &[u8; 32]) -> Vec<u8> {
     pem.into_bytes()
 }
 
-fn key_file(work: &TempDir, seed: u8) -> PathBuf {
+pub(super) fn key_file(work: &TempDir, seed: u8) -> PathBuf {
     let path = work.path().join("test.key");
     fs::write(&path, pem_from_private(&[seed; 32])).expect("key");
     path
 }
 
-fn bundle_options(dir: &Path, out: &Path, key: &Path) -> Options {
+pub(super) fn bundle_options(dir: &Path, out: &Path, key: &Path) -> Options {
     Options {
         dir: dir.to_path_buf(),
         out: Some(out.to_path_buf()),
@@ -63,7 +63,7 @@ fn bundle_options(dir: &Path, out: &Path, key: &Path) -> Options {
     }
 }
 
-fn entries(bytes: &[u8]) -> Vec<package::TarEntry> {
+pub(super) fn entries(bytes: &[u8]) -> Vec<package::TarEntry> {
     package::read_tar(bytes).expect("tar")
 }
 

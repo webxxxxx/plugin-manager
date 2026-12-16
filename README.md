@@ -213,6 +213,7 @@ flow run aggregate --binding file.read@0=file --binding file.list@0=file
 
 ```sh
 plugin bundle <dir> --key key.pem -o demo.spk   # --unsigned 打未签名包
+plugin bundle <dir> --key key.pem --fat -o app.spk  # 复合应用包：从 components/*.spk、flows/*.json 打包；默认精简包，--fat 内嵌依赖组件载荷
 plugin verify demo.spk [--pubkey key.pub]
 plugin install demo.spk [--strategy keep-old]   # 默认 replace
 plugin export demo --config-only --out conf

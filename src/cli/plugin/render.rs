@@ -39,7 +39,8 @@ pub(super) fn usage() {
     eprintln!("       plugin export <id> [--config-only] [--out <path>]");
     eprintln!("       plugin import <file> [--config <id>] [--no-config] [--force]");
     eprintln!(
-        "       plugin bundle <dir> --key <pem> [-o <file|dir>] [--id <id>] [--name <display name>] [--version <semver>] [--exec <path>] [--desc <text>] [--key-id <id>] [--from-core] [--interpreter <name>] [--interpreter-version <constraint>] [--interpreter-arg <arg>] [--compat <device[,device...]>] [--platform <triple>] [--kind plugin|core] [--unsigned]"
+        "       plugin bundle <dir> --key <pem> [-o <file|dir>] [--id <id>] [--name <display name>] [--version <semver>] [--exec <path>] [--desc <text>] [--key-id <id>] [--from-core] [--interpreter <name>] [--interpreter-version <constraint>] [--interpreter-arg <arg>] [--compat <device[,device...]>] [--platform <triple>] [--kind plugin|core] [--unsigned] [--fat]"
     );
+    eprintln!("         --fat: composite app bundle from components/*.spk, flows/*.json and payload/web/ (default thin; --fat unpacks component payloads under payload/components/<dep>/)");
     eprintln!("         --kind core stamps \"kind\": \"core\" into the manifest: a host-managed system component, routed into data/cores from any install door (the release CI derives it from CORE_LIST)");
 }

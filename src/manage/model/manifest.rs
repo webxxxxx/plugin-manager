@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::kernel::registry::{Kind, Mode};
-use crate::manage::model::component::ComponentRef;
+use crate::manage::model::component::{ComponentRef, ConfigTab};
 use crate::platform::compat::CompatSpec;
 
 /// 上传暂存树里携带原始 `.spk` sha256 的旁路元数据文件名；不进入安装树。
@@ -85,6 +85,13 @@ pub struct Manifest {
     /// 复合应用包的子插件依赖锁（ADR-0067 / ADR-0068）。空列表是普通单插件。
     #[serde(default)]
     pub components: Vec<ComponentRef>,
+    /// 应用自带的 flow 定义（`flow/2.0` 文档，`id` 为 `<app>.<flow>`）；
+    /// 安装时写进 flow store（#955）。空列表是普通插件。
+    #[serde(default)]
+    pub flows: Vec<serde_json::Value>,
+    /// 子插件配置 tab 元数据（每个带 config schema 的子插件一个）。
+    #[serde(default, rename = "configTabs")]
+    pub config_tabs: Vec<ConfigTab>,
     /// 执行模式（#624）：`service`（默认，被监督）与 `tool`（每次调用一个短命
     /// 进程，复用 #342 的 hook 投递契约）。
     ///
@@ -168,7 +175,8 @@ impl Manifest {
         self.modes.contains(&Mode::Tool)
     }
 
-    /// 复合应用包：外层 manifest 声明了组件依赖，不要求单一 `exec`（ADR-0067）。
+    /// 复合应用包：外层 manifest 声明了组件依赖，不要求单一 `exec`
+    /// （ADR-0067）。`flows` / `configTabs` 只属于有组件的复合包。
     pub fn is_composite(&self) -> bool {
         !self.components.is_empty()
     }

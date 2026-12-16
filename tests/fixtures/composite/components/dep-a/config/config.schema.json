@@ -1,0 +1,11 @@
+{
+  "format": "json",
+  "title": "Dep A Config",
+  "fields": [
+    {
+      "key": "token",
+      "type": "string",
+      "required": true
+    }
+  ]
+}

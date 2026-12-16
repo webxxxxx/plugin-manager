@@ -24,6 +24,7 @@ use crate::manage::model::ustar::Tar;
 use crate::manage::Domain;
 
 mod capability;
+mod composite;
 mod domain;
 mod manifest;
 mod signature;
@@ -159,6 +160,8 @@ pub fn verify_bytes_with_fallback(
     Ok((package, verified))
 }
 
+#[cfg(test)]
+mod composite_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

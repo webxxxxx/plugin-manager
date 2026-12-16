@@ -168,7 +168,10 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | `category` | string | 否 | 展示分类：单个小写 slug（`[a-z][a-z0-9-]{0,31}`），供商城/编辑器分组筛选；宿主不闭集合，`builtin` 保留；缺省投影为 `other`（[ADR-0048](adr/0048-category-is-author-declared.md)） |
 | `platform` | string | 是 | 规范目标三元组，如 `x86_64-unknown-linux-musl`；设备与 `TARGET` 字符串精确相等，安装 + 加载双检 |
 | `protocol` | int | 是 | 1 / 2 / 3；1 = 行分帧 JSON-RPC，2 = 长度前缀 JSON-RPC，3 = 多路复用帧（stream 0 是 JSON-RPC，stream 1..=0xFFFF_FFFE 是 raw 数据流，stream 0xFFFF_FFFF 是控制流）。不匹配安装拒绝、加载再检 |
-| `exec` | object | 是 | `{path, args?, env?, ready?, port?, probe_addr?}`；`ready` 默认 `notify`，可 `exec` 或 `port`；`port` 只在 `ready="port"` 时用，`probe_addr` 是探测地址（默认 `127.0.0.1`，必须是 IP） |
+| `exec` | object | 单插件是；复合包否 | `{path, args?, env?, ready?, port?, probe_addr?}`；`ready` 默认 `notify`，可 `exec` 或 `port`；`port` 只在 `ready="port"` 时用，`probe_addr` 是探测地址（默认 `127.0.0.1`，必须是 IP）。复合应用包不要求单一 `exec`，组件各自在自己的 manifest 里声明 `exec`（ADR-0067） |
+| `components` | array | 否 | 复合应用包的依赖组件引用锁：`{id, version, platform, device?, sha256, path?, source?}`。`sha256` 是依赖 `.spk` 的归档哈希，与 `id/version/platform` 一起构成共享安装身份；`device` 取组件首个 `compat.devices`。完整包用 `path` 指向解包目录 `payload/components/<id>/`，精简包不带 `path` 与组件载荷。`source` 可选，形状为 1..=16 个键的对象，键 1..=64、值均为 1..=512 字符串（store 来源元数据） |
+| `flows` | array | 否 | 复合应用包自带的 `flow/2.0` 定义（仅 `components` 非空时允许）；每条定义的 `id` 为 `<app>.<flow>`，必须自带固定 `bindings`。安装时写入 flow store 并按应用分组（#955）；包内不再引用宿主 flow |
+| `configTabs` | array | 否 | 子插件配置 tab 元数据（仅 `components` 非空时允许）：`{dep, title, schema}`，每个带 config schema 的子插件一个；`schema` 是组件原始 config schema，供精简包在下载组件前呈现配置表单。应用自身不新增配置项 |
 | `modes` | [string] | 否 | 执行模式：`["service"]`（缺省，被监督服务）、`["tool"]`（工具型：装完即调，每次调用一个短命进程，不占监督槽、不进服务列表、不暴露 `<id>.start`）、`["service","tool"]`（双模式包：有服务与六态，每个一次性能力必须显式声明 `hook`，停着时普通名字走 hook、跑着时走通道）；非空、无重复，未知值拒绝。见 [ADR-0053](adr/0053-packages-run-as-services-or-tools.md) |
 | `concurrent` | bool | 否 | 同一包的 hook 调用能否并行；默认 `true`，`false` 时宿主对同一包串行并排队（排队计入调用预算，队列深度由 `svcd.conf` 的 `hook_queue` 给出，默认 16，夹 1..1024）。并行时的每包上限由 `svcd.conf` 的 `hook_parallel` 给出（默认 4，夹 1..32）；工具型包的进程走宿主阻塞池，`host_blocking_threads` 仍是它们的全局上限。它不是“不支持多进程”：每次调用仍是一个短命进程，`concurrent` 描述共享文件/配置的安全约束，不是吞吐承诺。只对声明了 `hook` 的包有意义 |
 | `interpreter` | object | 否 | `{name, args?, version?}`；声明了就必须有脚本 payload，不声明则直接 exec（见 §1.8） |
@@ -186,6 +189,8 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 | `configCheck` | object | 否 | `{path, args?}`；校验命令，path 在 `files[]`、可执行；声明 check 却没有 config → 安装失败 |
 
 - 文件名是 `<id>-<version>-<platform>.spk`，带**完整目标三元组**（只写 arch 无法区分 musl 与 gnu）；声明了 `compat.devices` 的包再追加列表**第一个** id（`<id>-<version>-<platform>-<device>.spk`），这个后缀只是人读提示，完整列表仍以 manifest 为准；`platform` 字段本身仍不带 `arch` 字段（见 §11）。
+- **复合应用包（#954）**：manifest 声明 `components[]` 即进入复合模式，不要求外层 `exec`（显式声明的单一 `exec` 也保留，不再强制）。`capabilities` 由组件能力按 `<dep>.<cap>` 命名空间聚合（全部能力，带 `desc` / `inputSchema` / `outputSchema`，外层不写 `hook`）；`plugin verify` 要求每个能力前缀都是已声明的组件 id。完整包在 `payload/components/<dep>/` 下保留组件的 `manifest.json`、`signature.json`（有签名时）、`files[]` 声明文件与配置 schema；精简包只保留 `components[]` 引用锁与聚合元数据，不含组件载荷。校验完整包时会重新核对组件 manifest、`files[]` 尺寸/哈希/模式、按可见解包内容重建规范 `.spk` 以核对 `components[].sha256`、配置 schema 与 `configTabs`、聚合能力表；精简包只校验锁与元数据形状（`.spk` 哈希由 #956 下载时核对）。
+- **复合包工程输入**：`plugin bundle <dir>` 必须至少带一个 `components/*.spk`（能力与配置 tab 从组件 manifest 聚合；依赖 `.spk` 必须是 `plugin bundle` 产出的规范可复现归档，完整包据此核对 `components[].sha256`），从 `<dir>/flows/*.json` 读取应用 flow（`id` 自动加 `<app>.` 前缀，已带前缀的保持不变）、从 `payload/web/` 读取 UI；`manifest.json` 骨架可带 `components[].source` 元数据或供核对的锁字段（`version`/`platform`/`sha256`/`device`），与实际 `.spk` 不一致时拒绝。默认打精简包；`--fat` 解包组件载荷。`components/` 与 `flows/` 是打包输入，不进入外层 `files[]`；`payload/components/` 由打包器管理，包内不注入 supervisor 二进制。
 - **canonical manifest**：打包器必须产出「排序键 + 紧凑 + 无尾换行 + 无 BOM」的 `manifest.json`；签名覆盖原样字节。
 - 未知字段忽略；未知 `schema` 主版本拒绝；主版本内加法兼容。
 - `arch` 不是合法字段；v1 不提供 `arch` 兼容层（见 §11）。
@@ -194,7 +199,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 
 - 包内 `signature.json`：`{"alg":"ed25519","keyId":"...","sig":"base64"}`，签 `manifest.json` 的原样字节；`files[]` 钉每个文件的 sha256/size/mode。
 - 验证顺序：读 manifest → 验签 → 校验 schema / platform / 路径 → 逐文件验 hash 后落盘；清单外条目直接拒；流式、逐文件可验。
-- `plugin verify <file.spk> [--json]` 只做包自身校验（清单 / 文件哈希 / 签名结构；不要求平台匹配、不要求 key 在 trust.d、不解析解释器），不落盘。`--json` 输出 `{ok, file, id, name, displayName, version, platform, schema, size, sha256, capabilities, compat, signature:{state,keyId,trusted}, host:{matchesHost,device,interpreter}, files}`；`ok` 只表示包自身完整，`signature.trusted` 与 `host.*` 是交给调用方判断的事实。`install` 仍走 `plugin::verify` 的严格策略，二者不共用“是否可安装”的结论。
+- `plugin verify <file.spk> [--json]` 只做包自身校验（清单 / 文件哈希 / 签名结构；不要求平台匹配、不要求 key 在 trust.d、不解析解释器），不落盘。`--json` 输出 `{ok, file, id, name, displayName, version, platform, schema, size, sha256, capabilities, compat, signature:{state,keyId,trusted}, host:{matchesHost,device,interpreter}, files}`；`ok` 只表示包自身完整，`signature.trusted` 与 `host.*` 是交给调用方判断的事实。复合包还校验组件锁、组件载荷（完整包）及聚合元数据；签名验证本身不变。`install` 仍走 `plugin::verify` 的严格策略，二者不共用“是否可安装”的结论。
 - 信任根：`<config>/trust.d/<keyId>.pub`（**PEM SPKI**）；未知 keyId 默认拒绝。未签名安装只由 `svcd.conf` 的 `allow_insecure_install` 控制：开启后安装路径先严格验签，失败才降级接受缺 `signature.json` 或未信任 key 的包，并在日志中标注未验签；CLI/HTTP/Web 都没有逐次 insecure 参数或勾选项。
 - 信任根由管理员管理：`svc trust list|add <file.pub>|remove <keyId>`，或 Web 控制台的 `POST /api/v1/trust?key_id=<id>` 上传；`svcd --install` 会写入内置的 store 发布钥，同名文件已存在时不覆盖。包内永不携带自己的信任根（自签自证没有意义）。
 - `svcd --install` 把内置的 store 发布公钥写到 `<config>/trust.d/signing.pub`；已存在的同名文件不覆盖，便于管理员轮换。`SVCD_TRUST_DIR` 可覆盖 trust.d，供测试与非 root 开发。
@@ -634,6 +639,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 2026-11-27（#337）：第三种就绪语义 `exec.ready = "port"`——宿主在 `exec.probe_addr`（默认 `127.0.0.1`）上连 `exec.port`，能建连才算 Ready；spawn 前先试绑一次，端口被别人占着直接启动失败并点名端口。只对 TCP 有效，`ready=port` 不建协议通道（因此不能声明 capabilities），探测线程不阻塞监督循环。
 - 2026-11-27（#332，ADR-0031）：服务树不再只是进程组——停止开始时按 `/proc` 父链快照 `setsid` 出去的子孙，polite / kill 两段都对「组 + 快照」一起发信号；卸载一个正在跑的 sshd 不再留下 dropbear 连接子进程。
 - 2026-11-29（#353，ADR-0006 修订）：插件也可以是一次性服务——manifest 顶层 `remain_after_exit: true`（默认 `false`）让成功退出 0 的插件保持 `running`/`pid` 空，语义与 core 一致。只对无通道插件开放：`exec.ready` 为 `exec`/`port`，且 `ready: "exec"` 时 `protocol ≠ 3`，并且不得声明 `lifecycle.started`；安装校验与启动扫描共用 `kernel::peer`（`is_channel_peer` 与 `one_shot_conflict`）。旧宿主忽略该字段（§11）：一次性包能装，但退出 0 仍按常驻语义报 `stopped`。
+- 2026-12-16（#954，ADR-0067/0068）：manifest 新增复合应用包的 `components` / `flows` / `configTabs`，不要求外层 `exec`；`plugin bundle` 从 `components/*.spk` 与 `flows/*.json` 聚合 `<dep>.<cap>` 能力、应用 flow 与配置 tab，默认精简包、`--fat` 解包组件载荷到 `payload/components/<dep>/`；`plugin verify` 同时校验完整包与精简包（组件锁与规范归档哈希、组件 manifest/生命周期、文件哈希与配置/能力聚合）。
 
 ## 16. 实施票（2026-11-12 拆出）
 

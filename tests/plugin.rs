@@ -2773,3 +2773,115 @@ fn an_unavailable_root_is_reported_and_force_only_forgets_the_record() {
         String::from_utf8_lossy(&listed.stdout)
     );
 }
+
+#[test]
+fn composite_fixture_bundles_thin_and_fat_and_verifies() {
+    fn copy_fixture_component(
+        sandbox: &Sandbox,
+        fixtures: &Path,
+        key: &Path,
+        name: &str,
+    ) -> PathBuf {
+        let source = sandbox.root.join(format!("fixture-{name}"));
+        copy_tree(&fixtures.join("components").join(name), &source);
+        let exec = source.join("payload/bin/agent");
+        fs::create_dir_all(exec.parent().expect("exec parent")).expect("exec dir");
+        fs::write(&exec, b"\x7fELF\x02\x01\x01\x00fixture").expect("exec");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exec, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let out = sandbox.root.join(format!("{name}.spk"));
+        let output = sandbox.run_plugin(&[
+            "bundle",
+            source.to_str().expect("source"),
+            "--key",
+            key.to_str().expect("key"),
+            "--key-id",
+            "test",
+            "--exec",
+            "payload/bin/agent",
+            "-o",
+            out.to_str().expect("out"),
+        ]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        out
+    }
+
+    let sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[58u8; 32]);
+    sandbox.write_key(&key);
+    let key_path = sandbox.root.join("composite.key");
+    fs::write(&key_path, pem_from_private(&key)).expect("key");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/composite");
+    let dep_a = copy_fixture_component(&sandbox, &fixtures, &key_path, "dep-a");
+    let dep_b = copy_fixture_component(&sandbox, &fixtures, &key_path, "dep-b");
+
+    let app = sandbox.root.join("fixture-app");
+    copy_tree(&fixtures.join("app"), &app);
+    fs::create_dir_all(app.join("components")).expect("components dir");
+    fs::copy(&dep_a, app.join("components/dep-a.spk")).expect("copy dep-a");
+    fs::copy(&dep_b, app.join("components/dep-b.spk")).expect("copy dep-b");
+
+    let thin = sandbox.root.join("demoapp-thin.spk");
+    let thin_output = sandbox.run_plugin(&[
+        "bundle",
+        app.to_str().expect("app"),
+        "--key",
+        key_path.to_str().expect("key"),
+        "--key-id",
+        "test",
+        "-o",
+        thin.to_str().expect("thin"),
+    ]);
+    assert_eq!(
+        thin_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&thin_output)
+    );
+
+    let fat = sandbox.root.join("demoapp-fat.spk");
+    let fat_output = sandbox.run_plugin(&[
+        "bundle",
+        app.to_str().expect("app"),
+        "--key",
+        key_path.to_str().expect("key"),
+        "--key-id",
+        "test",
+        "--fat",
+        "-o",
+        fat.to_str().expect("fat"),
+    ]);
+    assert_eq!(fat_output.status.code(), Some(0), "{}", stderr(&fat_output));
+
+    let thin_verify = sandbox.run_plugin(&["verify", thin.to_str().expect("thin"), "--json"]);
+    assert_eq!(
+        thin_verify.status.code(),
+        Some(0),
+        "{}",
+        stderr(&thin_verify)
+    );
+    let thin_value: Value = serde_json::from_slice(&thin_verify.stdout).expect("thin json");
+    assert_eq!(thin_value["ok"], true);
+    assert_eq!(thin_value["files"], 1u64);
+    assert_eq!(
+        thin_value["capabilities"],
+        json!(["dep-a.echo", "dep-b.add"])
+    );
+    assert_eq!(thin_value["signature"]["state"], "valid");
+    assert_eq!(thin_value["signature"]["trusted"], true);
+
+    let fat_verify = sandbox.run_plugin(&["verify", fat.to_str().expect("fat"), "--json"]);
+    assert_eq!(fat_verify.status.code(), Some(0), "{}", stderr(&fat_verify));
+    let fat_value: Value = serde_json::from_slice(&fat_verify.stdout).expect("fat json");
+    assert_eq!(fat_value["ok"], true);
+    assert!(fat_value["files"].as_u64().expect("file count") > 1);
+    assert_eq!(
+        fat_value["capabilities"],
+        json!(["dep-a.echo", "dep-b.add"])
+    );
+    assert_eq!(fat_value["signature"]["state"], "valid");
+    assert_eq!(fat_value["signature"]["trusted"], true);
+}

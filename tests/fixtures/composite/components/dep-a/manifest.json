@@ -1,0 +1,17 @@
+{
+  "id": "dep-a",
+  "name": "Dep A",
+  "version": "1.0.0",
+  "desc": "fixture composite component",
+  "capabilities": [
+    {
+      "name": "echo",
+      "desc": "echo",
+      "inputSchema": {
+        "type": "object"
+      }
+    }
+  ],
+  "config": "config/config",
+  "configSchema": "config/config.schema.json"
+}
