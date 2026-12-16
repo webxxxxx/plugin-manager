@@ -739,6 +739,39 @@ fn wait_flow_run(sandbox: &Sandbox, address: &str, flow_id: &str) -> Value {
 }
 
 #[test]
+fn composite_app_flow_accepts_component_contract_major_independent_of_app_version() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "version-token");
+    // The app version's major (0) differs from the component's (1); the flow's
+    // `uses: dep-a.echo@1` must be checked against the component contract, not
+    // the aggregate app service version.
+    let app_package = fixture.bundle_app(
+        &sandbox,
+        "versionapp",
+        "Version App",
+        "0.1.0",
+        &[&component],
+    );
+
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("read app package"),
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    wait_component(&sandbox, &address, "versionapp", "dep-a", "running");
+
+    let run = wait_flow_run(&sandbox, &address, "versionapp.greet");
+    assert_eq!(run["status"], "succeeded", "{run:?}");
+    assert!(run.to_string().contains("version-token"), "{run}");
+}
+
+#[test]
 fn a_fat_composite_package_installs_runs_configures_flows_and_uninstalls_cleanly() {
     let mut sandbox = Sandbox::new();
     let fixture = BundleFixture::new(&sandbox);

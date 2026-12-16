@@ -133,13 +133,13 @@ pub(super) fn resolve(
             detail: format!("provider {provider:?} 的契约里没有能力 {capability:?}"),
         });
     };
-    if !major_matches(uses, &service.contract.version) {
+    let contract_version = capability_contract_version(host, &provider, service, name);
+    if !major_matches(uses, &contract_version) {
         return Err(RunError {
             class: CLASS_CONTRACT.to_string(),
             detail: format!(
-                "provider {provider:?} 的契约版本 {} 对不上 {uses}（实际主版本 {:?}）",
-                service.contract.version,
-                contract_major(&service.contract.version),
+                "provider {provider:?} 的契约版本 {contract_version} 对不上 {uses}（实际主版本 {:?}）",
+                contract_major(&contract_version),
             ),
         });
     }
@@ -160,6 +160,32 @@ pub(super) fn resolve(
 /// 契约版本的主版本；`"1.2.3"` → `1`。解析不出来返回 `None`（不猜）。
 fn contract_major(version: &str) -> Option<u64> {
     version.split('.').next()?.parse().ok()
+}
+
+/// The contract version a capability's `uses` major refers to.
+///
+/// A composite app service (`impl_ref.tag == "component"`) aggregates its
+/// components' capabilities under the app's own version, while each `uses`
+/// string was generated against the providing component's version (e.g. app
+/// `0.1.0` depending on component `1.0.0` gives `dep.echo@1`). Resolve the
+/// major against the component's manifest version for `<dep>.<cap>` names; a
+/// plain plugin/core service keeps its own contract version.
+fn capability_contract_version(
+    host: &Supervisor,
+    provider: &str,
+    service: &crate::kernel::registry::Service,
+    name: &str,
+) -> String {
+    if crate::supervise::ops::component::is_component_app(service) {
+        if let Some((dep, _)) = name.split_once('.') {
+            if let Some(app) = host.components.catalog.apps.get(provider) {
+                if let Some(binding) = app.bindings.iter().find(|binding| binding.dep_id == dep) {
+                    return binding.install.manifest.version.clone();
+                }
+            }
+        }
+    }
+    service.contract.version.clone()
 }
 
 /// `uses: "<capability>@<major>"` 声明的主版本；形状不对或解析不出来返回
