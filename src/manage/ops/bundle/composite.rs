@@ -10,7 +10,7 @@
 //!   写进外层 manifest 的 `flows[]`；定义必须自带固定 `bindings`。
 //! - `manifest.json` 骨架：应用元数据；可用 `components` 条目给组件补充
 //!   `source` 元数据或提供待核对的锁字段，能力与配置 tab 始终从组件包聚合。
-//!   至少需要一个 `components/*.spk`，否则不能成为复合包。
+//!   依赖组件和 flow 都是可选的：单 flow 或单插件应用同样可以打成复合包。
 //!
 //! 两种模式的 `files[]` 会重算；不会注入 supervisor 二进制。
 
@@ -93,11 +93,6 @@ pub(super) fn prepare(
         }
     }
 
-    if component_inputs.is_empty() {
-        return Err(Problem::Invalid.error(
-            "composite bundle needs component packages under components/*.spk; capabilities and configTabs are aggregated from them",
-        ));
-    }
     let skeleton_components = parse_skeleton_components(skeleton)?;
     let metadata = skeleton_component_metadata(&skeleton_components)?;
     let mut components = Vec::with_capacity(component_inputs.len());

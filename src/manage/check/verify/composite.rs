@@ -21,10 +21,6 @@ use crate::manage::model::manifest::FileData;
 /// 复合包 manifest 的静态校验；单插件直接返回。
 pub(super) fn validate(manifest: &Manifest) -> Result<(), ProblemError> {
     if !manifest.is_composite() {
-        if !manifest.flows.is_empty() || !manifest.config_tabs.is_empty() {
-            return Err(Problem::Invalid
-                .error("flows/configTabs require components[] (a composite app package)"));
-        }
         return Ok(());
     }
     super::manifest::check_components(manifest)?;
