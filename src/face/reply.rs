@@ -160,11 +160,37 @@ pub(crate) fn project_service(status: &Value, paths: &Paths) -> Option<Value> {
     } else {
         None
     };
+    // 复合应用包（#955）：把组件条目从 details 抬到列表行，控制台手风琴直接
+    // 从同一份快照渲染各依赖的状态/版本/配置/UI 入口。
+    let components = status
+        .pointer("/details/components")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .cloned();
+    let composite = status
+        .pointer("/summary/isComposite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || components.is_some();
+    let has_config = has_config
+        || composite
+            && components.as_ref().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.get("hasConfig").and_then(Value::as_bool) == Some(true))
+            });
     let mut summary = status.get("summary").cloned()?;
     if let Some(object) = summary.as_object_mut() {
         object.insert("hasConfig".into(), Value::Bool(has_config));
         object.insert("hasUI".into(), Value::Bool(has_ui));
         object.insert("hostManaged".into(), Value::Bool(host_managed));
+        if composite {
+            object.insert("isComposite".into(), Value::Bool(true));
+            object.insert(
+                "components".into(),
+                Value::Array(components.unwrap_or_default()),
+            );
+        }
         if let Some(size) = size {
             object.insert("size".into(), json!(size));
         }

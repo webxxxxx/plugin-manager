@@ -189,8 +189,8 @@ api_routes! {
     GET    "/api/v1/apps/{app}/components"    => app_components,
     GET    "/api/v1/apps/{app}/components/{dep}/config" => app_component_config_get,
     PUT    "/api/v1/apps/{app}/components/{dep}/config" => app_component_config_put,
-    POST   "/api/v1/apps/{app}/components/{dep}/ui-token" => app_component_ui_token,
-    GET    "/api/v1/apps/{app}/components/{dep}/logs" => app_component_logs,
+    GET    "/api/v1/apps/{app}/components/{dep}/config/form" => app_component_config_form_get, PUT "/api/v1/apps/{app}/components/{dep}/config/form" => app_component_config_form_put,
+    POST   "/api/v1/apps/{app}/components/{dep}/ui-token" => app_component_ui_token, GET "/api/v1/apps/{app}/components/{dep}/logs" => app_component_logs,
 }
 
 api_quiet_routes! {

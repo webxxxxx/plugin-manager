@@ -13,20 +13,24 @@ use crate::platform::paths::Paths;
 
 use super::ComponentInstall;
 
+/// 读取一个目录里的身份标记；缺失或形状不对返回 None。
+pub fn read_identity_marker(directory: &Path) -> Option<ComponentIdentity> {
+    let bytes = std::fs::read(directory.join(IDENTITY_MARKER)).ok()?;
+    let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
+    let identity = ComponentIdentity {
+        id: text("id")?.to_string(),
+        version: text("version")?.to_string(),
+        platform: text("platform")?.to_string(),
+        sha256: text("sha256")?.to_string(),
+    };
+    identity.validate().ok()?;
+    Some(identity)
+}
+
 /// 读取一个目录里的身份标记，并校验它与给定身份一致。
 pub fn marker_matches(directory: &Path, identity: &ComponentIdentity) -> bool {
-    let Ok(bytes) = std::fs::read(directory.join(IDENTITY_MARKER)) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    value.get("id").and_then(serde_json::Value::as_str) == Some(identity.id.as_str())
-        && value.get("version").and_then(serde_json::Value::as_str)
-            == Some(identity.version.as_str())
-        && value.get("platform").and_then(serde_json::Value::as_str)
-            == Some(identity.platform.as_str())
-        && value.get("sha256").and_then(serde_json::Value::as_str) == Some(identity.sha256.as_str())
+    read_identity_marker(directory).is_some_and(|marker| marker == *identity)
 }
 
 /// 在已安装目录写身份标记，供独立安装与依赖引用共享同一份载荷识别。
@@ -105,16 +109,17 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), ProblemError> {
 }
 
 /// 把一份已解包的组件载荷装进共享存储；同一身份只装一份。
+/// 返回 `(目录, 是否本次新建)`，安装事务据此回滚。
 pub fn install_component_payload(
     paths: &Paths,
     identity: &ComponentIdentity,
     source_dir: &Path,
-) -> Result<PathBuf, ProblemError> {
+) -> Result<(PathBuf, bool), ProblemError> {
     static NEXT_STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dest = identity.install_dir(paths);
     if dest.join("manifest.json").is_file() {
         if marker_matches(&dest, identity) {
-            return Ok(dest);
+            return Ok((dest, false));
         }
         return Err(Problem::Invalid.error(format!(
             "component store {} has a mismatched identity marker",
@@ -168,11 +173,11 @@ pub fn install_component_payload(
         return Err(error);
     }
     match std::fs::rename(&staging, &dest) {
-        Ok(()) => Ok(dest),
+        Ok(()) => Ok((dest, true)),
         Err(_) if dest.join("manifest.json").is_file() => {
             let _ = std::fs::remove_dir_all(&staging);
             if marker_matches(&dest, identity) {
-                Ok(dest)
+                Ok((dest, false))
             } else {
                 Err(Problem::Invalid.error(format!(
                     "component store {} has a mismatched identity marker",
@@ -234,12 +239,27 @@ fn load_install(
     })
 }
 
-/// 解析一个组件引用：先找共享存储；再找带同一身份标记的独立安装版本目录
-/// （共用安装载荷）；最后找主插件包内的完整包载荷并落共享存储。
+/// 找一个已经安装的组件身份：共享存储优先，其次是带同一身份标记的独立
+/// 安装版本目录（同一份安装载荷的两个落点）。只读，不写盘。
+pub fn existing_component_dir(paths: &Paths, identity: &ComponentIdentity) -> Option<PathBuf> {
+    let store = identity.install_dir(paths);
+    if store.join("manifest.json").is_file() && marker_matches(&store, identity) {
+        return Some(store);
+    }
+    for root in &paths.plugin_roots {
+        let standalone = root.join(&identity.id).join(&identity.version);
+        if standalone.join("manifest.json").is_file() && marker_matches(&standalone, identity) {
+            return Some(standalone);
+        }
+    }
+    None
+}
+
+/// 解析一个组件引用：只读共享存储或同身份的独立安装载荷；安装包内嵌载荷
+/// 由安装事务在安装主插件时落进共享存储，扫描/运行路径不再写盘。
 pub fn resolve_component(
     paths: &Paths,
     reference: &ComponentRef,
-    app_version_dir: Option<&Path>,
 ) -> Result<ComponentInstall, ProblemError> {
     let identity = ComponentIdentity::from_ref(reference);
     identity.validate()?;
@@ -251,7 +271,6 @@ pub fn resolve_component(
             crate::platform::target()
         )));
     }
-    let mut tried = Vec::new();
     let store = identity.install_dir(paths);
     if store.join("manifest.json").is_file() {
         if !marker_matches(&store, &identity) {
@@ -262,32 +281,13 @@ pub fn resolve_component(
         }
         return load_install(&store, &identity);
     }
-    tried.push(store.display().to_string());
-    for root in &paths.plugin_roots {
-        let standalone = root.join(&reference.id).join(&reference.version);
-        if standalone.join("manifest.json").is_file() && marker_matches(&standalone, &identity) {
-            return load_install(&standalone, &identity);
-        }
-    }
-    if let Some(app_version_dir) = app_version_dir {
-        let relative = reference
-            .path
-            .clone()
-            .unwrap_or_else(|| format!("payload/components/{}", reference.id));
-        if crate::kernel::layout::check_path(&relative).is_ok() {
-            let local = app_version_dir.join(&relative);
-            if local.join("manifest.json").is_file() {
-                load_install(&local, &identity)?;
-                let stored = install_component_payload(paths, &identity, &local)?;
-                return load_install(&stored, &identity);
-            }
-            tried.push(local.display().to_string());
-        }
-    }
-    Err(Problem::Invalid.error(format!(
-        "component {} {} is not installed (looked in {})",
-        reference.id,
-        reference.version,
-        tried.join(", ")
-    )))
+    let Some(dir) = existing_component_dir(paths, &identity) else {
+        return Err(Problem::Invalid.error(format!(
+            "component {} {} is not installed (looked in {})",
+            reference.id,
+            reference.version,
+            store.display()
+        )));
+    };
+    load_install(&dir, &identity)
 }

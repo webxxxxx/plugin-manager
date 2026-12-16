@@ -112,6 +112,8 @@ impl Daemon {
             self.restart_after_install(call, id, clock);
         }
         self.bump_catalog();
+        #[cfg(feature = "flow")]
+        self.flow.flows_changed();
         info!(
             "call={} {}",
             call,

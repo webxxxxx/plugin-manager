@@ -448,6 +448,11 @@ async function removePlugin(id) {
 
 function openConfig(id) {
   if (BUSY) return;
+  const plugin = pluginById(id);
+  if (plugin && plugin.isComposite === true) {
+    openCompositeConfig(plugin);
+    return;
+  }
   lock(true);
   boundedFetch('/api/v1/config/' + encodeURIComponent(id) + '/form', {
     credentials: 'same-origin',
@@ -1203,6 +1208,373 @@ function showConfigFormModal(id, data) {
   foot.appendChild(save);
 }
 
+// --- 复合应用包：配置 tabs、组件 UI 与日志（#955） -------------------------
+
+function compositeConfigTabs(app) {
+  const seen = new Set();
+  const tabs = [];
+  (app.components || []).forEach(function (component) {
+    if (component.hasConfigSchema !== true || !component.dep || seen.has(component.dep)) return;
+    seen.add(component.dep);
+    tabs.push(component);
+  });
+  return tabs;
+}
+
+function openCompositeConfig(app, focusDep) {
+  if (BUSY) return;
+  const tabs = compositeConfigTabs(app);
+  if (focusDep && !tabs.some(function (tab) { return tab.dep === focusDep; })) {
+    const selected = (app.components || []).find(function (component) {
+      return component.dep === focusDep && component.hasConfig === true;
+    });
+    if (selected) { openComponentRawConfig(app, selected); return; }
+  }
+  if (!tabs.length) {
+    const first = (app.components || []).find(function (component) {
+      return component.hasConfig === true;
+    });
+    if (first) { openComponentRawConfig(app, first); return; }
+    toast('这个应用没有可配置的组件', 'info');
+    return;
+  }
+  lock(true);
+  const loads = tabs.map(function (tab) {
+    const target = appComponentConfigTarget(app, tab);
+    return boundedFetch(target.formPath, {
+      credentials: 'same-origin',
+      headers: authHeaders()
+    }).then(async function (response) {
+      if (response.status === 404) return { tab: tab, data: null };
+      if (!response.ok) throw new Error(await errorText(response));
+      return { tab: tab, data: await response.json() };
+    }).catch(function (error) {
+      return { tab: tab, data: null, error: error.message };
+    });
+  });
+  Promise.all(loads).then(function (results) {
+    lock(false);
+    const active = tabs.find(function (tab) { return tab.dep === focusDep; }) || tabs[0];
+    showCompositeConfigModal(app, results, active.dep);
+  }).catch(function (error) {
+    lock(false);
+    toast('读取配置失败：' + error.message, 'err');
+  });
+}
+
+function appComponentConfigTarget(app, component) {
+  const dep = component.dep;
+  return {
+    app: app,
+    dep: dep,
+    component: component,
+    formPath: '/api/v1/apps/' + encodeURIComponent(app.id) + '/components/' + encodeURIComponent(dep) + '/config/form',
+    rawPath: '/api/v1/apps/' + encodeURIComponent(app.id) + '/components/' + encodeURIComponent(dep) + '/config'
+  };
+}
+
+function showCompositeConfigModal(app, results, activeDep) {
+  const win = openAppWindow(app, { form: true, label: ' 配置' });
+  const byDep = new Map();
+  const tabBar = document.createElement('div');
+  tabBar.className = 'config-tabs';
+  tabBar.setAttribute('role', 'tablist');
+  win.body.appendChild(tabBar);
+
+  const status = document.createElement('span');
+  status.className = 'sheet-status';
+  const meta = document.createElement('span');
+  meta.className = 'config-meta';
+  let active = null;
+
+  results.forEach(function (result) {
+    const tab = result.tab;
+    const panel = document.createElement('div');
+    panel.className = 'config-tab-panel';
+    panel.setAttribute('role', 'tabpanel');
+    panel.hidden = true;
+    win.body.appendChild(panel);
+    const controller = result.data && !result.error && result.data.available === true
+      ? mountCompositeConfigPanel(panel, app, result.data, appComponentConfigTarget(app, tab), function (text) {
+          status.textContent = text || '';
+          meta.hidden = Boolean(text);
+        })
+      : null;
+    if (result.error || !result.data) {
+      const warning = document.createElement('p');
+      warning.className = 'config-unavailable';
+      warning.textContent = result.error ? ('读取失败：' + result.error) : '这个组件没有可用的配置表单。';
+      panel.appendChild(warning);
+    } else if (result.data.available !== true) {
+      const warning = document.createElement('p');
+      warning.className = 'config-unavailable';
+      warning.textContent = result.data.reason || '这份配置只能用原文编辑。';
+      panel.appendChild(warning);
+    }
+    const tabButton = button(result.tab.configTitle || result.tab.displayName || result.tab.dep, 'ghost config-tab', function () {
+      selectTab(result.tab.dep);
+    });
+    tabButton.type = 'button';
+    tabButton.setAttribute('role', 'tab');
+    tabButton.dataset.dep = result.tab.dep;
+    tabBar.appendChild(tabButton);
+    byDep.set(result.tab.dep, {
+      tab: result.tab,
+      panel: panel,
+      button: tabButton,
+      data: result.data,
+      controller: controller,
+      statusText: ''
+    });
+  });
+
+  function selectTab(dep) {
+    const entry = byDep.get(dep) || byDep.values().next().value;
+    if (!entry) return;
+    active = entry;
+    byDep.forEach(function (candidate) {
+      const on = candidate === entry;
+      candidate.panel.hidden = !on;
+      candidate.button.classList.toggle('active', on);
+      candidate.button.setAttribute('aria-selected', String(on));
+    });
+    status.textContent = entry.statusText || '';
+    meta.hidden = Boolean(status.textContent);
+    meta.textContent = entry.data
+      ? ('格式 ' + (entry.data.format || '-') + (entry.controller ? ' · ' + entry.controller.fieldCount() + ' 个字段' : ''))
+      : '';
+    save.disabled = !entry.controller || entry.data.available !== true;
+  }
+  function rememberStatus(entry, text) {
+    entry.statusText = text || '';
+    if (active === entry) {
+      status.textContent = entry.statusText;
+      meta.hidden = Boolean(entry.statusText);
+    }
+  }
+
+  const raw = button('原文', 'ghost', function () {
+    if (!active) return;
+    const tab = active.tab;
+    win.close();
+    openComponentRawConfig(app, tab);
+  });
+  const cancel = button('取消', 'ghost', function () { win.close(); });
+  const save = button('保存', '', async function () {
+    if (!active || !active.controller || BUSY) return;
+    save.disabled = true;
+    const ok = await active.controller.save(function (text) { rememberStatus(active, text); });
+    save.disabled = false;
+    if (ok) {
+      active.statusText = '';
+      status.textContent = '';
+      meta.hidden = false;
+      toast('配置已保存，子插件实例将按新配置启动/切换', 'ok');
+    }
+  });
+  win.foot.appendChild(meta);
+  win.foot.appendChild(status);
+  win.foot.appendChild(raw);
+  win.foot.appendChild(cancel);
+  win.foot.appendChild(save);
+  selectTab(activeDep);
+}
+
+function mountCompositeConfigPanel(panel, app, data, target, say) {
+  const schema = data.schema || {};
+  const fields = Array.isArray(schema.fields) ? schema.fields : [];
+  const state = {
+    values: JSON.parse(JSON.stringify(data.values || {})),
+    dirty: new Set(),
+    arrayDirty: new Set(),
+    arrayFields: {}
+  };
+  const readers = [];
+  function flushReaders() {
+    readers.forEach(function (reader) {
+      if (!reader.dirty || !reader.field.editable) return;
+      configSetAt(state.values, reader.path, reader.read());
+    });
+  }
+  state.flush = flushReaders;
+  const sections = document.createElement('div');
+  sections.className = 'config-sections';
+  panel.appendChild(sections);
+
+  function renderAll() {
+    const scrollTop = panel.scrollTop;
+    sections.textContent = '';
+    readers.length = 0;
+    state.arrayFields = {};
+    if (fields.length) {
+      configRenderSections(sections, fields, readers, state, renderAll);
+    } else {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.style.margin = '2px 2px 0';
+      empty.textContent = 'schema 没有声明可编辑字段；可以切到原文编辑。';
+      sections.appendChild(empty);
+    }
+    panel.scrollTop = scrollTop;
+  }
+  renderAll();
+
+  async function save(setStatus) {
+    let first = null;
+    const values = {};
+    readers.forEach(function (reader) {
+      reader.setError('');
+      if (!reader.field.editable || !reader.dirty) return;
+      const value = reader.read();
+      const message = configValidate(reader.field, value);
+      if (message) {
+        reader.setError(message);
+        if (!first) first = reader.control;
+        return;
+      }
+      configSetAt(state.values, reader.path, value);
+    });
+    if (first) {
+      setStatus('有字段需要修正');
+      if (first.focus) first.focus();
+      return false;
+    }
+    let arrayError = '';
+    state.arrayDirty.forEach(function (key) {
+      const path = JSON.parse(key);
+      const field = state.arrayFields[key];
+      const value = configValueAt(state.values, path);
+      const list = Array.isArray(value) ? value : [];
+      if (field && field.minItems !== undefined && list.length < field.minItems) {
+        arrayError = '「' + (field.label || field.key) + '」至少需要 ' + field.minItems + ' 项';
+        return;
+      }
+      if (field && field.maxItems !== undefined && list.length > field.maxItems) {
+        arrayError = '「' + (field.label || field.key) + '」最多 ' + field.maxItems + ' 项';
+        return;
+      }
+      configSetAt(values, path, list);
+    });
+    if (arrayError) {
+      setStatus(arrayError);
+      return false;
+    }
+    readers.forEach(function (reader) {
+      if (!reader.dirty || !reader.field.editable || reader.inArray || reader.field.type === 'array') return;
+      configSetAt(values, reader.path, reader.read());
+    });
+    lock(true);
+    setStatus('保存中…');
+    try {
+      const response = await boundedFetch(target.formPath, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ values: values })
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(function () { return {}; });
+        const refusal = body.error || {};
+        if (Array.isArray(refusal.fields)) {
+          refusal.fields.forEach(function (issue) {
+            const wanted = String(issue.key);
+            const reader = readers.find(function (candidate) {
+              return configPathText(candidate.path) === wanted;
+            });
+            if (reader) reader.setError(issue.message);
+          });
+        }
+        throw new Error(refusal.message || ('HTTP ' + response.status));
+      }
+      state.dirty.clear();
+      state.arrayDirty.clear();
+      setStatus('');
+      toast('已保存 ' + (target.component.configTitle || target.component.displayName || target.dep) + ' 配置', 'ok');
+      return true;
+    } catch (error) {
+      setStatus(error.message);
+      toast('保存失败：' + error.message, 'err');
+      return false;
+    } finally {
+      lock(false);
+    }
+  }
+  return {
+    fieldCount: function () { return readers.length; },
+    save: save
+  };
+}
+
+function openComponentRawConfig(app, component) {
+  if (BUSY) return;
+  const target = appComponentConfigTarget(app, component);
+  lock(true);
+  boundedFetch(target.rawPath, {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: authHeaders({ Accept: 'text/plain' })
+  }).then(async function (response) {
+    if (response.status === 404) throw new Error('该组件没有配置');
+    if (!response.ok) throw new Error(await errorText(response));
+    return response.text();
+  }).then(function (text) {
+    lock(false);
+    const title = component.configTitle || component.displayName || component.dep;
+    const win = openAppWindow(app, { form: true, label: ' 配置 · ' + title });
+    win.body.classList.add('raw');
+    const area = document.createElement('textarea');
+    area.className = 'config-raw';
+    area.value = text;
+    win.body.appendChild(area);
+    const cancel = button('取消', 'ghost', function () { win.close(); });
+    const save = button('保存', '', function () {
+      if (BUSY) return;
+      lock(true);
+      boundedFetch(target.rawPath, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: authHeaders({ 'Content-Type': 'text/plain' }),
+        body: area.value
+      }).then(async function (response) {
+        if (!response.ok) throw new Error(await errorText(response));
+        win.close();
+        toast('配置已保存，子插件实例将按新配置启动/切换', 'ok');
+      }).catch(function (error) {
+        toast('保存失败：' + error.message, 'err');
+      }).finally(function () { lock(false); });
+    });
+    win.foot.appendChild(cancel);
+    win.foot.appendChild(save);
+  }).catch(function (error) {
+    lock(false);
+    toast('读取配置失败：' + error.message, 'err');
+  });
+}
+
+async function openComponentUI(app, component) {
+  if (BUSY) return;
+  if (!(await ensureStarted(app))) return;
+  if (BUSY) return;
+  lock(true);
+  try {
+    const body = await api('/api/v1/apps/' + encodeURIComponent(app.id) + '/components/' + encodeURIComponent(component.dep) + '/ui-token', { method: 'POST' });
+    showPluginWindow({
+      id: app.id + ':' + component.dep,
+      displayName: (component.displayName || component.dep) + ' · ' + (app.displayName || app.id),
+      icon: app.icon,
+      version: component.version
+    }, body.url);
+  } catch (error) {
+    toast('打开失败：' + error.message, 'err');
+  } finally {
+    lock(false);
+  }
+}
+
+function openComponentLogs(appId, dep, name) {
+  loadLogs({ kind: 'component', app: appId, dep: dep, id: name || dep });
+}
+
 function openLogs(id) {
   loadLogs({ kind: 'plugin', id: id });
 }
@@ -1219,12 +1591,16 @@ function openFlowLogs() {
 function logName(target) {
   if (target.kind === 'daemon') return 'svcd';
   if (target.kind === 'flow') return '编排';
+  if (target.kind === 'component') return target.id || target.dep;
   return target.id;
 }
 
 function logUrl(target) {
   if (target.kind === 'daemon') return '/api/v1/logs';
   if (target.kind === 'flow') return '/api/v1/flows/logs';
+  if (target.kind === 'component') {
+    return '/api/v1/apps/' + encodeURIComponent(target.app) + '/components/' + encodeURIComponent(target.dep) + '/logs';
+  }
   return '/api/v1/logs/' + encodeURIComponent(target.id);
 }
 

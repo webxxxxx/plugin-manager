@@ -1,4 +1,15 @@
 .plugin-cell { display:flex; align-items:center; gap:13px; min-width:0; }
+/* 复合应用包（#955）：应用行可展开依赖子插件手风琴。 */
+.accordion-toggle { flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:6px; background:transparent; color:#5b6677; cursor:pointer; }
+.accordion-toggle:hover { background:var(--brand-soft); color:var(--brand); }
+.accordion-toggle:active { transform:none; }
+.plugin-component-row td { background:#fafbfe; border-top:1px solid var(--line-soft); }
+.plugin-component-cell { display:flex; align-items:flex-start; gap:10px; min-width:0; padding-left:14px; }
+.plugin-component-branch { flex:none; color:#9aa8bc; font-family:var(--mono); font-size:12px; line-height:20px; }
+.plugin-component-main { min-width:0; }
+.plugin-component-name { font-size:13px; font-weight:600; color:#26303c; line-height:20px; }
+.plugin-component-row td.version { color:#5b6677; }
+.plugin-component-row .actions { min-height:24px; }
 .plugin-mark { flex:none; width:34px; height:34px; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; background:var(--mark-bg,#eef2f9); color:var(--mark-ink,#5c6b82); box-shadow:inset 0 0 0 1px rgba(16,24,40,.05); }
 .plugin-mark-button { flex:none; display:flex; padding:0; border:0; background:transparent; height:auto; border-radius:10px; }
 .plugin-mark-button:hover:not(:disabled) { background:transparent; border-color:transparent; }

@@ -11,7 +11,8 @@ use super::{
 };
 use crate::kernel::failure::Problem;
 use crate::manage::model::config_schema::{
-    effective_value, normalize_value, required_satisfied, ConfigField, ConfigFormat, FieldType,
+    effective_value, normalize_value, required_satisfied, ConfigField, ConfigFormat, ConfigSchema,
+    FieldType,
 };
 use crate::manage::model::layout::active_config;
 use crate::manage::ops::config::replace_config;
@@ -46,7 +47,19 @@ pub fn apply_form_with(
         .map_err(|error| Problem::Internal.error(format!("read config: {}", error)))?;
     let text =
         String::from_utf8(raw).map_err(|_| bad("配置文件不是 UTF-8，不能用 schema 表单保存"))?;
+    let (next, changed) = apply_form_text(&schema, &text, body)?;
+    guard(next.as_bytes())?;
+    replace_config(paths, id, next.as_bytes(), true)?;
+    Ok(changed)
+}
 
+/// 把一份 `{"values": …}` 表单补丁应用到配置原文上，只做 schema 校验与
+/// 文本改写，不落盘；组件配置 tab 与普通插件表单共用这一条写入计算。
+pub fn apply_form_text(
+    schema: &ConfigSchema,
+    text: &str,
+    body: &[u8],
+) -> Result<(String, usize), FormError> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|_| bad("请求体必须是 JSON：{\"values\": {\"字段\": 值}}"))?;
     let values = value
@@ -54,7 +67,7 @@ pub fn apply_form_with(
         .and_then(Value::as_object)
         .ok_or_else(|| bad("请求体必须包含 values 对象"))?;
 
-    let counts = discover_counts(schema.format, &text, &schema).map_err(|reason| {
+    let counts = discover_counts(schema.format, text, schema).map_err(|reason| {
         bad(&format!(
             "当前配置无法按 schema 解析，请先用原文编辑器修正：{reason}"
         ))
@@ -135,11 +148,11 @@ pub fn apply_form_with(
         });
     }
     if changes.is_empty() && replacements.is_empty() {
-        return Ok(0);
+        return Ok((text.to_string(), 0));
     }
 
     let current =
-        read_values(schema.format, &text, &all_fields).map_err(|reason| FormError::BadRequest {
+        read_values(schema.format, text, &all_fields).map_err(|reason| FormError::BadRequest {
             message: format!("当前配置无法按 schema 解析，请先用原文编辑器修正：{reason}"),
             fields: Vec::new(),
         })?;
@@ -178,18 +191,16 @@ pub fn apply_form_with(
     }
 
     let mut next = if changes.is_empty() {
-        text.clone()
+        text.to_string()
     } else {
-        write_values(schema.format, &text, &all_fields, &changes)
+        write_values(schema.format, text, &all_fields, &changes)
             .map_err(|reason| bad(&format!("写回配置失败：{reason}")))?
     };
     for (path, elements, node) in &replacements {
         next = replace_array_values(schema.format, &next, path, elements, node)
             .map_err(|reason| bad(&format!("写回配置失败：{reason}")))?;
     }
-    guard(next.as_bytes())?;
-    replace_config(paths, id, next.as_bytes(), true)?;
-    Ok(changes.len() + replacements.len())
+    Ok((next, changes.len() + replacements.len()))
 }
 
 fn under_scalar_array(path: &str, fields: &[ConfigField]) -> bool {

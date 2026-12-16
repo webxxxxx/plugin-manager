@@ -164,8 +164,16 @@ impl ComponentIdentity {
     }
 }
 
-/// 配置文件内容指纹：完整 sha256；实例目录用其 128 bit 前缀，日志里显示短值。
+/// 配置内容指纹：完整 sha256；实例目录用其 128 bit 前缀，日志里显示短值。
+///
+/// JSON 配置先按语义规范化（键顺序、空白、换行不改变“配置相同”的判定，
+/// 这样表单保存后的 pretty JSON 能复用模板同值的实例）；其它格式按原文。
 pub fn config_fingerprint(bytes: &[u8]) -> String {
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        if let Ok(canonical) = serde_json::to_vec(&value) {
+            return hex_sha256(&canonical);
+        }
+    }
     hex_sha256(bytes)
 }
 

@@ -515,7 +515,8 @@ function flowMatches(flow) {
   const triggers = (flow.triggers || []).map(function (trigger) {
     return trigger.id + ' ' + trigger.kind + ' ' + (trigger.cron || '');
   }).join(' ');
-  return (flow.id + ' ' + (flow.version || '') + ' ' + triggers).toLowerCase().indexOf(query) >= 0;
+  const app = (flow.app || '') + ' ' + (flow.appName || '') + ' ' + (flow.flowName || '');
+  return (flow.id + ' ' + app + ' ' + (flow.version || '') + ' ' + triggers).toLowerCase().indexOf(query) >= 0;
 }
 
 function setFlowQuery(value) {
@@ -537,7 +538,24 @@ function renderFlows() {
       (invalid ? invalid + ' 个无效定义' : '定义全部有效');
   const rows = $('flowRows');
   rows.textContent = '';
-  flows.forEach(function (flow) { rows.appendChild(flowRow(flow)); });
+  // 普通 flow 留在根级；带 vendored app 的 flow 按应用分组，组标题是应用名，
+  // 组内显示原 flow 名（#955）。
+  const rootFlows = flows.filter(function (flow) { return !flow.app; });
+  const groups = new Map();
+  flows.filter(function (flow) { return Boolean(flow.app); }).forEach(function (flow) {
+    const key = flow.app;
+    if (!groups.has(key)) {
+      groups.set(key, { app: key, appName: flow.appName || flow.app, flows: [] });
+    }
+    groups.get(key).flows.push(flow);
+  });
+  rootFlows.forEach(function (flow) { rows.appendChild(flowRow(flow)); });
+  Array.from(groups.values()).sort(function (left, right) {
+    return String(left.appName).localeCompare(String(right.appName)) || String(left.app).localeCompare(String(right.app));
+  }).forEach(function (group) {
+    rows.appendChild(flowGroupRow(group));
+    group.flows.forEach(function (flow) { rows.appendChild(flowRow(flow)); });
+  });
   const emptyTitle = $('flowEmpty').querySelector('.empty-title');
   const emptyHint = $('flowEmpty').querySelector('.muted');
   if (all.length && !flows.length) {
@@ -649,10 +667,23 @@ function flowNameText(id) {
   return text.length > FLOW_NAME_LIMIT ? text.slice(0, FLOW_NAME_LIMIT) + '…' : text;
 }
 
+function flowGroupRow(group) {
+  const row = flowEl('tr', 'flow-group-row');
+  const cell = flowEl('td');
+  cell.colSpan = 8;
+  const title = flowEl('span', 'flow-group-title', group.appName || group.app);
+  const count = flowEl('span', 'flow-group-count', group.flows.length + ' 条 flow');
+  cell.appendChild(title);
+  cell.appendChild(count);
+  row.appendChild(cell);
+  return row;
+}
+
 function flowRow(flow) {
   const row = flowEl('tr');
   const nameCell = flowEl('td', 'flow-cell');
-  const nameButton = flowEl('button', 'flow-name', flowNameText(flow.id));
+  const shownName = flow.app ? (flow.flowName || flow.id) : flow.id;
+  const nameButton = flowEl('button', 'flow-name', flowNameText(shownName));
   nameButton.type = 'button';
   nameButton.title = String(flow.id);
   nameButton.setAttribute('aria-label', '打开编排 ' + flow.id);
@@ -674,10 +705,21 @@ function flowRow(flow) {
 
   const actions = flowEl('td');
   const buttons = flowEl('div', 'flow-actions');
-  buttons.appendChild(rowActionButton({
-    icon: 'edit', label: '编辑定义', title: '在 flow/2.0 编辑器里打开',
-    run: function () { openFlowDocument(flow.id); }
-  }));
+  if (flow.readOnly === true) {
+    buttons.appendChild(rowActionButton({
+      icon: 'copy', label: '复制到根', title: '应用自带的 flow 只读；复制到根级后再编辑',
+      run: function () { copyAppFlow(flow); }
+    }));
+    buttons.appendChild(rowActionButton({
+      icon: 'detail', label: '查看定义', title: '只读查看这份应用 flow 的定义',
+      run: function () { openFlowDocument(flow.id); }
+    }));
+  } else {
+    buttons.appendChild(rowActionButton({
+      icon: 'edit', label: '编辑定义', title: '在 flow/2.0 编辑器里打开',
+      run: function () { openFlowDocument(flow.id); }
+    }));
+  }
   buttons.appendChild(rowActionButton({
     icon: 'play', label: '执行一次', title: '用这份定义执行一次',
     run: function () { openRunDialog(flow.id); }
@@ -706,10 +748,12 @@ function flowRow(flow) {
   }));
   // 「只看这个流的运行」与「运行记录」曾经共用 history 图标，操作列里出现
   // 两个一模一样的时钟；筛选入口统一放到运行子页签的「按流筛选」。
-  buttons.appendChild(rowActionButton({
-    icon: 'remove', label: '删除定义', title: '删除这份 flow 定义', danger: true,
-    run: function () { deleteFlow(flow); }
-  }));
+  if (flow.readOnly !== true) {
+    buttons.appendChild(rowActionButton({
+      icon: 'remove', label: '删除定义', title: '删除这份 flow 定义', danger: true,
+      run: function () { deleteFlow(flow); }
+    }));
+  }
   actions.appendChild(buttons);
   row.appendChild(actions);
   return row;
@@ -866,12 +910,66 @@ function openFlowDocument(flowId) {
   api('/api/v1/flows/' + encodeURIComponent(flowId) + '/definition').then(function (record) {
     const definition = record && record.definition !== undefined ? record.definition : record;
     const revision = record && record.revision ? record.revision : null;
+    if (record && record.readOnly === true) {
+      openReadOnlyFlow(definition, record);
+      return;
+    }
     const options = revision ? { revision: revision } : {};
     openV4Editor(definition, options);
   }).catch(function (error) {
     if (String(error.message) === '需要登录') return;
     toast('打开流失败：' + error.message, 'err');
   });
+}
+
+function openReadOnlyFlow(definition, record) {
+  const dialog = openDialog({
+    title: '应用 flow（只读）',
+    hint: (record.appName ? record.appName + ' 自带' : '由应用安装') + '的 flow 定义只读；可以复制到根级后再编辑。',
+    width: 'min(760px, 96vw)'
+  });
+  const area = document.createElement('textarea');
+  area.className = 'config-raw flow-readonly-doc';
+  area.readOnly = true;
+  area.value = JSON.stringify(definition, null, 2);
+  dialog.body.appendChild(area);
+  const copy = button('复制到根', '', function () {
+    dialog.close();
+    copyFlowDefinition(definition);
+  });
+  const close = button('关闭', 'ghost', function () { dialog.close(); });
+  dialog.actions.appendChild(copy);
+  dialog.actions.appendChild(close);
+}
+
+function copyAppFlow(flow) {
+  api('/api/v1/flows/' + encodeURIComponent(flow.id) + '/definition').then(function (record) {
+    const definition = record && record.definition !== undefined ? record.definition : record;
+    copyFlowDefinition(definition, flow.flowName || '');
+  }).catch(function (error) {
+    if (String(error.message) === '需要登录') return;
+    toast('读取定义失败：' + error.message, 'err');
+  });
+}
+
+function copyFlowDefinition(definition, suggested) {
+  const taken = new Set((FLOW_ROSTER || []).map(function (flow) { return flow.id; }));
+  const sourceId = String(definition && definition.id ? definition.id : '');
+  const sourceFlow = (FLOW_ROSTER || []).find(function (flow) { return flow.id === sourceId; });
+  const prefix = sourceFlow && sourceFlow.app ? sourceFlow.app + '.' : '';
+  let base = String(suggested || sourceFlow && sourceFlow.flowName || sourceId);
+  if (prefix && base.indexOf(prefix) === 0) base = base.slice(prefix.length);
+  if (!base) base = 'copy';
+  let id = base;
+  let index = 2;
+  while (taken.has(id)) {
+    id = base + '-copy' + (index > 2 ? index : '');
+    index += 1;
+  }
+  const copy = JSON.parse(JSON.stringify(definition || {}));
+  copy.id = id;
+  toast('已复制为 ' + id + '，保存后写入根级', 'info');
+  openV4Editor(copy, {});
 }
 
 function emptyFlowDoc(id, version) {

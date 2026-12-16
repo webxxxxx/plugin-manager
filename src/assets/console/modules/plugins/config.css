@@ -45,3 +45,9 @@
 .config-error { color:var(--danger); font-size:12px; min-height:0; }
 .config-error:empty { display:none; }
 .config-unavailable { margin:0 0 12px; padding:10px 12px; border:1px solid #f2d9b0; background:#fff8ec; border-radius:9px; color:#7a5b20; font-size:12.5px; line-height:1.6; }
+/* 复合应用包配置页的组件 tabs（#955）：每个有 schema 的子插件一个 tab。 */
+.config-tabs { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; padding:4px; border:1px solid var(--line); border-radius:11px; background:#eef2f8; }
+.config-tab { height:30px; padding:0 12px; border:0; border-radius:8px; background:transparent; color:#4a5564; font-size:12.5px; font-weight:600; }
+.config-tab:hover:not(:disabled) { background:#e3eaf5; color:var(--text); }
+.config-tab.active { background:#fff; color:var(--brand-strong); box-shadow:0 1px 2px rgba(16,24,40,.08); }
+.config-tab-panel[hidden] { display:none; }

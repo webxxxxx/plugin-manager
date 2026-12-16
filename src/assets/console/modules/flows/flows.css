@@ -167,6 +167,12 @@ textarea.preview.run-output-text { width:100%; min-height:55vh; box-sizing:borde
 .run-history-trigger { max-width:26ch; overflow:hidden; color:var(--muted); font-size:12px; text-overflow:ellipsis; white-space:nowrap; }
 .run-history-table .flow-actions { justify-content:flex-start; }
 
+/* 应用自带 flow 的分组头与只读查看（#955）。 */
+.flow-group-row td { padding:9px 24px 5px; background:#f7f9fc; border-top:1px solid var(--line-soft); }
+.flow-group-title { font-size:12.5px; font-weight:700; color:#39465a; }
+.flow-group-count { margin-left:8px; font-size:11.5px; color:var(--muted); }
+.flow-readonly-doc { width:100%; height:min(420px,56vh); resize:vertical; }
+
 @media (max-width: 760px) {
   .trigger-row { grid-template-columns:minmax(0,1fr) 96px; }
   .trigger-row > .trigger-schedule,

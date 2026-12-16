@@ -173,6 +173,8 @@ impl Daemon {
                     log::Level::Info,
                     &format!("plugin {} uninstalled", state.id),
                 );
+                #[cfg(feature = "flow")]
+                self.flow.flows_changed();
                 rpc::ok(entry.id, json!({ "ok": true }))
             }
             Err(error) => problem_response(entry.id, -32007, error),
@@ -224,6 +226,21 @@ impl Daemon {
                 reply.send(rpc::to_line(&stamp_call(response, call)));
                 return;
             }
+        }
+        let dependents =
+            crate::manage::ops::component::standalone_dependents(&self.config.paths, &service);
+        if !dependents.is_empty() {
+            let response = problem_response(
+                id,
+                -32007,
+                Problem::Conflict.error(format!(
+                    "plugin {} is still depended on by composite app(s): {}; uninstall those apps first",
+                    service,
+                    dependents.join(", ")
+                )),
+            );
+            reply.send(rpc::to_line(&stamp_call(response, call)));
+            return;
         }
         let phase = if self.host.is_running(&service) {
             match self.host.stop_service_begin(&service, clock) {

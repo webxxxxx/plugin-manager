@@ -43,6 +43,8 @@ mod backup_rules;
 mod call;
 #[path = "http/component.rs"]
 mod component;
+#[path = "http/composite.rs"]
+mod composite;
 #[path = "http/config.rs"]
 mod config;
 #[path = "http/control.rs"]

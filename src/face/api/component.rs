@@ -66,6 +66,35 @@ impl ApiFace {
         Response::json(200, &json!({ "saved": true }))
     }
 
+    pub(super) fn app_component_config_form_get(&self, call: &ApiCall<'_>) -> Response {
+        let app = call.param("app");
+        let dep = call.param("dep");
+        if let Err(response) = self.component_effective(&app, &dep).map(|_| ()) {
+            return response;
+        }
+        match crate::manage::ops::component::read_component_form(&self.config.paths, &app, &dep) {
+            Ok(view) => Response::json(200, &view.to_json()),
+            Err(error) => component_form_error(&dep, error),
+        }
+    }
+
+    pub(super) fn app_component_config_form_put(&self, call: &ApiCall<'_>) -> Response {
+        let app = call.param("app");
+        let dep = call.param("dep");
+        if let Err(response) = self.component_effective(&app, &dep).map(|_| ()) {
+            return response;
+        }
+        match crate::manage::ops::component::apply_component_form(
+            &self.config.paths,
+            &app,
+            &dep,
+            call.body(),
+        ) {
+            Ok(changed) => Response::json(200, &json!({ "saved": true, "changed": changed })),
+            Err(error) => component_form_error(&dep, error),
+        }
+    }
+
     pub(super) fn app_component_ui_token(&self, call: &ApiCall<'_>) -> Response {
         let app = call.param("app");
         let dep = call.param("dep");
@@ -118,5 +147,45 @@ impl ApiFace {
             return error_response(404, "not_found", &format!("no log for {}", dep));
         };
         self.tail_log_rpc(instance, call.query())
+    }
+}
+
+fn component_form_error(dep: &str, error: crate::manage::ops::config_form::FormError) -> Response {
+    use crate::manage::ops::config_form::FormError;
+    match error {
+        FormError::NoConfig => error_response(
+            404,
+            "not_found",
+            &format!("component {} has no config", dep),
+        ),
+        FormError::NoSchema => error_response(
+            404,
+            "not_found",
+            &format!("component {} has no config schema", dep),
+        ),
+        FormError::Schema(reason) => error_response(409, "conflict", &reason),
+        FormError::BadRequest { message, fields } => {
+            let fields: Vec<Value> = fields
+                .iter()
+                .map(|field| {
+                    json!({
+                        "key": field.key,
+                        "kind": field.kind,
+                        "message": field.message,
+                    })
+                })
+                .collect();
+            Response::json(
+                400,
+                &json!({
+                    "error": {
+                        "code": "bad_request",
+                        "message": message,
+                        "fields": fields,
+                    }
+                }),
+            )
+        }
+        FormError::Problem(error) => problem_error_response(&error),
     }
 }
