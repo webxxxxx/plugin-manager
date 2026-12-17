@@ -19,7 +19,7 @@ use crate::daemon::flow_runtime::{FlowRuntime, RUNS_PAGE};
 pub(super) fn snapshot(host: &Supervisor, flow: &FlowRuntime, now: Now, config: &Config) -> Value {
     json!({
         "services": services(&host.statuses(now), config),
-        "packages": services(&host.packages(now), config),
+        "packages": packages(&host.packages(now), config),
         "flows": Vec::<Value>::new(),
         "runs": runs(flow),
     })
@@ -29,7 +29,7 @@ pub(super) fn snapshot(host: &Supervisor, flow: &FlowRuntime, now: Now, config: 
 pub(super) fn snapshot(host: &Supervisor, now: Now, config: &Config) -> Value {
     json!({
         "services": services(&host.statuses(now), config),
-        "packages": services(&host.packages(now), config),
+        "packages": packages(&host.packages(now), config),
         "flows": Vec::<Value>::new(),
         "runs": Vec::<Value>::new(),
     })
@@ -41,6 +41,21 @@ fn services(statuses: &[crate::kernel::projection::Status], config: &Config) -> 
         .filter_map(|status| {
             let value = serde_json::to_value(status).ok()?;
             crate::face::reply::project_service(&value, &config.paths)
+        })
+        .collect()
+}
+
+/// 工具型包在 `svc.list` 里由 List 命令补 `toolOnly: true`；控制台快照走
+/// `host.packages()` 这条直路，不能漏掉它——漏了控制台就把它当普通服务，
+/// 显示「已停止」和自启开关。这里补上与 `svc.list` 一致的标记。
+fn packages(statuses: &[crate::kernel::projection::Status], config: &Config) -> Vec<Value> {
+    services(statuses, config)
+        .into_iter()
+        .map(|mut row| {
+            if let Some(object) = row.as_object_mut() {
+                object.insert("toolOnly".to_string(), Value::Bool(true));
+            }
+            row
         })
         .collect()
 }

@@ -94,6 +94,16 @@ fn a_tool_only_package_is_absent_from_every_service_list() {
             !ids.contains(&"tool".to_string()),
             "the console must not show a state-less package: {snapshot}"
         );
+        // 快照的 packages 行必须带 toolOnly（和 svc.list 的投影一致），
+        // 否则控制台收到快照后会把工具型包画成「已停止 + 自启开关」。
+        let packages = snapshot["packages"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no snapshot packages: {snapshot}"));
+        let tool_row = packages
+            .iter()
+            .find(|row| row["id"] == "tool")
+            .unwrap_or_else(|| panic!("tool-only package missing from snapshot packages: {snapshot}"));
+        assert_eq!(tool_row["toolOnly"], true, "{snapshot}");
     }
 
     // Only the *list* hides it: `svc.status` still describes a loaded package,
