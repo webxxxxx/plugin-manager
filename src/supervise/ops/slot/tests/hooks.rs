@@ -191,6 +191,32 @@ fn a_hook_that_exits_non_zero_fails_the_call() {
     assert_eq!(slot.hook_calls.load(Ordering::SeqCst), 0);
 }
 
+/// A hook that prints the `$blobPath` object answers with a materialized blob,
+/// the same shape the channel path produces. A dual-mode plugin can therefore
+/// fall back to its hook and still hand the page a `$blob`.
+#[test]
+fn a_hook_blob_result_is_materialized() {
+    let slot = slot();
+    let incoming = slot.paths.temp_dir.join("incoming");
+    std::fs::create_dir_all(&incoming).expect("incoming");
+    let source = incoming.join("report.txt");
+    std::fs::write(&source, b"blob body").expect("source");
+    let output = serde_json::json!({
+        "$blobPath": source.to_string_lossy(),
+        "name": "report.txt",
+        "mimeType": "text/plain",
+    })
+    .to_string();
+    let result = call_hook::hook_result(&slot.paths, &output).expect("materialized");
+    assert_eq!(result["isError"], false);
+    assert!(result["structuredContent"]["$blob"]
+        .as_str()
+        .expect("blob id")
+        .starts_with("sha256:"));
+    assert_eq!(result["content"][1]["type"], "resource_link");
+    assert!(!source.exists());
+}
+
 /// A failure carries a class, not just text: the face projects the class, so a
 /// non-zero exit must not be spelled as a timeout (#342).
 #[test]

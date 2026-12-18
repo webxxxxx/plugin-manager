@@ -346,7 +346,7 @@ pub(super) fn run(call: &HookCall) -> Result<Value, Failure> {
                     ),
                 ));
             }
-            Ok(text_result(&output))
+            hook_result(&call.paths, &output)
         }
         Ok(status) => Err(implementation(format!(
             "the hook exited {}{}",
@@ -420,11 +420,35 @@ fn log_stderr(call: &HookCall, text: &str) {
     }
 }
 
+/// Turn a hook's stdout into the same result shape the channel path answers.
+///
+/// A hook prints plain text for an ordinary result; that text is wrapped as one
+/// text content part (the shell/PowerShell SDK does the same wrapping on the
+/// plugin side). A hook that prints a `$blobPath` object is a blob result: the
+/// host imports the file exactly as it does for the channel path, so a
+/// dual-mode plugin's one-shot fallback can answer with a `$blob` too.
+pub(super) fn hook_result(
+    paths: &crate::platform::paths::Paths,
+    output: &str,
+) -> Result<Value, Failure> {
+    let text = output.trim_end_matches(['\r', '\n']);
+    if let Ok(mut value) = serde_json::from_str::<Value>(text) {
+        if value.get("$blobPath").is_some() {
+            crate::platform::storage::materialize_result(paths, &mut value).map_err(|error| {
+                implementation(format!(
+                    "cannot materialize the hook's blob result: {}",
+                    error.detail
+                ))
+            })?;
+            return Ok(value);
+        }
+    }
+    Ok(text_result(output))
+}
+
 /// The channel path answers a `tools/call` with the handler's stdout wrapped as
-/// one text content part (the shell/PowerShell SDK does the same wrapping on the
-/// plugin side). A hook produces exactly that text, so the shape matches and a
-/// page's `invoke()` keeps meaning the same thing on both paths. The text is not
-/// parsed: whatever the hook printed is the answer.
+/// one text content part. A hook produces exactly that text, so the shape
+/// matches and a page's `invoke()` keeps meaning the same thing on both paths.
 fn text_result(output: &str) -> Value {
     let text = output.trim_end_matches(['\r', '\n']);
     serde_json::json!({
