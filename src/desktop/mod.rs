@@ -18,6 +18,7 @@ mod args;
 mod assets;
 mod base;
 mod bootstrap;
+mod capture;
 mod download;
 mod foreground;
 mod http;

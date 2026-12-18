@@ -36,6 +36,12 @@ pub(crate) struct PluginWindow {
     pub(crate) webview: WebView,
 }
 
+/// 隐藏的截图窗口：只加载页面供 WebView2 CapturePreview，不干扰主窗口和插件窗口。
+pub(crate) struct CaptureWindow {
+    pub(crate) window: Window,
+    pub(crate) webview: WebView,
+}
+
 impl PluginWindow {
     /// Take the window off the screen, then tear it down.
     ///
@@ -92,6 +98,35 @@ fn window_handle(window: &Window) -> Option<isize> {
 #[cfg(not(windows))]
 fn window_handle(_window: &Window) -> Option<isize> {
     None
+}
+
+pub(crate) fn build_capture(
+    target: &EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+    id: u64,
+    url: &str,
+    width: u32,
+    height: u32,
+) -> Result<CaptureWindow, String> {
+    let window = WindowBuilder::new()
+        .with_title("svcd capture")
+        .with_inner_size(LogicalSize::new(width as f64, height as f64))
+        .with_visible(false)
+        .build(target)
+        .map_err(|error| format!("cannot create the capture window: {error}"))?;
+    let loaded = {
+        let proxy = proxy.clone();
+        move |event: PageLoadEvent, _url: String| {
+            if matches!(event, PageLoadEvent::Finished) {
+                let _ = proxy.send_event(UserEvent::CaptureLoaded(id));
+            }
+        }
+    };
+    let builder = WebViewBuilder::new()
+        .with_url(url)
+        .with_on_page_load_handler(loaded);
+    let webview = build_webview(window_policy(builder, None), &window)?;
+    Ok(CaptureWindow { window, webview })
 }
 
 pub(crate) fn build_main(

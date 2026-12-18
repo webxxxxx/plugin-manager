@@ -26,7 +26,7 @@ flow = ["dep:ureq", "dep:url", "dep:rustls", "dep:webpki-roots", "dep:sha1"]
 # deliberately not in `default`: only desktop packages opt in, so an embedded
 # build never resolves wry/tao/tray-icon. `gui` implies `http` because the
 # shell loads the daemon-served page.
-gui = ["http", "dep:wry", "dep:tao", "dep:tray-icon", "dep:dirs", "dep:mslnk", "dep:png", "dep:ico", "dep:resvg", "dep:gtk"]
+gui = ["http", "dep:wry", "dep:tao", "dep:tray-icon", "dep:dirs", "dep:mslnk", "dep:png", "dep:ico", "dep:resvg", "dep:gtk", "dep:webview2-com", "dep:windows"]
 
 [dependencies]
 ureq = { version = "2", optional = true }
@@ -84,6 +84,9 @@ gtk = { version = "0.19", optional = true }
 # Writes the Windows `.lnk` container; pure Rust and Windows-only, so the
 # `gui` feature on Linux/macOS never resolves it.
 mslnk = { version = "0.1.8", optional = true }
+# 桌面壳隐藏 WebView2 截图（#958）：CapturePreview + 内存流。
+webview2-com = { version = "0.39.1", optional = true }
+windows = { version = "0.62.2", optional = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Memory"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Services", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_Networking_WinSock", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]

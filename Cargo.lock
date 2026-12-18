@@ -2482,6 +2482,8 @@ dependencies = [
  "ureq",
  "url",
  "webpki-roots 0.26.11",
+ "webview2-com",
+ "windows",
  "windows-sys 0.59.0",
  "wry",
 ]

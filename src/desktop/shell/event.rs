@@ -6,6 +6,9 @@
 
 use crate::desktop::base::Base;
 use crate::desktop::instance::Request as InstanceRequest;
+use std::sync::mpsc::SyncSender;
+
+use crate::desktop::instance::CaptureRequest;
 use crate::desktop::ipc::Ipc;
 use crate::desktop::plugin_open::Open as PluginOpen;
 use crate::desktop::plugins::Checked;
@@ -58,4 +61,12 @@ pub(crate) enum UserEvent {
     TrayRefresh(String),
     /// Time to refresh every tray plugin that declares `tray.state`.
     TrayTick,
+    /// 桌面壳隐藏截图请求（#958）。
+    Capture(
+        CaptureRequest,
+        SyncSender<Result<Option<serde_json::Value>, String>>,
+    ),
+    CaptureLoaded(u64),
+    CaptureDone(u64, Result<(), String>),
+    CaptureTimeout(u64),
 }

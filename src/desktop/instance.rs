@@ -33,9 +33,18 @@ const MAX_LINE: u64 = 4096;
 const STALE_LOCK: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CaptureRequest {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub out: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Request {
     Show,
     Open(String),
+    Capture(CaptureRequest),
 }
 
 /// The result of trying to become the one client for this user.
@@ -54,6 +63,14 @@ struct Envelope {
     cmd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    out: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,6 +85,8 @@ struct Reply {
     ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<serde_json::Value>,
 }
 
 /// Claim the per-user client slot, forwarding to an existing client when one
@@ -123,7 +142,7 @@ impl Drop for Lock {
 pub(crate) fn start(
     mut lock: Lock,
     state_dir: &Path,
-    handler: impl Fn(Request) + Send + Sync + 'static,
+    handler: impl Fn(Request) -> Result<Option<serde_json::Value>, String> + Send + Sync + 'static,
 ) -> Result<Guard, String> {
     let state_path = state_dir.join("instance.json");
     if let Err(error) = super::paths::create_private_dir(state_dir) {
@@ -169,6 +188,7 @@ pub(crate) fn start(
         state_path,
         token,
         pid: state.pid,
+        port,
         lock,
     })
 }
@@ -179,10 +199,26 @@ pub(crate) struct Guard {
     state_path: PathBuf,
     token: String,
     pid: u32,
+    port: u16,
     lock: Lock,
 }
 
 impl Guard {
+    /// 把本地截图发现信息写到插件可读的临时目录（#958）。只写 port 与 token。
+    pub(crate) fn write_discovery(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            super::paths::create_private_dir(parent)
+                .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "port": self.port,
+            "token": self.token,
+        }))
+        .map_err(|error| format!("cannot encode capture discovery: {error}"))?;
+        super::paths::replace_file(path, &body)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
+    }
+
     pub(crate) fn cleanup(&mut self) {
         if let Ok(text) = fs::read_to_string(&self.state_path) {
             if let Ok(state) = serde_json::from_str::<State>(&text) {
@@ -285,7 +321,7 @@ fn forward_at(request: &Request, state_dir: &Path) -> bool {
 fn handle_connection(
     mut stream: TcpStream,
     token: &str,
-    handler: &(impl Fn(Request) + ?Sized),
+    handler: &(impl Fn(Request) -> Result<Option<serde_json::Value>, String> + ?Sized),
 ) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -293,16 +329,22 @@ fn handle_connection(
     let mut line = String::new();
     reader.by_ref().take(MAX_LINE).read_line(&mut line)?;
     let reply = match decode(&line, token) {
-        Ok(request) => {
-            handler(request);
-            Reply {
+        Ok(request) => match handler(request) {
+            Ok(result) => Reply {
                 ok: true,
                 error: None,
-            }
-        }
+                result,
+            },
+            Err(error) => Reply {
+                ok: false,
+                error: Some(error),
+                result: None,
+            },
+        },
         Err(error) => Reply {
             ok: false,
             error: Some(error),
+            result: None,
         },
     };
     let mut encoded = serde_json::to_vec(&reply).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
@@ -312,16 +354,32 @@ fn handle_connection(
 }
 
 fn encode(token: &str, request: &Request) -> Result<String, serde_json::Error> {
+    let empty = || Envelope {
+        token: token.to_string(),
+        cmd: String::new(),
+        plugin: None,
+        url: None,
+        width: None,
+        height: None,
+        out: None,
+    };
     let envelope = match request {
         Request::Show => Envelope {
-            token: token.to_string(),
             cmd: "show".into(),
-            plugin: None,
+            ..empty()
         },
         Request::Open(plugin) => Envelope {
-            token: token.to_string(),
             cmd: "open".into(),
             plugin: Some(plugin.clone()),
+            ..empty()
+        },
+        Request::Capture(capture) => Envelope {
+            cmd: "capture".into(),
+            url: Some(capture.url.clone()),
+            width: Some(capture.width),
+            height: Some(capture.height),
+            out: Some(capture.out.to_string_lossy().into_owned()),
+            ..empty()
         },
     };
     let mut line = serde_json::to_string(&envelope)?;
@@ -347,6 +405,16 @@ fn decode(line: &str, expected_token: &str) -> Result<Request, String> {
             } else {
                 Err("invalid plugin id".into())
             }
+        }
+        "capture" => {
+            let url = envelope.url.ok_or_else(|| "capture needs url".to_string())?;
+            let out = envelope.out.ok_or_else(|| "capture needs out".to_string())?;
+            Ok(Request::Capture(CaptureRequest {
+                url,
+                width: envelope.width.unwrap_or(1280),
+                height: envelope.height.unwrap_or(800),
+                out: PathBuf::from(out),
+            }))
         }
         _ => Err("unknown command".into()),
     }
@@ -394,8 +462,17 @@ mod tests {
         };
         let mut guard = start(lock, dir, move |request| {
             sink.lock().expect("lock").push(request);
+            Ok(None)
         })
         .expect("instance");
+        guard
+            .write_discovery(&dir.join("capture.json"))
+            .expect("discovery");
+        let discovery: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("capture.json")).expect("read"))
+                .expect("discovery json");
+        assert_eq!(discovery["port"].as_u64().is_some(), true);
+        assert_eq!(discovery["token"].as_str().map(str::len), Some(32));
 
         assert!(matches!(
             claim(&Request::Open("demo".into()), dir),
@@ -489,6 +566,18 @@ mod tests {
             decode(bad_id, "t0ken").expect_err("id"),
             "invalid plugin id"
         );
+    }
+
+    #[test]
+    fn capture_command_round_trips() {
+        let request = Request::Capture(CaptureRequest {
+            url: "http://127.0.0.1:8787/plugin-ui/webxui/x/p/home/".into(),
+            width: 1280,
+            height: 800,
+            out: PathBuf::from("D:/tmp/capture.png"),
+        });
+        let line = encode("t0ken", &request).expect("encode");
+        assert_eq!(decode(&line, "t0ken").expect("decode"), request);
     }
 
     #[test]

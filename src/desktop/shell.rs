@@ -19,6 +19,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWi
 use tao::window::WindowId;
 
 use super::base::{Base, Unavailable};
+use super::capture;
 use super::foreground;
 use super::instance::{self, Request as InstanceRequest};
 use super::ipc::{Ipc, IpcPlugin};
@@ -85,6 +86,8 @@ struct Shell {
     instance: Option<instance::Guard>,
     watch: Option<Watch>,
     status: Option<status::Channel>,
+    captures: HashMap<u64, capture::CaptureSession>,
+    next_capture: u64,
 }
 
 pub(crate) fn run(
@@ -121,8 +124,19 @@ pub(crate) fn run(
     let proxy = event_loop.create_proxy();
     let instance = match instance::start(lock, &client.state_dir, {
         let proxy = proxy.clone();
-        move |request| {
-            let _ = proxy.send_event(UserEvent::Instance(request));
+        move |request| match request {
+            InstanceRequest::Capture(capture) => {
+                let (reply, wait) = std::sync::mpsc::sync_channel(1);
+                proxy
+                    .send_event(UserEvent::Capture(capture, reply))
+                    .map_err(|_| "desktop shell is not running".to_string())?;
+                wait.recv_timeout(Duration::from_secs(25))
+                    .map_err(|_| "screenshot timed out".to_string())?
+            }
+            other => {
+                let _ = proxy.send_event(UserEvent::Instance(other));
+                Ok(None)
+            }
         }
     }) {
         Ok(instance) => instance,
@@ -139,6 +153,10 @@ pub(crate) fn run(
             return super::EXIT_FAILURE;
         }
     };
+    let capture_discovery = config.paths.temp_dir.join("svcd-desktop-capture.json");
+    if let Err(error) = instance.write_discovery(&capture_discovery) {
+        eprintln!("svc ui: cannot publish capture discovery: {error}");
+    }
     let close_action = config.settings.close_action.unwrap_or(CloseAction::Tray);
     let tray_plugins = plugins::startup_plugins(&config, plugin.as_deref());
     let mut tray = tray::build(proxy.clone(), &tray_plugins, &config);
@@ -228,6 +246,8 @@ pub(crate) fn run(
         instance: Some(instance),
         watch: None,
         status,
+        captures: HashMap::new(),
+        next_capture: 1,
     };
     // With a daemon already up, a `--plugin` launch resolves now; while it boots
     // the id waits for `BaseReady` (#506).
@@ -277,6 +297,7 @@ pub(crate) fn run(
             Event::UserEvent(UserEvent::Instance(request)) => match request {
                 InstanceRequest::Show => shell.bring_main_to_front(),
                 InstanceRequest::Open(id) => shell.open_by_id(&id),
+                InstanceRequest::Capture(_) => {}
             },
             Event::UserEvent(UserEvent::PageLoaded(url)) => shell.page_loaded(&url),
             Event::UserEvent(UserEvent::NewWindow(url)) => shell.new_window(&url, target),
@@ -300,6 +321,14 @@ pub(crate) fn run(
             }
             Event::UserEvent(UserEvent::TrayTick) => shell.refresh_tray_state(None),
             Event::UserEvent(UserEvent::TrayRefresh(id)) => shell.refresh_tray_state(Some(&id)),
+            Event::UserEvent(UserEvent::Capture(request, reply)) => {
+                shell.start_capture(request, reply, target)
+            }
+            Event::UserEvent(UserEvent::CaptureLoaded(id)) => shell.capture_loaded(id),
+            Event::UserEvent(UserEvent::CaptureDone(id, outcome)) => {
+                shell.capture_done(id, outcome)
+            }
+            Event::UserEvent(UserEvent::CaptureTimeout(id)) => shell.capture_timeout(id),
             Event::LoopDestroyed => {
                 shell.cleanup();
                 return;
@@ -355,8 +384,68 @@ impl Shell {
 
     fn cleanup(&mut self) {
         self.watch = None;
+        let _ = std::fs::remove_file(
+            self.config
+                .paths
+                .temp_dir
+                .join("svcd-desktop-capture.json"),
+        );
+        self.captures.clear();
         if let Some(mut instance) = self.instance.take() {
             instance.cleanup();
+        }
+    }
+
+    fn start_capture(
+        &mut self,
+        request: instance::CaptureRequest,
+        reply: std::sync::mpsc::SyncSender<Result<Option<serde_json::Value>, String>>,
+        target: &EventLoopWindowTarget<UserEvent>,
+    ) {
+        let id = self.next_capture;
+        self.next_capture = self.next_capture.wrapping_add(1).max(1);
+        match capture::start(target, &self.proxy, id, request, reply) {
+            Ok(session) => {
+                self.captures.insert(id, session);
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(20));
+                    let _ = proxy.send_event(UserEvent::CaptureTimeout(id));
+                });
+            }
+            Err(error) => eprintln!("svc ui: capture rejected: {error}"),
+        }
+    }
+
+    fn capture_loaded(&mut self, id: u64) {
+        let Some(session) = self.captures.get(&id) else {
+            return;
+        };
+        if let Err(error) = capture::capture(session, self.proxy.clone(), id) {
+            if let Some(session) = self.captures.remove(&id) {
+                let _ = session.reply.send(Err(error));
+            }
+        }
+    }
+
+    fn capture_done(&mut self, id: u64, outcome: Result<(), String>) {
+        let Some(session) = self.captures.remove(&id) else {
+            return;
+        };
+        let reply = match outcome {
+            Ok(()) => Ok(Some(serde_json::json!({
+                "path": session.out.to_string_lossy()
+            }))),
+            Err(error) => Err(error),
+        };
+        let _ = session.reply.send(reply);
+    }
+
+    fn capture_timeout(&mut self, id: u64) {
+        if let Some(session) = self.captures.remove(&id) {
+            let _ = session
+                .reply
+                .send(Err("desktop WebView2 capture timed out".to_string()));
         }
     }
 
