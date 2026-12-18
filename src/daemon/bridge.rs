@@ -76,8 +76,11 @@ impl Daemon {
         };
         // The bridge exists so a plugin can use a shared capability, and
         // ADR-0050 keeps user plugins from calling each other: only the core
-        // domain is reachable.
-        if target.kind != crate::kernel::registry::Kind::Core {
+        // domain is reachable, with one narrow exception: webxui 预览图在
+        // 没有桌面 WebView2 时回退到 Obscura 截图。
+        if target.kind != crate::kernel::registry::Kind::Core
+            && !plugin_fallback_allowed(&service, &capability)
+        {
             warn!(
                 "{}: svcd.call target {}.{} is not a core capability; denied",
                 plugin, service, capability
@@ -198,6 +201,11 @@ impl Daemon {
             }
         }
     }
+}
+
+/// 允许的插件→插件只读回退：webxui 预览图在无桌面 WebView2 时调用 Obscura 截图。
+pub(super) fn plugin_fallback_allowed(service: &str, capability: &str) -> bool {
+    service == "obscura" && capability == "screenshot"
 }
 
 /// Move an oversized answer out of the frame. Everything else passes through.

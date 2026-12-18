@@ -102,6 +102,22 @@ fn a_plugin_may_not_call_another_plugin() {
 }
 
 #[test]
+fn obscura_screenshot_is_the_only_plugin_fallback() {
+    assert!(super::super::bridge::plugin_fallback_allowed(
+        "obscura",
+        "screenshot"
+    ));
+    assert!(!super::super::bridge::plugin_fallback_allowed(
+        "obscura",
+        "crawl_start"
+    ));
+    assert!(!super::super::bridge::plugin_fallback_allowed(
+        "sibling",
+        "screenshot"
+    ));
+}
+
+#[test]
 fn a_target_without_a_runtime_is_refused() {
     let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
     let mut ghost = super::service("ghost", &[]);
