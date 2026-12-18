@@ -1,0 +1,5 @@
+# 本机 Windows 的 cl.exe 在编译 ring 的 C 代码时无法写入 /Z7 调试记录
+# （D8050: 未能将命令行放入调试记录中）。关闭 dev 档调试信息让 C 依赖不传 /Z7；
+# release 档不受影响。
+[profile.dev]
+debug = 0
