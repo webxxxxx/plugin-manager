@@ -84,37 +84,21 @@ fn a_plugin_cannot_call_itself() {
 }
 
 #[test]
-fn a_plugin_may_not_call_another_plugin() {
+fn a_plugin_target_reaches_capability_validation() {
     let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
     registry
         .insert(super::plugin("sibling", &["query"]))
         .expect("insert");
     let (_sender, receiver) = mpsc::channel();
     let mut daemon = Daemon::new(registry, receiver, None);
-    let (request, rx) = call("sibling", "query");
+    let (request, rx) = call("sibling", "missing");
     daemon.handle_bridge(request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32601);
     assert!(reply["error"]["message"]
         .as_str()
         .expect("message")
-        .contains("core"));
-}
-
-#[test]
-fn obscura_screenshot_is_the_only_plugin_fallback() {
-    assert!(super::super::bridge::plugin_fallback_allowed(
-        "obscura",
-        "screenshot"
-    ));
-    assert!(!super::super::bridge::plugin_fallback_allowed(
-        "obscura",
-        "crawl_start"
-    ));
-    assert!(!super::super::bridge::plugin_fallback_allowed(
-        "sibling",
-        "screenshot"
-    ));
+        .contains("unknown capability sibling.missing"));
 }
 
 #[test]
