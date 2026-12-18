@@ -71,14 +71,27 @@ document.addEventListener('contextmenu', function (event) {
 
 /// The policy every desktop window shares. Both the main window and each plugin
 /// window go through here, so a new window cannot quietly keep the menu (#503).
-fn window_policy(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
-    let builder = builder.with_initialization_script_for_main_only(NO_CONTEXT_MENU, false);
+fn window_policy(builder: WebViewBuilder<'_>, owner: Option<isize>) -> WebViewBuilder<'_> {
+    let builder = builder
+        .with_initialization_script_for_main_only(NO_CONTEXT_MENU, false)
+        .with_download_started_handler(super::download::save_as(owner));
     #[cfg(windows)]
     let builder = {
         use wry::WebViewBuilderExtWindows;
         builder.with_default_context_menus(false)
     };
     builder
+}
+
+#[cfg(windows)]
+fn window_handle(window: &Window) -> Option<isize> {
+    use tao::platform::windows::WindowExtWindows;
+    Some(window.hwnd())
+}
+
+#[cfg(not(windows))]
+fn window_handle(_window: &Window) -> Option<isize> {
+    None
 }
 
 pub(crate) fn build_main(
@@ -146,7 +159,7 @@ pub(crate) fn build_main(
     // WebView2 menu (back, refresh, save as) over a plugin row is noise, and so
     // is any page menu. Both window kinds take the same policy (#503); the
     // browser console keeps its own menu because it is not built here.
-    let webview = build_webview(window_policy(builder), &window)?;
+    let webview = build_webview(window_policy(builder, window_handle(&window)), &window)?;
     Ok(MainWindow { window, webview })
 }
 
@@ -174,7 +187,7 @@ pub(crate) fn build_plugin_webview(
         .with_url(url)
         .with_ipc_handler(ipc)
         .with_new_window_req_handler(new_window_handler(proxy));
-    build_webview(window_policy(builder), window)
+    build_webview(window_policy(builder, window_handle(window)), window)
 }
 
 /// The one message a plugin page may send to the shell (#453).
