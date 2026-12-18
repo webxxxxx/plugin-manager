@@ -900,7 +900,10 @@ mod tests {
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
         {
             let mut builder = tar::Builder::new(&mut gz);
-            for (name, body) in [("pkg/svcd", &b"host"[..]), ("pkg/core/mcp.spk", &b"core"[..])] {
+            for (name, body) in [
+                ("pkg/svcd", &b"host"[..]),
+                ("pkg/core/mcp.spk", &b"core"[..]),
+            ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_path(name).expect("path");
                 header.set_size(body.len() as u64);
@@ -922,7 +925,9 @@ mod tests {
             "stage /data/svcd/svcd.new: No space left on device (os error 28)"
         ));
         assert!(no_space("write failed: os error 28"));
-        assert!(!no_space("stage /data/svcd/svcd.new: Permission denied (os error 13)"));
+        assert!(!no_space(
+            "stage /data/svcd/svcd.new: Permission denied (os error 13)"
+        ));
     }
 
     #[test]

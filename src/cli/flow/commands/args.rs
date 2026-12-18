@@ -104,7 +104,8 @@ pub(super) fn parse_rename(args: &[String]) -> Result<Command, ()> {
     }
 }
 
-pub(super) fn parse_runs(args: &[String]) -> Result<Command, ()> {    let mut flow = None;
+pub(super) fn parse_runs(args: &[String]) -> Result<Command, ()> {
+    let mut flow = None;
     let mut limit = None;
     let mut index = 0;
     while index < args.len() {

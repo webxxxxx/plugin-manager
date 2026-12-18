@@ -117,11 +117,7 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::List => list(&config),
         Command::ShowDef { id } => show_def(&config, &id),
         Command::Upsert { path, if_match } => upsert(&config, &path, if_match.as_deref()),
-        Command::Rename {
-            from,
-            to,
-            if_match,
-        } => rename(&config, &from, &to, if_match.as_deref()),
+        Command::Rename { from, to, if_match } => rename(&config, &from, &to, if_match.as_deref()),
         Command::Delete { id } => delete(&config, &id),
         Command::Runs { flow, limit } => runs(&config, flow.as_deref(), limit),
         Command::Run {
