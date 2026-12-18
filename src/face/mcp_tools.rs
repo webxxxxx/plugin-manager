@@ -50,6 +50,8 @@ where
     for svc in reg.values().filter(|svc| {
         compiled(svc.id.as_str())
             && (svc.kind == Kind::Plugin || !svc.contract.surface().is_empty())
+            // 复合应用包的能力是宿主内部路由面，不投进 MCP 能力列表。
+            && !crate::supervise::ops::component::is_component_app(svc)
     }) {
         let live = is_live(&svc.id);
         // A tool-only package is never `live` (it has no supervised slot), but
@@ -559,6 +561,24 @@ mod tests {
             status["inputSchema"]["properties"]["input"]["type"],
             "string"
         );
+    }
+
+    #[test]
+    fn composite_app_services_are_not_in_mcp_tools() {
+        let mut registry = Registry::new();
+        let mut app = service("combo", Kind::Plugin, &["dep.run"]);
+        app.impl_ref = Some(crate::kernel::contract::ImplRef {
+            tag: "component".into(),
+            binding: json!({ "app": "combo" }),
+        });
+        app.exec = None;
+        registry.insert(app).expect("combo");
+        registry
+            .insert(service("plain", Kind::Plugin, &["run"]))
+            .expect("plain");
+        let names = names(&tools(&registry, |_| true));
+        assert!(names.contains(&"plain.run".to_string()));
+        assert!(!names.iter().any(|name| name.starts_with("combo.")));
     }
 
     #[test]

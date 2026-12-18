@@ -55,7 +55,9 @@ pub(in crate::daemon) fn descriptors(
 fn capability_descriptors(host: &Supervisor) -> Vec<Value> {
     let mut rows = Vec::new();
     for service in host.registry.values() {
-        if service.kind != Kind::Plugin {
+        if service.kind != Kind::Plugin
+            || crate::supervise::ops::component::is_component_app(service)
+        {
             continue;
         }
         let platforms = service_platforms(service);

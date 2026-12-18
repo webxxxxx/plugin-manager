@@ -13,7 +13,8 @@
 
 - **插件能力**：来自 registry 里的 `Kind::Plugin` 服务，每项能力一行（不含
   `svcd.*` 管理工具、内置 `svc`/`file`/`script`/`url` 服务；它们可作为 flow 的
-  依赖出现在 `flows[].dependencies` 里）。
+  依赖出现在 `flows[].dependencies` 里）。复合应用包（`impl_ref.tag=component`）的
+  聚合能力不在此列表显示，仍可被内部 flow 使用。
 - **flow**：来自 flows 目录里**通过当前校验**的定义（结构 + 部署档 + 跨 flow
   递归组 + 能力目录）；无效 flow 不出现在描述符里，仍留在 `GET /api/v1/flows`
   的 roster 中带 `valid=false` 与 `issues`。

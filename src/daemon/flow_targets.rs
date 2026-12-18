@@ -108,7 +108,9 @@ fn targets_of(registry: &Registry, only: Option<&str>, cores: Option<&Path>) -> 
         }
     }
     for service in registry.values() {
-        if only.is_some_and(|only| only != service.id.as_str()) {
+        if only.is_some_and(|only| only != service.id.as_str())
+            || crate::supervise::ops::component::is_component_app(service)
+        {
             continue;
         }
         // A tool-only package is a legal step target: the call path reaches its
@@ -198,6 +200,29 @@ mod tests {
         service.kind = Kind::Plugin;
         service.impl_ref = None;
         service
+    }
+
+    fn component_app(id: &str, capability: &str) -> Service {
+        let mut service = plugin(id, capability);
+        service.impl_ref = Some(crate::kernel::contract::ImplRef {
+            tag: "component".into(),
+            binding: json!({ "app": id }),
+        });
+        service
+    }
+
+    #[test]
+    fn composite_app_capabilities_are_not_listed() {
+        let limits = crate::platform::limits::test_default();
+        let mut registry = Registry::with_builtin(&limits);
+        registry.insert(plugin("plain", "run")).expect("plain");
+        registry
+            .insert(component_app("combo", "dep.run"))
+            .expect("combo");
+        let value = targets_of(&registry, None, None);
+        let rows = value["targets"].as_array().expect("targets");
+        assert!(rows.iter().any(|row| row["service"] == "plain"));
+        assert!(!rows.iter().any(|row| row["service"] == "combo"));
     }
 
     #[test]
