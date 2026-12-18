@@ -69,10 +69,18 @@ pub fn uninstall(
             return Ok(());
         }
     }
-    let directory = plugin_dir(paths, id);
-    if !directory.is_dir() {
+    // A package lives either in a plugin root (plugin domain) or in the
+    // host-managed core directory; the manifest domain decided that at
+    // install time (ADR-0050). Ids are unique across both domains.
+    let plugin_directory = plugin_dir(paths, id);
+    let core_directory = paths.cores_dir.join(id);
+    let directory = if plugin_directory.is_dir() {
+        plugin_directory
+    } else if core_directory.join("current").is_file() {
+        core_directory
+    } else {
         return Err(Problem::UnknownPlugin.error(format!("unknown plugin: {}", id)));
-    }
+    };
     let dependents = crate::manage::ops::component::standalone_dependents(paths, id);
     if !dependents.is_empty() {
         return Err(Problem::Conflict.error(format!(
@@ -83,7 +91,7 @@ pub fn uninstall(
     }
     let manifest = crate::manage::model::layout::current_version_at(&directory)
         .and_then(|version| crate::manage::ops::scan::read_manifest(&directory.join(version)).ok());
-    run_pre_remove(paths, id, hooks);
+    run_pre_remove(&directory, id, hooks);
     if purge {
         fs::remove_dir_all(&directory).map_err(|error| {
             Problem::Internal.error(format!("remove {}: {}", directory.display(), error))
@@ -132,11 +140,11 @@ fn forget_location(paths: &Paths, id: &str) {
 
 /// A failing pre-remove hook must not block uninstall; the contract only
 /// requires a log line so a broken package can still be removed.
-fn run_pre_remove(paths: &Paths, id: &str, hooks: &mut dyn Hooks) {
-    let Some(version) = crate::manage::current_version(paths, id) else {
+fn run_pre_remove(directory: &std::path::Path, id: &str, hooks: &mut dyn Hooks) {
+    let Some(version) = crate::manage::model::layout::current_version_at(directory) else {
         return;
     };
-    let version_dir = plugin_dir(paths, id).join(&version);
+    let version_dir = directory.join(&version);
     let manifest = match crate::manage::ops::scan::read_manifest(&version_dir) {
         Ok(manifest) => manifest,
         Err(error) => {

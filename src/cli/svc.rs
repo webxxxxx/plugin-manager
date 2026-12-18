@@ -15,10 +15,13 @@ use crate::platform::settings;
 use crate::wire::control::channel;
 
 mod logs;
+mod package;
 mod parse;
 mod stats;
 mod ui;
 mod usage;
+
+use parse::parse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DaemonVerb {
@@ -52,6 +55,17 @@ enum Command {
     Daemon {
         verb: DaemonVerb,
         id: String,
+    },
+    Install {
+        path: PathBuf,
+        strategy: String,
+        allow_hooks: bool,
+        root: Option<PathBuf>,
+    },
+    Uninstall {
+        id: String,
+        purge: bool,
+        force: bool,
     },
     Reload,
     Compat {
@@ -112,6 +126,13 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::List => list(&config),
         Command::Status { id, json } => show_status(&config, &id, json),
         Command::Daemon { verb, id } => daemon_command(&config, verb, &id),
+        Command::Install {
+            path,
+            strategy,
+            allow_hooks,
+            root,
+        } => package::install(&config, &path, &strategy, allow_hooks, root.as_deref()),
+        Command::Uninstall { id, purge, force } => package::uninstall(&config, &id, purge, force),
         Command::Reload => reload(&config),
         Command::Compat { json } => compat_show(&config, json),
         Command::CompatInit { device, dry_run } => compat_init(&config, &device, dry_run),
@@ -128,80 +149,6 @@ pub fn run(args: Vec<String>) -> i32 {
         Command::Resources { json } => resources_command(&config, json),
         Command::ConfigTune { write } => config_tune(&config, write),
         Command::Ui { args } => ui::command(&config, &args),
-    }
-}
-
-fn parse(args: &[String]) -> Result<Command, ()> {
-    let Some(command) = args.first().map(String::as_str) else {
-        return Err(());
-    };
-
-    match command {
-        "list" => {
-            if args.len() == 1 {
-                Ok(Command::List)
-            } else {
-                Err(())
-            }
-        }
-        "status" => {
-            let mut id = None;
-            let mut json = false;
-            let mut resources = false;
-            for arg in &args[1..] {
-                if arg == "--json" {
-                    json = true;
-                } else if arg == "--resources" {
-                    resources = true;
-                } else if arg.starts_with('-') || id.is_some() {
-                    return Err(());
-                } else {
-                    id = Some(arg.clone());
-                }
-            }
-            if resources {
-                return match id {
-                    None => Ok(Command::Resources { json }),
-                    Some(_) => Err(()),
-                };
-            }
-            id.map(|id| Command::Status { id, json }).ok_or(())
-        }
-        "start" | "stop" | "restart" | "enable" | "disable" => {
-            if args.len() != 2 || args[1].starts_with('-') {
-                return Err(());
-            }
-            let verb = match command {
-                "start" => DaemonVerb::Start,
-                "stop" => DaemonVerb::Stop,
-                "restart" => DaemonVerb::Restart,
-                "enable" => DaemonVerb::Enable,
-                "disable" => DaemonVerb::Disable,
-                _ => unreachable!("matched daemon command"),
-            };
-            Ok(Command::Daemon {
-                verb,
-                id: args[1].clone(),
-            })
-        }
-        "logs" => parse::logs(&args[1..]),
-        "stats" => {
-            if args.len() > 2 || args.get(1).is_some_and(|arg| arg != "--json") {
-                return Err(());
-            }
-            Ok(Command::Stats {
-                json: args.get(1).is_some_and(|arg| arg == "--json"),
-            })
-        }
-        "compat" => parse::compat(&args[1..]),
-        "reload" if args.len() == 1 => Ok(Command::Reload),
-        "auth" | "lan" => parse::auth(&args[1..]),
-        "trust" => parse::trust(&args[1..]),
-        "config" => parse::config(&args[1..]),
-        "ui" => Ok(Command::Ui {
-            args: args[1..].to_vec(),
-        }),
-        _ => Err(()),
     }
 }
 
@@ -736,6 +683,50 @@ mod tests {
         assert!(parse(&args(&["restart"])).is_err());
         assert!(parse(&args(&["stop", "demo", "extra"])).is_err());
         assert!(parse(&args(&["logs", "--follow"])).is_err());
+    }
+
+    #[test]
+    fn parses_install_and_uninstall_for_every_package_domain() {
+        assert_eq!(
+            parse(&args(&["install", "demo.spk"])).expect("install"),
+            Command::Install {
+                path: PathBuf::from("demo.spk"),
+                strategy: "replace".into(),
+                allow_hooks: false,
+                root: None,
+            }
+        );
+        assert_eq!(
+            parse(&args(&[
+                "install",
+                "core.spk",
+                "--strategy",
+                "keep-old",
+                "--allow-hooks",
+                "--root",
+                "D:/plugins"
+            ]))
+            .expect("install options"),
+            Command::Install {
+                path: PathBuf::from("core.spk"),
+                strategy: "keep-old".into(),
+                allow_hooks: true,
+                root: Some(PathBuf::from("D:/plugins")),
+            }
+        );
+        assert_eq!(
+            parse(&args(&["uninstall", "demo", "--purge", "--force"])).expect("uninstall"),
+            Command::Uninstall {
+                id: "demo".into(),
+                purge: true,
+                force: true,
+            }
+        );
+        assert!(parse(&args(&["install"])).is_err());
+        assert!(parse(&args(&["install", "demo.spk", "--strategy", "bogus"])).is_err());
+        assert!(parse(&args(&["install", "one.spk", "two.spk"])).is_err());
+        assert!(parse(&args(&["uninstall"])).is_err());
+        assert!(parse(&args(&["uninstall", "one", "two"])).is_err());
     }
 
     #[test]

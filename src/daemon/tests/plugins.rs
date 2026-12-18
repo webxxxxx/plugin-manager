@@ -208,6 +208,75 @@ fn a_core_install_lands_in_its_own_domain() {
     assert!(!directory.join("1.0.0").exists());
 }
 
+/// `svc install` routes by the package's declared kind; `svc uninstall` removes
+/// both plugin and host-managed core packages, while `plugin.uninstall` stays
+/// plugin-only (ADR-0050).
+#[test]
+fn svc_uninstall_removes_a_host_managed_core_package() {
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(
+        Registry::with_builtin(&crate::platform::limits::test_default()),
+        receiver,
+        None,
+    );
+    let paths = daemon.config.paths.clone();
+    let dir = crate::platform::test_support::TempDir::new();
+    let package = dir.path().join("core-1.spk");
+    std::fs::write(
+        &package,
+        crate::manage::test_support::core_package_at(
+            "core-demo",
+            "1.0.0",
+            &crate::manage::test_support::test_signing_key(),
+        ),
+    )
+    .expect("write package");
+
+    let response = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "svc.install",
+        json!({"path": package.to_string_lossy(), "strategy": "replace"}),
+    );
+    assert!(response["error"].is_null(), "{response}");
+    let directory = paths.cores_dir.join("core-demo");
+    assert!(directory.join("1.0.0").is_dir(), "the core landed in cores");
+
+    let refused = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "plugin.uninstall",
+        json!({"id": "core-demo"}),
+    );
+    assert_error_kind(&refused, -32007, "not_a_plugin");
+    assert!(directory.join("1.0.0").is_dir(), "refusal touched nothing");
+
+    let removed = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "svc.uninstall",
+        json!({"id": "core-demo", "purge": true}),
+    );
+    assert!(removed["error"].is_null(), "{removed}");
+    assert!(!directory.exists(), "a purged core package is gone");
+    assert!(
+        daemon.host.registry.get("core-demo").is_none(),
+        "the registry forgot the uninstalled core"
+    );
+
+    let builtin = send_on(
+        &mut daemon,
+        channel::Endpoint::Admin,
+        "svc.uninstall",
+        json!({"id": "svc"}),
+    );
+    assert_error_kind(&builtin, -32007, "invalid");
+    assert_eq!(
+        builtin["error"]["message"], "not an installed package: svc",
+        "{builtin}"
+    );
+}
+
 /// The store may hand over a file-bundle part (`temp/files/<id>/payload.spk`):
 /// the manifest and the other parts belong to the same consumed entry.
 #[test]

@@ -8,17 +8,15 @@ pub(super) fn print() {
     eprintln!("usage: svc list");
     eprintln!("       svc status [--json] <id>");
     eprintln!("       svc <start|stop|restart|enable|disable> <id>");
+    eprintln!("       svc install <file.spk> [--strategy keep-old|replace] [--allow-hooks] [--root <dir>]");
+    eprintln!("       svc uninstall <id> [--purge] [--force]");
     eprintln!("       svc reload");
     eprintln!("       svc compat [--json]");
     eprintln!("       svc compat init --device <id> [--dry-run]");
     eprintln!("       svc logs <id> [--follow|-f] [--lines N] [--level L]");
     eprintln!("       svc logs --all [--lines N] [--level L]");
     eprintln!("       svc logs stats [--follow|-f] [--lines N]");
-    eprintln!("         stats.log：每个服务一行调用统计；耗时从帧写给服务起算，不含控制通道排队。");
     eprintln!("       svc stats [--json]");
-    eprintln!(
-        "         按服务汇总最近的调用统计（次数、失败分桶、在飞、耗时总和/最大、最后调用、累计秒数）；--json 的字段名与 stats.log 的键一致。"
-    );
     eprintln!("       svc lan status|passwd <password>");
     eprintln!("       svc auth ...  (deprecated alias of svc lan)");
     eprintln!("       svc trust list|add <file.pub>|remove <keyId>");

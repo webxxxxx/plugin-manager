@@ -71,6 +71,9 @@ pub enum Command {
         /// Forget the record even when the plugin's root is not available
         /// (`uninstall --force`); the volume is left untouched.
         force: bool,
+        /// `svc.uninstall` also removes host-managed core packages
+        /// (`data/cores`); `plugin.uninstall` stays plugin-only.
+        allow_core: bool,
     },
     AuthStatus,
     AuthPasswd {
@@ -218,9 +221,10 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
             service: required_service(id.clone(), params)?,
         },
         "svc.reload" | "svcd.reload" => Command::Reload,
-        "plugin.install" => Command::Install(install(id.clone(), params, false)?),
+        "plugin.install" | "svc.install" => Command::Install(install(id.clone(), params, false)?),
         "plugin.install_staged" => Command::InstallStaged(install(id.clone(), params, true)?),
-        "plugin.uninstall" => {
+        "plugin.uninstall" | "svc.uninstall" => {
+            let method = request.method.as_str();
             let service = params
                 .get("id")
                 .and_then(Value::as_str)
@@ -229,7 +233,7 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                     problem(
                         id.clone(),
                         -32007,
-                        "plugin.uninstall requires id",
+                        &format!("{} requires id", method),
                         Problem::Internal,
                     )
                 })?;
@@ -243,6 +247,7 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                     .get("force")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                allow_core: method == "svc.uninstall",
             }
         }
         "auth.status" => Command::AuthStatus,

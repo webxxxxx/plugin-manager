@@ -330,6 +330,38 @@ fn package_config(key: &SigningKey, version: &str, config: &[u8]) -> Vec<u8> {
     tar
 }
 
+/// The same fixture declared `kind: core`: the install routes it into
+/// `data/cores` no matter which verb asked (ADR-0050).
+fn core_package(key: &SigningKey, id: &str, version: &str) -> Vec<u8> {
+    let (name, data) = script();
+    let path = format!("payload/bin/{}", name);
+    let config = b"{}".to_vec();
+    let manifest = json!({
+        "schema": 1,
+        "id": id,
+        "name": id,
+        "version": version,
+        "desc": "test core package",
+        "kind": "core",
+        "platform": target(),
+        "protocol": 1,
+        "exec": {"path": path, "args": [], "ready": "notify"},
+        "config": "config/config",
+        "files": [
+            {"path": path, "size": data.len(), "sha256": hex_sha256(&data), "mode": 0o755},
+            {"path": "config/config", "size": config.len(), "sha256": hex_sha256(&config), "mode": 0o644}
+        ]
+    });
+    package_with_manifest(
+        key,
+        &manifest,
+        &[
+            (path.as_str(), data.as_slice(), 0o755),
+            ("config/config", config.as_slice(), 0o644),
+        ],
+    )
+}
+
 fn package_with_manifest(
     key: &SigningKey,
     manifest: &Value,
@@ -699,6 +731,79 @@ fn dropping_a_sandbox_while_unwinding_stays_bounded() {
         started.elapsed() < Duration::from_secs(5),
         "dropping the sandbox while unwinding must stay bounded, took {:?}",
         started.elapsed()
+    );
+}
+
+/// `svc install` / `svc uninstall` cover both domains: a plugin package lands
+/// under the plugin roots, a `kind: core` package under `data/cores`, and both
+/// are removed by the generic verb.
+#[test]
+fn svc_install_and_uninstall_cover_plugins_and_core_packages() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[9u8; 32]);
+    sandbox.write_key(&key);
+    let demo = sandbox.write_package("demo-1.0.0.spk", &package(&key, "1.0.0"));
+    let core = sandbox.write_package(
+        "core-demo-1.0.0.spk",
+        &core_package(&key, "core-demo", "1.0.0"),
+    );
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+
+    let installed = sandbox.run_svc(&["install", demo.to_str().expect("utf8")]);
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&installed)
+    );
+    assert!(
+        sandbox
+            .data
+            .join("plugins")
+            .join("demo")
+            .join("current")
+            .is_file(),
+        "svc install put the plugin in the plugin root"
+    );
+    let installed_core = sandbox.run_svc(&["install", core.to_str().expect("utf8")]);
+    assert_eq!(
+        installed_core.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&installed_core)
+    );
+    assert!(
+        sandbox
+            .data
+            .join("cores")
+            .join("core-demo")
+            .join("current")
+            .is_file(),
+        "svc install routed kind: core into data/cores"
+    );
+
+    let removed_plugin = sandbox.run_svc(&["uninstall", "demo", "--purge"]);
+    assert_eq!(
+        removed_plugin.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&removed_plugin)
+    );
+    assert!(
+        !sandbox.data.join("plugins").join("demo").exists(),
+        "svc uninstall removed the plugin"
+    );
+    let removed_core = sandbox.run_svc(&["uninstall", "core-demo", "--purge"]);
+    assert_eq!(
+        removed_core.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&removed_core)
+    );
+    assert!(
+        !sandbox.data.join("cores").join("core-demo").exists(),
+        "svc uninstall removed the core package"
     );
 }
 

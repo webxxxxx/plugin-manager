@@ -205,8 +205,18 @@ impl Daemon {
                 service,
                 purge,
                 force,
+                allow_core,
             } => {
-                self.begin_uninstall(service, purge, force, call, id, incoming.reply, clock);
+                self.begin_uninstall(
+                    service,
+                    purge,
+                    force,
+                    allow_core,
+                    call,
+                    id,
+                    incoming.reply,
+                    clock,
+                );
                 return;
             }
             control::Command::Reload => {

@@ -211,18 +211,26 @@ impl Daemon {
         service: String,
         purge: bool,
         force: bool,
+        allow_core: bool,
         call: CallId,
         id: Option<Value>,
         reply: channel::Reply,
         clock: &Clock,
     ) {
-        if let Some(kind) = self.host.registry.get(&service).map(|entry| entry.kind) {
-            if kind != crate::kernel::registry::Kind::Plugin {
-                let response = problem_response(
-                    id,
-                    -32007,
-                    Problem::NotAPlugin.error(format!("not a plugin: {}", service)),
-                );
+        if let Some(entry) = self.host.registry.get(&service) {
+            let core_package = entry.kind == crate::kernel::registry::Kind::Core
+                && entry.install_dir.as_deref().is_some_and(|dir| {
+                    std::path::Path::new(dir).starts_with(&self.config.paths.cores_dir)
+                });
+            let allowed =
+                entry.kind == crate::kernel::registry::Kind::Plugin || (allow_core && core_package);
+            if !allowed {
+                let error = if allow_core {
+                    Problem::Invalid.error(format!("not an installed package: {}", service))
+                } else {
+                    Problem::NotAPlugin.error(format!("not a plugin: {}", service))
+                };
+                let response = problem_response(id, -32007, error);
                 reply.send(rpc::to_line(&stamp_call(response, call)));
                 return;
             }

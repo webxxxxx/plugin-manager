@@ -110,9 +110,23 @@ fn plugin_methods_parse_their_parameters() {
         Command::Uninstall {
             ref service,
             purge: true,
-            force: false
+            force: false,
+            allow_core: false
         } if service == "alpha"
     ));
+    assert!(matches!(
+        command("svc.uninstall", json!({"id": "alpha"})),
+        Command::Uninstall {
+            ref service,
+            purge: false,
+            force: false,
+            allow_core: true
+        } if service == "alpha"
+    ));
+    let Command::Install(install) = command("svc.install", json!({"path": "/tmp/x.spk"})) else {
+        panic!("svc.install did not parse");
+    };
+    assert_eq!(install.path, "/tmp/x.spk");
 }
 
 #[test]
