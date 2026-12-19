@@ -654,3 +654,43 @@ _Avoid_: 配置分组（分组是界面概念）、应用级配置（应用自�
 **拖入描述符（Draggable descriptor）**:
 只读编辑器契约返回的可拖入项（插件能力或 flow）：表单 schema、动作地址、依赖闭包、平台支持。描述符只描述，不携带运行结果或安装状态。
 _Avoid_: 插件清单（manifest 属于已安装包）、能力目录（targets 是 flow 步骤目标）
+
+**编程 agent（Coding agent）**:
+以模型主循环驱动、在 operator 指定的本地工作区里读写代码、运行命令并交付改动与验证证据的 agent；flow 只是它可调用的工具之一。
+_Avoid_: 代码助手、自动编程插件、flow 执行器
+
+**flow 工具（Flow tool）**:
+编程 agent 调用既有 flow 的工具面：查询、描述、运行、观察、取消已有 flow；不创建、修改或删除 flow 定义。
+_Avoid_: flow 生成、flow 编译器、flow 编排器
+
+**编程工作区（Coding workspace）**:
+operator 指定的本地目录或仓库，是编程 agent 读写文件与执行命令的边界；同一任务同一时间只有一个写入者。
+_Avoid_: 沙箱（不提供 OS 隔离）、项目（太泛）
+
+**Matt skills**:
+Matt Pocock 维护的一套 Agent Skills（`SKILL.md` 加 references/assets），正文依赖 Skill 工具、子代理、slash 命令与 hooks 等 harness 语义。
+_Avoid_: Matt 插件、Claude 技能包
+
+**本地 Markdown tracker**:
+以仓库内 Markdown 文件记录工作项的 issue tracker 约定；一个 feature 一个目录，spec 与工单各一个文件，不依赖远程服务。
+_Avoid_: 本地 issue、文件工单（口语可用）
+
+**agent 核心（Agent core）**:
+自研的编程 agent 运行时库：提供 provider、agent 主循环、上下文、工具与 skills 等能力，可被 agent 插件或宿主在进程内调用；它不是宿主托管的 core 包。
+_Avoid_: core、核心（单独用，会和 core 包混淆）、agent 插件（那是外层壳）
+
+**Skill 工具（Skill tool）**:
+agent 核心提供给模型的技能激活工具：按名字加载技能正文（含被其他技能嵌套调用）；只对未设置 `disable-model-invocation` 的技能开放，显式 `/name` 或 `/skill:name` 调用不走它。
+_Avoid_: skill 命令、技能加载器、显式调用入口
+
+**模型提供方（Model provider）**:
+agent 核心调用模型 API 的边界；本轮实现 OpenAI-compatible 的 Chat Completions 直连，以后可由宿主 `openai` core 的 adapter 实现同一接口。
+_Avoid_: 模型插件、OpenAI 插件（那是宿主组件）、LLM 客户端（那是提供方内部实现）
+
+**会话（Session）**:
+一个可恢复的 agent 运行上下文，拥有自己的 workspace、上下文、usage 与会话日志；一个 Core 实例可同时打开多个会话，每个会话有独立的读/写模式。
+_Avoid_: 任务（产品层面的目标）、线程、进程
+
+**工作区写锁（Workspace writer lease）**:
+Core 实例内同一个 workspace 同一时间只允许一个写会话持有的租约；读会话不持有；按规范化路径判断，祖先/子目录重叠也算冲突；只存在内存，会话结束释放。
+_Avoid_: 文件锁、OS 锁（不做 OS 级锁）
