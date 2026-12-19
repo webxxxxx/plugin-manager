@@ -411,7 +411,7 @@ fn overrides_author_fields_and_recomputes_files_from_a_manifest() {
         "platform": "x86_64-unknown-linux-musl",
         "protocol": 1,
         "exec": {"path": "payload/bin/agent", "args": ["--stdio"], "ready": "notify"},
-        "capabilities": [{"name": "status", "desc": "status", "inputSchema": {"type": "object"}}],
+        "capabilities": [{"name": "status", "desc": "status", "inputSchema": {"type": "object"}, "effect": "read"}],
         "ui": {"type": "web", "entry": "index.html"},
         "files": [{"path": "stale", "size": 1, "sha256": "00", "mode": 420}]
     });
@@ -459,6 +459,54 @@ fn overrides_author_fields_and_recomputes_files_from_a_manifest() {
             "payload/bin/agent",
             "payload/web/index.html"
         ]
+    );
+}
+
+#[test]
+fn bundle_requires_each_capability_to_declare_its_effect() {
+    let source = TempDir::new();
+    let work = TempDir::new();
+    let exec_path = if cfg!(windows) {
+        "payload/bin/agent.exe"
+    } else {
+        "payload/bin/agent"
+    };
+    write(source.path(), exec_path, &exec_payload(b"agent"), 0o755);
+    let mut skeleton = serde_json::json!({
+        "schema": 1,
+        "id": "effect-demo",
+        "name": "effect demo",
+        "version": "1.0.0",
+        "desc": "effect test",
+        "exec": {"path": exec_path, "ready": "notify"},
+        "capabilities": [
+            {"name": "status", "desc": "status", "inputSchema": {"type": "object"}}
+        ]
+    });
+    fs::write(
+        source.path().join("manifest.json"),
+        serde_json::to_vec(&skeleton).expect("skeleton"),
+    )
+    .expect("manifest");
+    let key_path = key_file(&work, 25);
+    let out = work.path().join("out.spk");
+    let options = bundle_options(source.path(), &out, &key_path);
+    let error = bundle(&options).expect_err("missing capability effect");
+    assert!(error.detail().contains("effect is required"), "{error}");
+    assert!(error.detail().contains("status"), "{error}");
+
+    skeleton["capabilities"][0]["effect"] = serde_json::json!("read");
+    fs::write(
+        source.path().join("manifest.json"),
+        serde_json::to_vec(&skeleton).expect("skeleton"),
+    )
+    .expect("manifest");
+    bundle(&options).expect("declared effect bundles");
+    let manifest = package::parse_manifest(&entries(&fs::read(&out).expect("read"))[0].data)
+        .expect("manifest");
+    assert_eq!(
+        manifest.capabilities[0].effect,
+        Some(package::CapabilityEffect::Read)
     );
 }
 

@@ -161,11 +161,12 @@ fn fixture(work: &TempDir) -> (TempDir, PathBuf, Value) {
         "1.2.0",
         None,
         json!([
-            {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}},
+            {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "read"},
             {
                 "name": "greet",
                 "desc": "greet",
                 "inputSchema": {"type": "object"},
+                "effect": "write",
                 "outputSchema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}
             }
         ]),
@@ -177,7 +178,7 @@ fn fixture(work: &TempDir) -> (TempDir, PathBuf, Value) {
         "dep-b",
         "2.0.0",
         None,
-        json!([{"name": "add", "desc": "add", "inputSchema": {"type": "object"}}]),
+        json!([{"name": "add", "desc": "add", "inputSchema": {"type": "object"}, "effect": "write"}]),
         None,
     );
     let app = make_app(&[&dep_a, &dep_b]);
@@ -259,6 +260,21 @@ fn composite_bundle_builds_thin_and_fat_packages() {
     assert_eq!(
         greet.output_schema,
         Some(json!({"type": "object", "properties": {"ok": {"type": "boolean"}}}))
+    );
+    let echo = thin_manifest
+        .capabilities
+        .iter()
+        .find(|capability| capability.name == "dep-a.echo")
+        .expect("echo capability");
+    assert_eq!(
+        echo.effect,
+        Some(package::CapabilityEffect::Read),
+        "outer aggregation keeps the component's declared effect"
+    );
+    assert_eq!(
+        greet.effect,
+        Some(package::CapabilityEffect::Write),
+        "outer aggregation keeps the component's declared effect"
     );
     assert!(thin_manifest
         .capabilities
@@ -350,7 +366,7 @@ fn composite_bundle_preserves_an_explicit_exec_without_requiring_it() {
         "dep-a",
         "1.0.0",
         None,
-        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}]),
+        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "write"}]),
         None,
     );
     let app = make_app(&[&dep]);
@@ -386,7 +402,7 @@ fn composite_bundle_rejects_a_component_for_another_platform() {
         "dep-a",
         "1.0.0",
         Some(&other),
-        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}]),
+        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "write"}]),
         None,
     );
     let app = make_app(&[&dep]);
@@ -409,7 +425,7 @@ fn composite_bundle_rejects_a_tampered_component_spk() {
         "dep-a",
         "1.0.0",
         None,
-        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}]),
+        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "write"}]),
         None,
     );
     let mut bytes = fs::read(&dep).expect("component bytes");
@@ -441,7 +457,7 @@ fn composite_bundle_requires_each_skeleton_component_to_have_an_spk() {
         "dep-a",
         "1.0.0",
         None,
-        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}]),
+        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "write"}]),
         None,
     );
     let app = make_app(&[&dep]);
@@ -470,7 +486,7 @@ fn composite_bundle_rejects_flows_without_fixed_bindings() {
         "dep-a",
         "1.0.0",
         None,
-        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}]),
+        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "write"}]),
         None,
     );
     let app = make_app(&[&dep]);
@@ -535,7 +551,7 @@ fn composite_bundle_rejects_a_stale_skeleton_lock() {
         "dep-a",
         "1.0.0",
         None,
-        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}]),
+        json!([{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "write"}]),
         None,
     );
     let app = make_app(&[&dep]);

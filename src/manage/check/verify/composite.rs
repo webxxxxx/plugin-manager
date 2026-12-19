@@ -588,6 +588,7 @@ fn verify_component_capabilities(
         if outer_capability.desc != nested_capability.desc
             || outer_capability.input_schema != nested_capability.input_schema
             || outer_capability.output_schema != nested_capability.output_schema
+            || outer_capability.effect != nested_capability.effect
         {
             return Err(Problem::Invalid.error(format!(
                 "outer capability {} does not match component {} manifest",

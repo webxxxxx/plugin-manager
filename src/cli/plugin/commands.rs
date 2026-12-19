@@ -212,6 +212,9 @@ fn verify(config: &Config, path: &Path, json: bool, pubkey: Option<&Path>) -> i3
     {
         println!("started action: re-runs on every spawn (crash retries included), so it must be idempotent");
     }
+    for warning in manifest.capability_effect_warnings() {
+        println!("warning: {}", warning);
+    }
     EXIT_OK
 }
 

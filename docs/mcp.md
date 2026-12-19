@@ -51,7 +51,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 | `mcp.tools` | `{ server, refresh? }` | `{ tools: [{ name, desc?, inputSchema? }] }` | Write（见下） |
 | `mcp.call` | `{ server, tool, arguments, timeout_ms? }` | 解包后的能力值（`structuredContent` 优先，单 text JSON 次之，多块是 `{content:[…]}`） | Write |
 
-包能力的 effect 由宿主统一投影为 `Write`、非幂等（manifest 不能声明 effect），所以 `mcp.tools` 也不能做 flow step 缓存。要给 manifest 加 effect 声明是另一张票。
+能力的 effect 由 manifest 的 `capabilities[].effect` 声明（`read` / `write`；省略按 `write` 兼容旧包并告警），非幂等；`mcp.tools` 也是写操作，所以不能做 flow step 缓存。
 
 ## 工具目录（编辑器）
 

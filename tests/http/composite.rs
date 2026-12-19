@@ -171,7 +171,7 @@ impl BundleFixture {
             "desc": "fixture component",
             "exec": {"path": exec_path, "args": [], "ready": "notify"},
             "capabilities": [
-                {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}
+                {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "write"}
             ]
         });
         let config = if with_schema {

@@ -175,6 +175,20 @@ impl Manifest {
         self.modes.contains(&Mode::Tool)
     }
 
+    /// 旧包未声明 effect 的兼容警告；按能力声明顺序输出。
+    pub fn capability_effect_warnings(&self) -> Vec<String> {
+        self.capabilities
+            .iter()
+            .filter(|capability| capability.effect.is_none())
+            .map(|capability| {
+                format!(
+                    "capability {} has no effect; treating it as write",
+                    capability.name
+                )
+            })
+            .collect()
+    }
+
     /// 复合应用包：外层 manifest 声明了组件依赖或应用自带 flow，不要求单一
     /// `exec`（ADR-0067）。只带一个应用 flow 或一个插件能力的应用也是复合包；
     /// 组件与 flow 都为空时才是普通单插件。
@@ -232,12 +246,40 @@ pub struct Hook {
     pub timeout: Option<u64>,
 }
 
+/// 能力对状态的影响。manifest 里省略时按 `Write` 处理并产生兼容警告；
+/// 新打包的包必须显式声明。未知值在反序列化时直接拒绝。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CapabilityEffect {
+    Read,
+    Write,
+}
+
+impl CapabilityEffect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CapabilityEffect::Read => "read",
+            CapabilityEffect::Write => "write",
+        }
+    }
+
+    pub fn kernel(self) -> crate::kernel::contract::Effect {
+        match self {
+            CapabilityEffect::Read => crate::kernel::contract::Effect::Read,
+            CapabilityEffect::Write => crate::kernel::contract::Effect::Write,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Capability {
     pub name: String,
     pub desc: String,
     #[serde(rename = "inputSchema")]
     pub input_schema: serde_json::Value,
+    /// 省略表示旧包：按 write 处理，并由扫描 / verify 报告兼容警告。
+    #[serde(default)]
+    pub effect: Option<CapabilityEffect>,
     /// Declarative output contract. Absent = undeclared: the result is passed
     /// through unchanged and no schema is projected. `{}` = declared-any.
     /// Schema 1 only declares and projects it; nothing validates results yet.

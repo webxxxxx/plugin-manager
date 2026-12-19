@@ -275,7 +275,7 @@ function writeFixture(root) {
     desc: 'perf compatibility fixture',
     protocol: 1,
     exec: { path: WIN ? 'payload/bin/agent.cmd' : 'payload/bin/agent.sh', ready: 'notify' },
-    capabilities: [{ name: 'echo', desc: 'echo', inputSchema: { type: 'object' } }],
+    capabilities: [{ name: 'echo', desc: 'echo', inputSchema: { type: 'object' }, effect: 'read' }],
     ui: { type: 'web', entry: 'index.html' },
   };
   writeFileSync(path.join(fixture, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');

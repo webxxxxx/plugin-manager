@@ -80,6 +80,7 @@ pub fn verify_json(file: &str, bytes: &[u8], inspection: &Inspection, host: &Ver
     if let Some(key_id) = &inspection.signature.key_id {
         signature["keyId"] = Value::String(key_id.clone());
     }
+    let warnings = manifest.capability_effect_warnings();
     json!({
         "ok": true,
         "file": file,
@@ -107,5 +108,6 @@ pub fn verify_json(file: &str, bytes: &[u8], inspection: &Inspection, host: &Ver
             "interpreter": host.interpreter,
         },
         "files": manifest.files.len(),
+        "warnings": warnings,
     })
 }

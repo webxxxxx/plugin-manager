@@ -79,7 +79,12 @@ fn component_reference(id: &str, platform: &str, path: Option<&str>) -> Value {
 }
 
 fn outer_capability(name: &str) -> Value {
-    json!({"name": name, "desc": "echo", "inputSchema": {"type": "object"}})
+    json!({
+        "name": name,
+        "desc": "echo",
+        "inputSchema": {"type": "object"},
+        "effect": "read"
+    })
 }
 
 /// 一个校验通过的最小完整包：一个组件（含 manifest + 可执行载荷 + 配置 schema
@@ -124,7 +129,7 @@ fn fat_fixture() -> FatFixture {
         "exec": {"path": "payload/bin/agent"},
         "config": "config/config",
         "configSchema": "config/config.schema.json",
-        "capabilities": [{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}],
+        "capabilities": [{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "read"}],
         "files": nested_files,
     });
     let nested_bytes = serde_json::to_vec(&nested_manifest).expect("nested manifest");
@@ -199,6 +204,18 @@ fn a_valid_fat_composite_package_verifies() {
     let package = verify(&fixture.bytes).expect("valid fat composite");
     assert_eq!(package.manifest.id(), "app");
     assert_eq!(package.manifest.components.len(), 1);
+}
+
+#[test]
+fn a_component_capability_effect_must_match_the_component_manifest() {
+    let mut fixture = fat_fixture();
+    fixture.outer["capabilities"][0]["effect"] = json!("write");
+    let bytes = sign_outer(fixture.outer, &fixture.files);
+    let error = verify(&bytes).expect_err("outer effect differs from the component");
+    assert!(
+        error.detail().contains("does not match component"),
+        "{error}"
+    );
 }
 
 #[test]

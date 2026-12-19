@@ -116,11 +116,22 @@ pub fn scan_catalog(
         if !manifest.is_composite() {
             continue;
         }
+        for warning in manifest.capability_effect_warnings() {
+            warnings.push(format!("app {}: {}", id, warning));
+        }
         let mut bindings = Vec::new();
         let mut errors = Vec::new();
         for reference in &manifest.components {
             match build_binding(paths, reference, limits) {
-                Ok(binding) => bindings.push(binding),
+                Ok(binding) => {
+                    for warning in binding.install.manifest.capability_effect_warnings() {
+                        warnings.push(format!(
+                            "app {} component {}: {}",
+                            id, reference.id, warning
+                        ));
+                    }
+                    bindings.push(binding);
+                }
                 Err(error) => {
                     let reason = error.detail().to_string();
                     warnings.push(format!("app {} component {}: {}", id, reference.id, reason));
@@ -162,9 +173,18 @@ pub fn app_service(
     let mut caps: BTreeMap<String, crate::kernel::contract::Capability> = BTreeMap::new();
     let mut routable = std::collections::BTreeSet::new();
     let mut bindings = Vec::new();
+    for warning in manifest.capability_effect_warnings() {
+        warnings.push(format!("app {}: {}", id, warning));
+    }
     for reference in &manifest.components {
         match build_binding(paths, reference, limits) {
             Ok(binding) => {
+                for warning in binding.install.manifest.capability_effect_warnings() {
+                    warnings.push(format!(
+                        "app {} component {}: {}",
+                        id, reference.id, warning
+                    ));
+                }
                 for capability in binding.template.contract.surface() {
                     let name = format!("{}.{}", binding.dep_id, capability.name.as_str());
                     routable.insert(name.clone());
@@ -174,7 +194,7 @@ pub fn app_service(
                             desc: capability.desc.clone(),
                             input_schema: capability.input_schema.clone(),
                             output_schema: capability.output_schema.clone(),
-                            effect: Effect::Write,
+                            effect: capability.effect,
                             idempotent: false,
                             stream: false,
                         }
@@ -205,7 +225,10 @@ pub fn app_service(
                 desc: capability.desc.clone(),
                 input_schema: Some(capability.input_schema.clone()),
                 output_schema: capability.output_schema.clone(),
-                effect: Effect::Write,
+                effect: capability
+                    .effect
+                    .map(package::CapabilityEffect::kernel)
+                    .unwrap_or(Effect::Write),
                 idempotent: false,
                 stream: false,
             },

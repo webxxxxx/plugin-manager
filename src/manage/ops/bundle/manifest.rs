@@ -446,6 +446,7 @@ pub(super) fn assemble_manifest(
         .map_err(|error| Problem::Invalid.error(format!("serialize manifest: {}", error)))?;
     let parsed = package::parse_manifest(&manifest_bytes)?;
     package::validate_manifest(&parsed)?;
+    package::check_declared_capability_effects(&parsed)?;
     let borrowed: Vec<(&str, &[u8])> = sources
         .iter()
         .map(|source| (source.path.as_str(), source.data.as_slice()))

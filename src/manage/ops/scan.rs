@@ -113,6 +113,9 @@ pub fn scan(
             }
             continue;
         }
+        for warning in manifest.capability_effect_warnings() {
+            warnings.push(format!("{}: {}", id, warning));
+        }
         let interpreter = match resolve_interpreter(&manifest, interpreter::lookup) {
             Ok(interpreter) => interpreter,
             Err(error) => {
@@ -202,6 +205,9 @@ pub fn scan(
                 continue;
             }
         };
+        for warning in manifest.capability_effect_warnings() {
+            warnings.push(format!("{}: {}", id, warning));
+        }
         let enabled = directory.join("enabled").exists();
         let interpreter = match resolve_interpreter(&manifest, interpreter::lookup) {
             Ok(interpreter) => interpreter,
@@ -285,7 +291,10 @@ pub(crate) fn service_from_manifest(
             desc: capability.desc.clone(),
             input_schema: Some(capability.input_schema.clone()),
             output_schema: capability.output_schema.clone(),
-            effect: Effect::Write,
+            effect: capability
+                .effect
+                .map(package::CapabilityEffect::kernel)
+                .unwrap_or(Effect::Write),
             idempotent: false,
         });
     }
@@ -940,6 +949,47 @@ mod tests {
             .map(|capability| capability.name.as_str())
             .collect();
         assert_eq!(names, vec!["Ping", "a.b"]);
+    }
+
+    /// A package that can omit its hook must use a safe argv word, or the
+    /// derived `exec <name>` would carry an option/path (#632).
+    #[test]
+    fn scan_maps_capability_effects_and_warns_when_they_are_missing() {
+        let id = "effect-caps";
+        make_plugin(id, "", false);
+        rewrite_plugin_manifest(id, |manifest| {
+            manifest["capabilities"] = serde_json::json!([
+                {"name": "status", "desc": "read", "inputSchema": {}, "effect": "read"},
+                {"name": "up", "desc": "write", "inputSchema": {}, "effect": "write"},
+                {"name": "legacy", "desc": "legacy", "inputSchema": {}}
+            ]);
+        });
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("plugin is not scanned: {warnings:?}"));
+        let effect = |name: &str| {
+            service
+                .contract
+                .surface()
+                .iter()
+                .find(|capability| capability.name.as_str() == name)
+                .unwrap_or_else(|| panic!("capability {name} is scanned"))
+                .effect
+        };
+        assert_eq!(effect("status"), Effect::Read);
+        assert_eq!(effect("up"), Effect::Write);
+        assert_eq!(effect("legacy"), Effect::Write);
+        assert!(
+            warnings.iter().any(|warning| {
+                warning.starts_with(&format!("{}: ", id))
+                    && warning.contains("legacy")
+                    && warning.contains("no effect")
+            }),
+            "{warnings:?}"
+        );
     }
 
     /// A package that can omit its hook must use a safe argv word, or the

@@ -75,6 +75,20 @@ pub(crate) fn allows_default_hook(manifest: &Manifest) -> bool {
     modes.is_tool_only() || manifest.remain_after_exit
 }
 
+/// 新打包的包必须为每个 capability 显式声明 `effect`；已安装的旧包仍按
+/// `write` 兼容加载，并由扫描与 verify 报告缺失。
+pub(crate) fn check_declared_capability_effects(manifest: &Manifest) -> Result<(), ProblemError> {
+    for (index, capability) in manifest.capabilities.iter().enumerate() {
+        if capability.effect.is_none() {
+            return Err(Problem::Invalid.error(format!(
+                "capabilities[{index}] ({}): effect is required and must be \"read\" or \"write\"",
+                capability.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// 包是否允许同时有协议通道和 hook（#624）：`tool` 包可以，普通服务不行（#342）。
 pub(crate) fn allows_hook_beside_channel(manifest: &Manifest) -> bool {
     manifest.declares_tool() || manifest.remain_after_exit
@@ -182,6 +196,56 @@ mod tests {
         })
         .expect("tool-only parses");
         assert!(allows_default_hook(&tool_only));
+    }
+
+    #[test]
+    fn capability_effect_parses_read_write_and_defaults_legacy_to_write() {
+        use crate::kernel::contract::Effect;
+        use crate::manage::model::manifest::CapabilityEffect;
+
+        let mut value = value();
+        value["exec"]["ready"] = json!("notify");
+        value["capabilities"] = json!([
+            {"name": "status", "desc": "read", "inputSchema": {}, "effect": "read"},
+            {"name": "up", "desc": "write", "inputSchema": {}, "effect": "write"},
+            {"name": "legacy", "desc": "legacy", "inputSchema": {}}
+        ]);
+        let manifest = parse(&value).expect("parse");
+        assert_eq!(
+            manifest.capabilities[0].effect,
+            Some(CapabilityEffect::Read)
+        );
+        assert_eq!(
+            manifest.capabilities[1].effect,
+            Some(CapabilityEffect::Write)
+        );
+        assert_eq!(manifest.capabilities[2].effect, None);
+        assert_eq!(
+            manifest.capabilities[0]
+                .effect
+                .map(CapabilityEffect::kernel),
+            Some(Effect::Read)
+        );
+        assert_eq!(
+            manifest.capabilities[1]
+                .effect
+                .map(CapabilityEffect::kernel),
+            Some(Effect::Write)
+        );
+        assert_eq!(
+            manifest.capability_effect_warnings(),
+            vec!["capability legacy has no effect; treating it as write".to_string()]
+        );
+        let error = check_declared_capability_effects(&manifest)
+            .expect_err("new bundles require the effect field");
+        assert!(error.detail().contains("effect is required"), "{error}");
+
+        let mut invalid = value.clone();
+        invalid["capabilities"][0]["effect"] = json!("admin");
+        let error = parse(&invalid).expect_err("unknown effect");
+        assert!(error.detail().contains("admin"), "{error}");
+        assert!(error.detail().contains("read"), "{error}");
+        assert!(error.detail().contains("write"), "{error}");
     }
 
     #[test]

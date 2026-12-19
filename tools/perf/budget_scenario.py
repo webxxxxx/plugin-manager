@@ -462,7 +462,7 @@ def write_fixture(root, runtime="python"):
         "desc": "budget scenario fixture",
         "protocol": 1,
         "exec": {"path": "payload/bin/agent.sh", "ready": "notify"},
-        "capabilities": [{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}],
+        "capabilities": [{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "read"}],
         "ui": {"type": "web", "entry": "index.html"},
     }
     if runtime == "shell":
