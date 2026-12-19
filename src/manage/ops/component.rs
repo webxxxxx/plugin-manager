@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::kernel::contract::ImplRef;
 use crate::kernel::contract::CapabilityName;
+use crate::kernel::contract::ImplRef;
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::{Carrier, Interpreter, Service, State};
 use crate::manage as package;
