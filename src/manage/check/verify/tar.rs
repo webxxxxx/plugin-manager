@@ -3,16 +3,6 @@
 
 use super::*;
 
-/// The refusal for a package that carries no signature: the plugin wording
-/// unless the mode says the package is a host-managed core (ADR-0050).
-fn unsigned_message(mode: SignatureMode, second_entry: Option<&str>) -> String {
-    if mode == SignatureMode::RequiredCore {
-        core_unsigned_message(second_entry)
-    } else {
-        unsigned_package_message(second_entry)
-    }
-}
-
 /// The kind a package declares, read from the manifest entry alone.
 ///
 /// The installer needs it *before* it picks the signature policy: a package
@@ -68,14 +58,14 @@ pub(super) fn verify_bytes_mode(
             signature_bytes = data.to_vec();
         }
         Some(header) if mode.requires_signature() => {
-            return Err(Problem::Invalid.error(unsigned_message(mode, Some(&header.path))));
+            return Err(Problem::Invalid.error(unsigned_package_message(Some(&header.path))));
         }
         // Insecure installs and inspection accept a package whose second entry
         // is already a payload file; it stays in the archive and is validated
         // like any other `files[]` entry below.
         Some(header) => first_file = Some(header),
         None if mode.requires_signature() => {
-            return Err(Problem::Invalid.error(unsigned_message(mode, None)));
+            return Err(Problem::Invalid.error(unsigned_package_message(None)));
         }
         None => {}
     }

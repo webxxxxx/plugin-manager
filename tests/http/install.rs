@@ -1391,13 +1391,11 @@ fn a_core_package_uploaded_as_a_plugin_installs_as_a_system_component() {
     );
 }
 
-/// The insecure opt-in covers plugins only: an unsigned core uploaded through
-/// the plugin door is refused at commit, after routing, and nothing lands in
-/// `data/cores` (ADR-0050 revision).
+/// The insecure opt-in covers both domains: without it an unsigned core
+/// upload through the plugin door is refused before anything lands.
 #[test]
-fn an_unsigned_core_upload_is_refused_even_when_plugins_allow_unsigned_installs() {
+fn an_unsigned_core_upload_requires_the_insecure_opt_in() {
     let mut sandbox = Sandbox::new();
-    sandbox.allow_insecure_install();
     let package = unsigned_core_bundle("mcp", "1.0.0");
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
@@ -1414,14 +1412,53 @@ fn an_unsigned_core_upload_is_refused_even_when_plugins_allow_unsigned_installs(
         .as_str()
         .unwrap_or_default()
         .to_string();
-    assert!(
-        message.contains("not signed by the host publisher"),
-        "{message}"
-    );
+    assert!(message.contains("not signed"), "{message}");
+    assert!(message.contains("allow_insecure_install"), "{message}");
     assert!(
         !sandbox.data.join("cores").join("mcp").exists(),
-        "an unsigned core must not land in data/cores: {}",
+        "an unsigned core must not land in data/cores without opt-in: {}",
         refused.body
+    );
+}
+
+/// With `allow_insecure_install = on`, an unsigned core uploaded through the
+/// plugin door routes into `data/cores` and installs without a signature file.
+#[test]
+fn an_unsigned_core_upload_is_accepted_when_the_conf_switch_is_on() {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install();
+    let package = unsigned_core_bundle("mcp", "1.0.0");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &package,
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    assert_eq!(installed.body["id"], "mcp");
+    assert_eq!(installed.body["version"], "1.0.0");
+    assert_eq!(installed.body["kind"], "core");
+    let core = sandbox.data.join("cores").join("mcp");
+    assert!(
+        core.join("1.0.0").is_dir(),
+        "the routed package is not in data/cores: {}",
+        installed.body
+    );
+    assert_eq!(
+        fs::read_to_string(core.join("current")).expect("current pointer"),
+        "1.0.0"
+    );
+    assert!(
+        !core.join("1.0.0").join("signature.json").exists(),
+        "an insecure install must not invent a signature file"
+    );
+    assert!(
+        !sandbox.data.join("plugins").join("mcp").exists(),
+        "a core package must never land in a plugin root"
     );
 }
 

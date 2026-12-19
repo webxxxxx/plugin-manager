@@ -384,12 +384,7 @@ impl Shell {
 
     fn cleanup(&mut self) {
         self.watch = None;
-        let _ = std::fs::remove_file(
-            self.config
-                .paths
-                .temp_dir
-                .join("svcd-desktop-capture.json"),
-        );
+        let _ = std::fs::remove_file(self.config.paths.temp_dir.join("svcd-desktop-capture.json"));
         self.captures.clear();
         if let Some(mut instance) = self.instance.take() {
             instance.cleanup();

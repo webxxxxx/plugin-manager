@@ -250,9 +250,9 @@ impl Daemon {
     /// Commit a staged package that routed into the core domain.
     ///
     /// The streaming path stages inside a plugin root, so the tree is read back
-    /// into the one writer of a core version directory (`install_package`). The
-    /// core policy is re-checked here: the upload path's looser signature mode
-    /// (and `allow_insecure_install`) must never hand the host unsigned code.
+    /// into the one writer of a core version directory (`install_package`).
+    /// `allow_insecure_install` is the one host-level opt-in for unsigned or
+    /// unverified packages, whichever door the core package arrived through.
     fn commit_routed_core(
         &mut self,
         staged: package::StagedPackage,
@@ -263,20 +263,14 @@ impl Daemon {
         let id = staged.manifest.id().to_string();
         let version = staged.manifest.version.clone();
         let name = staged.manifest.name.clone();
-        let core = package::package_from_staged(&staged)?;
-        if core.signature_bytes.is_empty() {
+        let signature_verified = staged.signature_verified;
+        if !signature_verified && !self.config.settings.allow_insecure_install {
             return Err(ProblemError::new(
                 Problem::Invalid,
-                package::core_unsigned_message(None),
+                package::unsigned_package_message(None),
             ));
         }
-        package::check_signature(
-            &core.manifest_bytes,
-            &core.signature_bytes,
-            package::SignatureMode::RequiredCore,
-            None,
-            &self.config.paths.trust_dir,
-        )?;
+        let core = package::package_from_staged(&staged)?;
         // Same preflight the plugin half runs: hooks policy, staged payload and
         // the interpreter a script core needs — a routed core is not a shortcut
         // past any of them (ADR-0050 revision).
@@ -316,7 +310,7 @@ impl Daemon {
             call,
             &id,
             &version,
-            true,
+            signature_verified,
             service,
             still_running,
             was_running,

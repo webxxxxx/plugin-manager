@@ -21,7 +21,7 @@ _Avoid_: 内置插件、系统插件、core plugin
 _Avoid_: PluginManager、PM（已退役）
 
 **安装域（Install domain）**:
-一个 .spk 落到哪里，以及随之而来的规则：`data/plugins` 是插件域，`data/cores` 是宿主托管的 core 域。域由调用方声明，但 manifest 的 `kind: core` 会把它从任何入口路由到 core 域（只有 core 包写这个字段，缺省是插件；插件声明进 core 域仍拒装，包不能声明 `trust`）；签名要求（core 必须是宿主发布者签名：安装事务与发布包释放都查 `trust.d`，发布包在 CI 另验一次；`allow_insecure_install` 只覆盖插件）、版本方向（core 只升不降）、是否写根索引都从域推导。core 不进插件列表，版本与升级在「设置 → 系统组件」。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
+一个 .spk 落到哪里，以及随之而来的规则：`data/plugins` 是插件域，`data/cores` 是宿主托管的 core 域。域由调用方声明，但 manifest 的 `kind: core` 会把它从任何入口路由到 core 域（只有 core 包写这个字段，缺省是插件；插件声明进 core 域仍拒装，包不能声明 `trust`）；签名要求（安装先严格验签并查 `trust.d`，发布包在 CI 另验一次；`allow_insecure_install` 开启时插件与 core 的未签名/未信任 key 包都可降级安装并标记未验签）、版本方向（core 只升不降）、是否写根索引都从域推导。core 不进插件列表，版本与升级在「设置 → 系统组件」。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
 _Avoid_: 包类型（core 不是第二种包格式）、内置插件
 
 **作者（Author）**:
@@ -60,7 +60,7 @@ _Avoid_: 安装查询（检索不拥有安装状态）
 _Avoid_: package_blob（旧的浏览器交接，已删除）、安装（下载不是安装）
 
 **未签名安装（Insecure install）**:
-只由 `svcd.conf` 的 `allow_insecure_install` 控制的安装模式，默认关闭。开启后普通安装先严格验签，验签失败才降级接受未签名或未信任 key 的包；CLI/HTTP/Web 都没有逐次 `--insecure` 开关或勾选项。`files[]` 哈希与平台/hooks 校验不放宽；日志标注未验签，这样装的版本不能导出为签名 `.spk`。
+只由 `svcd.conf` 的 `allow_insecure_install` 控制的安装模式，默认关闭。开启后普通安装（插件与 core 域）先严格验签，验签失败才降级接受未签名或未信任 key 的包；CLI/HTTP/Web 都没有逐次 `--insecure` 开关或勾选项。`files[]` 哈希与平台/hooks 校验不放宽；日志标注未验签，这样装的版本不能导出为签名 `.spk`。
 _Avoid_: 信任安装、跳过校验（默认路径不跳过）
 
 **脚本插件（Script plugin）**:

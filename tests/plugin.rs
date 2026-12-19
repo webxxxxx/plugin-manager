@@ -362,6 +362,44 @@ fn core_package(key: &SigningKey, id: &str, version: &str) -> Vec<u8> {
     )
 }
 
+/// The same fixture declared `kind: core` without any signature entry.
+fn unsigned_core_package(id: &str, version: &str) -> Vec<u8> {
+    let (name, data) = script();
+    let path = format!("payload/bin/{name}");
+    let config = b"{}".to_vec();
+    let manifest = json!({
+        "schema": 1,
+        "id": id,
+        "name": id,
+        "version": version,
+        "desc": "unsigned core package",
+        "kind": "core",
+        "platform": target(),
+        "protocol": 1,
+        "exec": {"path": path, "args": [], "ready": "notify"},
+        "config": "config/config",
+        "files": [
+            {"path": path, "size": data.len(), "sha256": hex_sha256(&data), "mode": 0o755},
+            {"path": "config/config", "size": config.len(), "sha256": hex_sha256(&config), "mode": 0o644}
+        ]
+    });
+    let manifest = serde_json::to_vec(&manifest).expect("manifest");
+    let mut tar = Vec::new();
+    tar.extend_from_slice(&header("manifest.json", manifest.len(), 0o644));
+    tar.extend_from_slice(&manifest);
+    tar.extend(std::iter::repeat_n(0, padding(manifest.len())));
+    for (path, data, mode) in [
+        (path.as_str(), data.as_slice(), 0o755),
+        ("config/config", config.as_slice(), 0o644),
+    ] {
+        tar.extend_from_slice(&header(path, data.len(), mode));
+        tar.extend_from_slice(data);
+        tar.extend(std::iter::repeat_n(0, padding(data.len())));
+    }
+    tar.extend(std::iter::repeat_n(0, 1024));
+    tar
+}
+
 fn package_with_manifest(
     key: &SigningKey,
     manifest: &Value,
@@ -805,6 +843,46 @@ fn svc_install_and_uninstall_cover_plugins_and_core_packages() {
         !sandbox.data.join("cores").join("core-demo").exists(),
         "svc uninstall removed the core package"
     );
+}
+
+/// `plugin install --core` accepts an unsigned system component only when
+/// `allow_insecure_install` is on, and still routes it into data/cores.
+#[test]
+fn plugin_install_core_accepts_unsigned_when_allow_insecure_install_is_on() {
+    let mut sandbox = Sandbox::new();
+    fs::write(
+        sandbox.config.join("svcd.conf"),
+        format!(
+            "bind = {}\nallow_insecure_install = true\n",
+            support::free_bind()
+        ),
+    )
+    .expect("write sandbox conf");
+    let core = sandbox.write_package(
+        "unsigned-core-1.0.0.spk",
+        &unsigned_core_package("core-demo", "1.0.0"),
+    );
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+
+    let installed = sandbox.run_plugin(&["install", core.to_str().expect("utf8"), "--core"]);
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&installed.stdout),
+        stderr(&installed)
+    );
+    assert!(
+        sandbox
+            .data
+            .join("cores")
+            .join("core-demo")
+            .join("current")
+            .is_file(),
+        "unsigned core did not land in data/cores"
+    );
+    assert!(!sandbox.data.join("plugins").join("core-demo").exists());
 }
 
 #[test]

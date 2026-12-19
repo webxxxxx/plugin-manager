@@ -312,12 +312,7 @@ fn a_component_source_must_be_a_small_string_object() {
 
 #[test]
 fn flow_only_app_without_components_is_valid() {
-    let outer = outer_manifest(
-        json!([]),
-        json!([]),
-        json!([]),
-        crate::platform::target(),
-    );
+    let outer = outer_manifest(json!([]), json!([]), json!([]), crate::platform::target());
     let files = vec![(
         "payload/web/index.html".to_string(),
         b"<html></html>".to_vec(),
