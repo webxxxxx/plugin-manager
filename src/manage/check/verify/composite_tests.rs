@@ -245,6 +245,36 @@ fn a_thin_composite_package_verifies_without_component_payloads() {
 }
 
 #[test]
+fn an_old_composite_package_without_capability_effects_still_verifies() {
+    let outer = outer_manifest(
+        json!([component_reference(
+            "dep-a",
+            crate::platform::target(),
+            None
+        )]),
+        json!([{
+            "name": "dep-a.echo",
+            "desc": "echo",
+            "inputSchema": {"type": "object"}
+        }]),
+        json!([]),
+        crate::platform::target(),
+    );
+    let files = vec![(
+        "payload/web/index.html".to_string(),
+        b"<!doctype html><html></html>".to_vec(),
+        0o644,
+    )];
+    let bytes = sign_outer(outer, &files);
+    let package = verify(&bytes).expect("old package without effect still verifies");
+    assert_eq!(package.manifest.capabilities[0].effect, None);
+    assert_eq!(
+        package.manifest.capability_effect_warnings(),
+        vec!["capability dep-a.echo has no effect; treating it as write".to_string()]
+    );
+}
+
+#[test]
 fn a_missing_component_payload_is_rejected_with_its_path() {
     let fixture = fat_fixture();
     let files: Vec<(String, Vec<u8>, u32)> = fixture

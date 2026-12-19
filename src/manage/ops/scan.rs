@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::kernel::contract::{Capability as KernelCapability, CapabilityName, Effect};
+use crate::kernel::contract::{Capability as KernelCapability, CapabilityName};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::{
     valid_capability_name, Carrier, Exec, Hook, Interpreter, Kind, Lifecycle, Modes, Restart,
@@ -113,9 +113,7 @@ pub fn scan(
             }
             continue;
         }
-        for warning in manifest.capability_effect_warnings() {
-            warnings.push(format!("{}: {}", id, warning));
-        }
+        manifest.push_capability_effect_warnings(&mut warnings, id);
         let interpreter = match resolve_interpreter(&manifest, interpreter::lookup) {
             Ok(interpreter) => interpreter,
             Err(error) => {
@@ -205,9 +203,7 @@ pub fn scan(
                 continue;
             }
         };
-        for warning in manifest.capability_effect_warnings() {
-            warnings.push(format!("{}: {}", id, warning));
-        }
+        manifest.push_capability_effect_warnings(&mut warnings, id);
         let enabled = directory.join("enabled").exists();
         let interpreter = match resolve_interpreter(&manifest, interpreter::lookup) {
             Ok(interpreter) => interpreter,
@@ -291,10 +287,7 @@ pub(crate) fn service_from_manifest(
             desc: capability.desc.clone(),
             input_schema: Some(capability.input_schema.clone()),
             output_schema: capability.output_schema.clone(),
-            effect: capability
-                .effect
-                .map(package::CapabilityEffect::kernel)
-                .unwrap_or(Effect::Write),
+            effect: capability.kernel_effect(),
             idempotent: false,
         });
     }
@@ -951,8 +944,7 @@ mod tests {
         assert_eq!(names, vec!["Ping", "a.b"]);
     }
 
-    /// A package that can omit its hook must use a safe argv word, or the
-    /// derived `exec <name>` would carry an option/path (#632).
+    /// #1106：能力 effect 映射为内核 Effect，旧包缺失时按 write 并产生警告。
     #[test]
     fn scan_maps_capability_effects_and_warns_when_they_are_missing() {
         let id = "effect-caps";

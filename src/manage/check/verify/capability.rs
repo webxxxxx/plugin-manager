@@ -223,15 +223,18 @@ mod tests {
         assert_eq!(
             manifest.capabilities[0]
                 .effect
-                .map(CapabilityEffect::kernel),
+                .map(CapabilityEffect::to_contract),
             Some(Effect::Read)
         );
         assert_eq!(
             manifest.capabilities[1]
                 .effect
-                .map(CapabilityEffect::kernel),
+                .map(CapabilityEffect::to_contract),
             Some(Effect::Write)
         );
+        assert_eq!(manifest.capabilities[0].kernel_effect(), Effect::Read);
+        assert_eq!(manifest.capabilities[1].kernel_effect(), Effect::Write);
+        assert_eq!(manifest.capabilities[2].kernel_effect(), Effect::Write);
         assert_eq!(
             manifest.capability_effect_warnings(),
             vec!["capability legacy has no effect; treating it as write".to_string()]
@@ -244,6 +247,12 @@ mod tests {
         invalid["capabilities"][0]["effect"] = json!("admin");
         let error = parse(&invalid).expect_err("unknown effect");
         assert!(error.detail().contains("admin"), "{error}");
+        assert!(error.detail().contains("read"), "{error}");
+        assert!(error.detail().contains("write"), "{error}");
+
+        let mut null = value;
+        null["capabilities"][0]["effect"] = Value::Null;
+        let error = parse(&null).expect_err("explicit null effect is not a value");
         assert!(error.detail().contains("read"), "{error}");
         assert!(error.detail().contains("write"), "{error}");
     }

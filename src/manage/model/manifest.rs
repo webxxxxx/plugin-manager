@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::kernel::registry::{Kind, Mode};
 use crate::manage::model::component::{ComponentRef, ConfigTab};
@@ -189,6 +189,13 @@ impl Manifest {
             .collect()
     }
 
+    /// 把旧包缺 effect 的警告加上上下文前缀后写入扫描警告。
+    pub fn push_capability_effect_warnings(&self, warnings: &mut Vec<String>, prefix: &str) {
+        for warning in self.capability_effect_warnings() {
+            warnings.push(format!("{}: {}", prefix, warning));
+        }
+    }
+
     /// 复合应用包：外层 manifest 声明了组件依赖或应用自带 flow，不要求单一
     /// `exec`（ADR-0067）。只带一个应用 flow 或一个插件能力的应用也是复合包；
     /// 组件与 flow 都为空时才是普通单插件。
@@ -263,12 +270,35 @@ impl CapabilityEffect {
         }
     }
 
-    pub fn kernel(self) -> crate::kernel::contract::Effect {
+    pub fn to_contract(self) -> crate::kernel::contract::Effect {
         match self {
             CapabilityEffect::Read => crate::kernel::contract::Effect::Read,
             CapabilityEffect::Write => crate::kernel::contract::Effect::Write,
         }
     }
+}
+
+impl Capability {
+    /// manifest 省略 effect 时按 write 处理（旧包兼容）；新包由 bundle 校验。
+    pub fn kernel_effect(&self) -> crate::kernel::contract::Effect {
+        self.effect
+            .map(CapabilityEffect::to_contract)
+            .unwrap_or(crate::kernel::contract::Effect::Write)
+    }
+}
+
+fn deserialize_capability_effect<'de, D>(
+    deserializer: D,
+) -> Result<Option<CapabilityEffect>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // 字段缺席由 `#[serde(default)]` 处理；显式 null 不是合法值，必须拒绝。
+    CapabilityEffect::deserialize(deserializer)
+        .map(Some)
+        .map_err(|error| {
+            serde::de::Error::custom(format!("effect must be \"read\" or \"write\": {error}"))
+        })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -278,7 +308,7 @@ pub struct Capability {
     #[serde(rename = "inputSchema")]
     pub input_schema: serde_json::Value,
     /// 省略表示旧包：按 write 处理，并由扫描 / verify 报告兼容警告。
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_capability_effect")]
     pub effect: Option<CapabilityEffect>,
     /// Declarative output contract. Absent = undeclared: the result is passed
     /// through unchanged and no schema is projected. `{}` = declared-any.

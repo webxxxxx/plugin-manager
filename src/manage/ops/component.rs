@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use crate::kernel::contract::ImplRef;
-use crate::kernel::contract::{CapabilityName, Effect};
+use crate::kernel::contract::CapabilityName;
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::{Carrier, Interpreter, Service, State};
 use crate::manage as package;
@@ -116,20 +116,16 @@ pub fn scan_catalog(
         if !manifest.is_composite() {
             continue;
         }
-        for warning in manifest.capability_effect_warnings() {
-            warnings.push(format!("app {}: {}", id, warning));
-        }
+        manifest.push_capability_effect_warnings(&mut warnings, &format!("app {}", id));
         let mut bindings = Vec::new();
         let mut errors = Vec::new();
         for reference in &manifest.components {
             match build_binding(paths, reference, limits) {
                 Ok(binding) => {
-                    for warning in binding.install.manifest.capability_effect_warnings() {
-                        warnings.push(format!(
-                            "app {} component {}: {}",
-                            id, reference.id, warning
-                        ));
-                    }
+                    binding.install.manifest.push_capability_effect_warnings(
+                        &mut warnings,
+                        &format!("app {} component {}", id, reference.id),
+                    );
                     bindings.push(binding);
                 }
                 Err(error) => {
@@ -173,18 +169,14 @@ pub fn app_service(
     let mut caps: BTreeMap<String, crate::kernel::contract::Capability> = BTreeMap::new();
     let mut routable = std::collections::BTreeSet::new();
     let mut bindings = Vec::new();
-    for warning in manifest.capability_effect_warnings() {
-        warnings.push(format!("app {}: {}", id, warning));
-    }
+    manifest.push_capability_effect_warnings(warnings, &format!("app {}", id));
     for reference in &manifest.components {
         match build_binding(paths, reference, limits) {
             Ok(binding) => {
-                for warning in binding.install.manifest.capability_effect_warnings() {
-                    warnings.push(format!(
-                        "app {} component {}: {}",
-                        id, reference.id, warning
-                    ));
-                }
+                binding.install.manifest.push_capability_effect_warnings(
+                    warnings,
+                    &format!("app {} component {}", id, reference.id),
+                );
                 for capability in binding.template.contract.surface() {
                     let name = format!("{}.{}", binding.dep_id, capability.name.as_str());
                     routable.insert(name.clone());
@@ -225,10 +217,7 @@ pub fn app_service(
                 desc: capability.desc.clone(),
                 input_schema: Some(capability.input_schema.clone()),
                 output_schema: capability.output_schema.clone(),
-                effect: capability
-                    .effect
-                    .map(package::CapabilityEffect::kernel)
-                    .unwrap_or(Effect::Write),
+                effect: capability.kernel_effect(),
                 idempotent: false,
                 stream: false,
             },
@@ -577,6 +566,125 @@ mod tests {
     use super::*;
     use crate::manage::model::component::{config_fingerprint, instance_dir};
     use crate::platform::test_support::TempDir;
+
+    #[test]
+    fn app_service_aggregates_component_effects_and_warns_for_legacy_packages() {
+        use crate::kernel::contract::Effect;
+        use crate::manage::model::hex::hex_sha256;
+        use crate::manage::ops::component::payload::install_component_payload;
+
+        let temp = TempDir::new();
+        let paths = Paths::under(temp.path());
+        let identity = ComponentIdentity {
+            id: "dep-a".into(),
+            version: "1.0.0".into(),
+            platform: crate::platform::target().into(),
+            sha256: "a".repeat(64),
+        };
+        let payload = b"\x7fELF\x02\x01\x01\x00fixture".to_vec();
+        let component = serde_json::json!({
+            "schema": 1,
+            "id": "dep-a",
+            "name": "Dep A",
+            "version": "1.0.0",
+            "desc": "fixture component",
+            "platform": crate::platform::target(),
+            "protocol": 1,
+            "exec": {"path": "payload/bin/demo"},
+            "capabilities": [
+                {"name": "alpha", "desc": "alpha", "inputSchema": {"type": "object"}, "effect": "read"},
+                {"name": "beta", "desc": "beta", "inputSchema": {"type": "object"}, "effect": "write"},
+                {"name": "gamma", "desc": "gamma", "inputSchema": {"type": "object"}, "effect": "read"},
+                {"name": "legacy", "desc": "legacy", "inputSchema": {"type": "object"}}
+            ],
+            "files": [{
+                "path": "payload/bin/demo",
+                "size": payload.len(),
+                "sha256": hex_sha256(&payload),
+                "mode": 0o755
+            }]
+        });
+        let source = temp.path().join("component-source");
+        std::fs::create_dir_all(source.join("payload/bin")).expect("component dir");
+        std::fs::write(source.join("payload/bin/demo"), &payload).expect("payload");
+        std::fs::write(
+            source.join("manifest.json"),
+            serde_json::to_vec(&component).expect("component manifest"),
+        )
+        .expect("write component manifest");
+        let (installed, created) =
+            install_component_payload(&paths, &identity, &source).expect("install component");
+        assert!(created, "{}", installed.display());
+
+        let app = serde_json::json!({
+            "schema": 1,
+            "id": "demoapp",
+            "name": "Demo App",
+            "version": "1.0.0",
+            "desc": "fixture app",
+            "platform": crate::platform::target(),
+            "protocol": 1,
+            "components": [{
+                "id": "dep-a",
+                "version": "1.0.0",
+                "platform": crate::platform::target(),
+                "sha256": identity.sha256
+            }],
+            "capabilities": [
+                {"name": "dep-a.alpha", "desc": "alpha", "inputSchema": {"type": "object"}, "effect": "read"},
+                {"name": "dep-a.gamma", "desc": "gamma", "inputSchema": {"type": "object"}}
+            ]
+        });
+        let manifest = package::parse_manifest(&serde_json::to_vec(&app).expect("app manifest"))
+            .expect("parse");
+        let mut warnings = Vec::new();
+        let service = app_service(
+            &paths,
+            &crate::platform::limits::test_default(),
+            &temp.path().join("app/1.0.0"),
+            &manifest,
+            true,
+            &mut warnings,
+        )
+        .expect("app service");
+        let effect = |name: &str| {
+            service
+                .contract
+                .surface()
+                .iter()
+                .find(|capability| capability.name.as_str() == name)
+                .unwrap_or_else(|| panic!("capability {name} is aggregated"))
+                .effect
+        };
+        assert_eq!(effect("dep-a.alpha"), Effect::Read);
+        assert_eq!(
+            effect("dep-a.beta"),
+            Effect::Write,
+            "component effect is carried without an outer override"
+        );
+        assert_eq!(
+            effect("dep-a.gamma"),
+            Effect::Write,
+            "outer capability without effect falls back to write"
+        );
+        assert_eq!(
+            effect("dep-a.legacy"),
+            Effect::Write,
+            "legacy component capability falls back to write"
+        );
+        assert!(
+            warnings.iter().any(|warning| {
+                warning.contains("app demoapp: capability dep-a.gamma has no effect")
+            }),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|warning| {
+                warning.contains("app demoapp component dep-a: capability legacy has no effect")
+            }),
+            "{warnings:?}"
+        );
+    }
 
     #[test]
     fn instance_ids_distinguish_identity_config_and_isolation() {
