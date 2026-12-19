@@ -317,6 +317,11 @@ fn http_mcp_lists_and_calls_the_daemon_management_tools() {
     assert_eq!(tool("svcd.services")["annotations"]["readOnlyHint"], true);
     assert_eq!(tool("svcd.stop")["annotations"]["readOnlyHint"], false);
     assert_eq!(tool("demo.status")["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        tool("demo.slow")["annotations"]["readOnlyHint"],
+        false,
+        "a capability without effect defaults to write"
+    );
 
     let services = tool_call("svcd.services", json!({}));
     assert_eq!(services["result"]["isError"], false, "{services}");

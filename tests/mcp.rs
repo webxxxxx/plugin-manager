@@ -156,7 +156,7 @@ done
             "capabilities": [
                 {"name": "echo", "desc": "Echo", "inputSchema": {"type": "object"}, "effect": "read"},
                 {"name": "fail", "desc": "Fail", "inputSchema": {"type": "object"}, "effect": "write"},
-                {"name": "progress", "desc": "Progress", "inputSchema": {"type": "object"}, "effect": "write"}
+                {"name": "progress", "desc": "Progress", "inputSchema": {"type": "object"}}
             ],
             "files": []
         });
@@ -776,6 +776,16 @@ fn modern_bridge_discovers_lists_and_calls_tools() {
         .find(|tool| tool["name"] == "demo.start")
         .expect("start tool");
     assert_eq!(start["annotations"]["readOnlyHint"], false);
+    let progress = result["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "demo.progress")
+        .expect("progress tool");
+    assert_eq!(
+        progress["annotations"]["readOnlyHint"], false,
+        "a capability without effect defaults to write"
+    );
 
     let called = mcp.request(
         3,

@@ -262,7 +262,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - 错误映射：未知工具 / 参数不合法 / 缺 `_meta` → JSON-RPC error；已知但当前不可调用 → `isError:true` + 先 `<id>.start`；崩溃/超时/插件 error → `isError:true`；协议违规 → `isError:true` 并按崩溃处理；桥连不上 svcd → 在途调用 `isError:true` 后 exit 1。
 - `inputSchema` 原样透传，聚合层**不做 JSON Schema 校验**（显式偏离，插件自己校验）；`svc.*` schema 由聚合层写死。
 - 工具名 `<serviceId>.<cap>`，按名稳定排序；死 plugin 只出 `<id>.start`。
-- 每个 `tools/list` 工具带 `annotations.readOnlyHint`：插件能力按 manifest `capabilities[].effect == read` 投影（省略按 write），`svcd.*` 管理/flow 工具按表内 `effect` 投影；`<id>.start` 恒为 `false`。stdio、`/mcp` 与 `mcp.tools` 共用同一投影。
+- 每个 `tools/list` 工具带 `annotations.readOnlyHint`：插件能力按 manifest `capabilities[].effect == read` 投影（省略按 write），`svcd.*` 管理/flow 工具按表内 `effect` 投影；`<id>.start` 恒为 `false`。stdio、`/mcp` 与经 `mcp` 桥转发的 `mcp.tools(server=local)` 共用同一宿主工具投影；`mcp.tools` 对外部 MCP server 返回的 `annotations` 原样保留。
 - `tools/list` / `tools/call` 只聚合 plugin 能力；core 不出现在工具面。`svc.*` 是管理工具，不是 core 的能力。
 - **实现状态（2026-11-12，#32）**：`mcp` stdio 桥已实现 dual-era：首个请求 `initialize` → legacy，否则 modern；modern `server/discover`、每请求 `_meta` 校验（缺字段 `-32602`，版本不符 `-32022` + `data.supported`）、所有成功 result 带 `resultType:"complete"`、`tools/list` 带 `ttlMs:1000` / `cacheScope:"private"`、结果附 `_meta.serverInfo`；legacy `initialize` / `ping` / `notifications/initialized`、1s 轮询 `registry.version`（工具列表的稳定哈希）并在变化时发 `notifications/tools/list_changed`。桥不拉起 svcd，连不上 stderr + exit 1；每个客户端一个桥进程，多个桥并发连同一个 svcd。
 

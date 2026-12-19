@@ -628,7 +628,7 @@ pub(crate) fn web_event_plugin_bundle(key: &SigningKey, id: &str) -> Vec<u8> {
         "exec": {"path": exec_path, "args": [], "ready": "notify"},
         "capabilities": [
             {"name": "status", "desc": "sample status", "inputSchema": {"type": "object"}, "effect": "read"},
-            {"name": "slow", "desc": "slow status", "inputSchema": {"type": "object"}, "effect": "write"}
+            {"name": "slow", "desc": "slow status", "inputSchema": {"type": "object"}}
         ],
         "ui": {"type": "web", "entry": "index.html"},
     });
