@@ -73,7 +73,7 @@ svc start demo
 svc list                        # [auto] 表示开机自启
 ```
 
-控制台点「打开」会现签一个 1 小时有效的 UI token（`/plugin-ui/demo/<token>/`）。要装未签名包，先在配置里打开 `allow_insecure_install = true` 再重启——它只放松验签，结构校验不放松。
+控制台点「打开」会现签一个 1 小时有效的 UI token（`/plugin-ui/demo/<token>/`）。要装未签名包（插件或 core），先在配置里打开 `allow_insecure_install = true` 再重启——它只放松验签，结构校验不放松。
 
 ## 跑第一条 flow
 
@@ -305,7 +305,7 @@ cpu_budget_percent = 90
 | `flow_*` | 见编排章 | journal、保留、求值上限与根 run 并发。 |
 | `log_*` / `stats_interval_secs` | 64 KiB / 3 份 / 300 秒 | 日志轮转与调用统计。 |
 | `file_roots` / `script_allow` | 空 | 内置 file / script 能力允许的目录与程序。 |
-| `allow_insecure_install` | false | 允许安装未签名 `.spk`（只放松验签）。 |
+| `allow_insecure_install` | false | 允许安装未签名/未信任 key 的 `.spk`（插件与 core 域都适用，只放松验签）。 |
 
 改完都要重启 daemon；例外是 `auth_passwd`，用 `svc lan passwd` 写它并立即生效。
 

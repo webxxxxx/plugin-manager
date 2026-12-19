@@ -115,8 +115,8 @@ mod imp {
     use std::path::PathBuf;
 
     use tao::event_loop::EventLoopProxy;
-    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
     use webview2_com::CapturePreviewCompletedHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::Com::IStream;
     use windows::Win32::System::Com::StructuredStorage::{
@@ -177,9 +177,7 @@ mod imp {
         let _ = unsafe { GlobalUnlock(hglobal) };
         Ok(bytes)
     }
-
 }
-
 
 #[cfg(test)]
 mod tests {

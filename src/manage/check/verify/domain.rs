@@ -7,11 +7,11 @@ use crate::kernel::registry::Kind;
 
 /// Verify one install package under its domain's signature policy (ADR-0050).
 ///
-/// `allow_insecure` is the host-level opt-in for *plugin* uploads. A core
-/// package is host code, so the opt-in does not reach it: an unsigned core is
-/// refused even when `allow_insecure_install = on`. The bool is true when the
-/// signature was verified; false means the insecure fallback accepted the
-/// package. The returned domain is the one the caller must commit with — a
+/// `allow_insecure` is the host-level opt-in for both plugin and core installs:
+/// strict signature verification is attempted first; on failure an unsigned or
+/// untrusted package is accepted only when the opt-in is on. `verified` is true
+/// when the signature was verified; false means the insecure fallback accepted
+/// the package. The returned domain is the one the caller must commit with — a
 /// package that declares `kind: core` routes to the core half.
 pub fn verify_package_for(
     path: &Path,
@@ -34,11 +34,8 @@ pub(crate) fn verify_bytes_for(
     // a core package never gets the looser plugin policy, whichever door it
     // came in by.
     let domain = resolve_domain(domain, declared_kind(bytes)?);
-    let mode = match domain {
-        Domain::Plugin => SignatureMode::Required,
-        Domain::Core => SignatureMode::RequiredCore,
-    };
-    let (package, verified) = if domain.allows_insecure() && allow_insecure {
+    let mode = SignatureMode::Required;
+    let (package, verified) = if allow_insecure {
         match verify_bytes_mode(bytes, mode, None, trust_dir) {
             Ok((package, _)) => (package, true),
             Err(_) => (

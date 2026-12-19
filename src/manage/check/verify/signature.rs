@@ -5,12 +5,9 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SignatureMode {
-    /// A plugin install: `signature.json` must be the second entry and verify
+    /// A strict install: `signature.json` must be the second entry and verify
     /// against a key in `trust.d`.
     Required,
-    /// A host-managed core install: the same rule, but the missing-signature
-    /// error says why the insecure opt-in does not reach this domain (ADR-0050).
-    RequiredCore,
     AllowUnsigned,
     Inspect,
 }
@@ -19,7 +16,7 @@ impl SignatureMode {
     /// Whether a missing `signature.json` is a refusal. Inspection is not an
     /// install: it reports the fact instead of refusing.
     pub(crate) fn requires_signature(self) -> bool {
-        matches!(self, SignatureMode::Required | SignatureMode::RequiredCore)
+        matches!(self, SignatureMode::Required)
     }
 }
 

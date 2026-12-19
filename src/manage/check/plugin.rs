@@ -23,8 +23,9 @@ pub enum Domain {
     /// policy (including the host-level insecure opt-in).
     #[default]
     Plugin,
-    /// `<data>/cores`: a host-managed component. Only a package signed by a
-    /// key in `trust.d`, never unsigned, never downgraded.
+    /// `<data>/cores`: a host-managed component. A package signed by a key in
+    /// `trust.d` is preferred; `allow_insecure_install` permits the same
+    /// unsigned/untrusted fallback as plugins. Never downgraded.
     Core,
 }
 
@@ -45,13 +46,6 @@ impl Domain {
             Domain::Plugin => "plugin",
             Domain::Core => "core",
         }
-    }
-
-    /// Whether the host-level `allow_insecure_install` opt-in covers this
-    /// domain. A core package is host code: the plugin policy that accepts an
-    /// unsigned upload does not reach it, so one setting cannot widen both.
-    pub fn allows_insecure(self) -> bool {
-        self == Domain::Plugin
     }
 
     /// Only a plugin install writes the root index (`locations`). A core is
@@ -182,8 +176,8 @@ pub struct Verified {
 /// interpreter lookup. It has no side effects, so the daemon can run it before
 /// stopping a running version.
 ///
-/// `domain` picks the signature policy: a core package is refused when it is
-/// unsigned even on a host whose `allow_insecure_install` is on (ADR-0050).
+/// `domain` decides the install domain; both domains use the same signature
+/// policy: strict first, then the host-level `allow_insecure_install` fallback.
 pub fn verify(
     paths: &Paths,
     path: &Path,
@@ -258,8 +252,6 @@ mod tests {
         assert_eq!(Domain::Plugin.as_str(), "plugin");
         assert_eq!(Domain::Core.as_str(), "core");
 
-        assert!(Domain::Plugin.allows_insecure());
-        assert!(!Domain::Core.allows_insecure());
         assert!(Domain::Plugin.records_location());
         assert!(!Domain::Core.records_location());
         assert!(Domain::Plugin.allows_downgrade());
@@ -280,48 +272,48 @@ mod tests {
         path
     }
 
-    /// Injection: an unsigned core must be refused even on a host that accepts
-    /// unsigned plugins. Replacing the package with a signed one turns the same
-    /// call green.
+    /// Injection: `allow_insecure_install` covers core and plugin domains;
+    /// without it both domains refuse an unsigned package, and a core still
+    /// routes to the core half when the caller used the plugin door.
     #[test]
-    fn an_unsigned_core_is_refused_even_when_unsigned_plugins_are_allowed() {
+    fn an_unsigned_core_requires_the_insecure_opt_in() {
         let (temp, paths) = host();
         let unsigned_core = write(
             &temp,
             "unsigned-core.spk",
             &unsigned_core_package_at("core-demo", "1.0.0"),
         );
-
-        // The host-level opt-in is what an unsigned *plugin* needs...
         let unsigned_plugin = write(
             &temp,
             "unsigned-plugin.spk",
             &package_at("demo", "1.0.0", None),
         );
+
         verify(&paths, &unsigned_plugin, Domain::Plugin, true, false)
             .expect("unsigned plugin under allow_insecure_install");
         assert!(verify(&paths, &unsigned_plugin, Domain::Plugin, false, false).is_err());
-        // ...and it stops at the core domain, naming the reason without
-        // pointing the operator at a setting that cannot help.
-        let error = verify(&paths, &unsigned_core, Domain::Core, true, false)
+        let (core, verified, domain) =
+            package::verify_package_for(&unsigned_core, Domain::Core, true, &paths.trust_dir)
+                .expect("unsigned core under allow_insecure_install");
+        assert!(!verified);
+        assert_eq!(domain, Domain::Core);
+        assert_eq!(core.manifest.id(), "core-demo");
+        let (routed, verified, domain) =
+            package::verify_package_for(&unsigned_core, Domain::Plugin, true, &paths.trust_dir)
+                .expect("unsigned core routed through the plugin door with insecure opt-in");
+        assert!(!verified);
+        assert_eq!(domain, Domain::Core);
+        assert_eq!(routed.manifest.id(), "core-demo");
+
+        let error = verify(&paths, &unsigned_core, Domain::Core, false, false)
             .err()
-            .expect("an unsigned core is host code");
-        assert!(error.detail().contains("system component"), "{error}");
+            .expect("unsigned core without opt-in");
+        assert!(error.detail().contains("not signed"), "{error}");
         assert!(
-            error.detail().contains("sign it with a key in trust.d"),
-            "{error}"
+            error.detail().contains("allow_insecure_install"),
+            "the refusal should name the opt-in: {error}"
         );
-        assert!(
-            !error.detail().contains("allow_insecure_install"),
-            "the core refusal must not mention the plugin-only setting: {error}"
-        );
-        // The declaration routes the package to the core half, and the core
-        // policy has no insecure opt-in: the same upload that widens a plugin
-        // cannot hand the host an unsigned system component.
-        let error = verify(&paths, &unsigned_core, Domain::Plugin, true, false)
-            .err()
-            .expect("routing does not loosen the core policy");
-        assert!(error.detail().contains("system component"), "{error}");
+        assert!(verify(&paths, &unsigned_core, Domain::Plugin, false, false).is_err());
 
         let signed = write(
             &temp,
@@ -329,30 +321,30 @@ mod tests {
             &core_package_at("core-demo", "1.0.0", &test_signing_key()),
         );
         verify(&paths, &signed, Domain::Core, true, false).expect("a host-signed core");
-        // The same package through the plugin door installs too: it routes.
         verify(&paths, &signed, Domain::Plugin, true, false)
             .expect("a core package routes to the core half");
     }
 
-    /// Injection: a package whose signature does not verify is refused for both
-    /// domains, and the same package signed by the trusted key installs.
+    /// Injection: a package whose signature does not verify is refused without
+    /// the opt-in; with it, both domains fall back to unverified install.
     #[test]
-    fn a_core_with_a_broken_signature_is_refused() {
+    fn a_core_with_a_broken_signature_requires_the_insecure_opt_in() {
         let (temp, paths) = host();
         let rogue = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
-        // The manifest claims the trusted `test` key, but another key signed it.
         let broken = write(
             &temp,
             "broken.spk",
             &core_package_at("core-demo", "1.0.0", &rogue),
         );
-        let error = verify(&paths, &broken, Domain::Core, true, false)
+        let error = verify(&paths, &broken, Domain::Core, false, false)
             .err()
             .expect("the manifest signature does not verify");
         assert!(error.detail().contains("signature is invalid"), "{error}");
-        // A plugin cannot claim the core signature policy either, and the
-        // insecure opt-in only widens signatures — a plugin package it accepts
-        // stays a plugin.
+        let (_, verified, domain) =
+            package::verify_package_for(&broken, Domain::Core, true, &paths.trust_dir)
+                .expect("core signature failure accepted under insecure opt-in");
+        assert!(!verified);
+        assert_eq!(domain, Domain::Core);
         assert!(verify(&paths, &broken, Domain::Plugin, false, false).is_err());
         let broken_plugin = write(
             &temp,

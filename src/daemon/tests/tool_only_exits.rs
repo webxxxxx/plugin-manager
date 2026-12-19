@@ -102,7 +102,9 @@ fn a_tool_only_package_is_absent_from_every_service_list() {
         let tool_row = packages
             .iter()
             .find(|row| row["id"] == "tool")
-            .unwrap_or_else(|| panic!("tool-only package missing from snapshot packages: {snapshot}"));
+            .unwrap_or_else(|| {
+                panic!("tool-only package missing from snapshot packages: {snapshot}")
+            });
         assert_eq!(tool_row["toolOnly"], true, "{snapshot}");
     }
 

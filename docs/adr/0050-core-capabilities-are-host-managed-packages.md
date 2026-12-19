@@ -124,11 +124,13 @@ Decision 里「打开一条要写清谁可以调、调到什么 effect」的承�
   （缺省 = 插件）。声明来自打包调用——plugins 仓库发布 CI 的 `CORE_LIST`
   （`mcp,store,...`），不是包自己的配置，作者不能靠改自己的仓库自封。
 - **宿主侧**：文件入口（`plugin install <file>`、install job、发布包 `core/`）在读清单
-  之后、验签之前就按声明选域，`kind: core` 直接得到 core 域的策略（`RequiredCore`：
-  `allow_insecure_install` 不覆盖）。流式上传入口先在插件策略下把包暂存到磁盘，
-  提交前再按 core 域重验（重算 `files[]` 哈希、重新验签，未签名直接拒），
-  通过才由 `install_package(Domain::Core)` 落盘——所以「宽松策略」最多只让字节进
-  暂存目录，永远进不了 `data/cores`。插件声明落在 core 域仍拒绝——那是打包错误
+  之后、验签之前就按声明选域，`kind: core` 直接得到 core 域的策略（签名规则与插件一致：先严格验签，
+  `allow_insecure_install` 开启时降级接受未签名/未信任 key 的包并标记未验签）。
+  流式上传入口先在插件策略下把包暂存到磁盘，提交前再按 core 域重验
+  （重算 `files[]` 哈希、重新验签；2026-12-19 修订后与直接安装共用
+  `allow_insecure_install` 规则），通过才由 `install_package(Domain::Core)` 落盘。
+  插件声明落在 core 域仍拒绝——那是打包错误（发布包的 `core/` 里混进普通插件），
+  不是另一个入口。插件声明落在 core 域仍拒绝——那是打包错误
   （发布包的 `core/` 里混进普通插件），不是另一个入口。
 - **扫描侧**：`data/cores` 里的清单声明 `kind: core` 是正常口径——发布流水线写的就是它，
   宿主启动扫描时照常注册成 `Kind::Core`（#658 修掉了扫描把 `kind` 一律当自封拒绝的旧规则）。
@@ -156,3 +158,15 @@ spawn 票据、自调用拒绝、超时/队列/帧大小限制保持不变；目
 `Caller::Plugin(plugin)` 辨认调用者。Decision 及 2026-12-05 修订里「目标只能是
 core 域」以本节为准。代价：插件间不再有信任隔离，一个已安装插件可以调用其他
 插件的任意能力（包括有副作用的能力），依赖插件互不调用的部署需自行审阅来源。
+
+
+## 修订（2026-12-19，insecure 安装覆盖 core）
+
+维护者决定：`allow_insecure_install` 不再只覆盖插件域。开启后，插件与 core 包
+都先走严格验签，验签失败才降级接受未签名或未信任 key 的包，并在安装日志标记
+“signature was NOT verified”；关闭时两个域都拒绝未签名/未验签包并提示签名或打开
+开关。core 的其它限制不变：`kind` 路由与跨域 id 冲突、只升不降、`files[]` 哈希、
+平台/hooks 校验仍照常执行；未验签的 core 版本同样不能导出为签名 `.spk`。
+流式上传路由到 core 的提交路径不再使用专用 `RequiredCore` 拒绝文案，统一读取
+暂存阶段的 `signature_verified` 与宿主开关。此前「core 绝不因 insecure 开关
+安装」的表述以本节为准。

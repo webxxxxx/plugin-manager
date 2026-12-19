@@ -285,6 +285,44 @@ mod tests {
     }
 
     #[test]
+    fn an_unsigned_core_package_installs_when_allow_insecure_install_is_on() {
+        let root = TempDir::new();
+        let mut settings = crate::platform::settings::Settings::default();
+        settings.allow_insecure_install = true;
+        let config = Config::with_paths(
+            settings,
+            None,
+            crate::platform::paths::Paths::under(&root.0),
+        );
+        install_test_trust(&config.paths.trust_dir);
+        let payload = b"#!/bin/sh\n".to_vec();
+        let manifest = core_manifest(
+            "demo",
+            "1.0.0",
+            crate::platform::target(),
+            &[("payload/bin/demo", payload.clone(), 0o755)],
+        );
+        let unsigned = crate::manage::test_support::unsigned_package_from(
+            &manifest,
+            &[("payload/bin/demo", payload, 0o755)],
+        );
+        let dir = write_shipped(&root, &[("demo-1.0.0.spk", unsigned)]);
+
+        let unpacked = unpack_from(&dir, &config);
+
+        assert_eq!(unpacked.installed.len(), 1, "{unpacked:?}");
+        assert!(unpacked.skipped.is_empty(), "{unpacked:?}");
+        assert!(config.paths.cores_dir.join("demo").join("1.0.0").is_dir());
+        assert!(!config
+            .paths
+            .cores_dir
+            .join("demo")
+            .join("1.0.0")
+            .join("signature.json")
+            .exists());
+    }
+
+    #[test]
     fn a_tampered_payload_is_refused() {
         let root = TempDir::new();
         let config = config(&root);

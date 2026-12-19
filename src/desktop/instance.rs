@@ -407,8 +407,12 @@ fn decode(line: &str, expected_token: &str) -> Result<Request, String> {
             }
         }
         "capture" => {
-            let url = envelope.url.ok_or_else(|| "capture needs url".to_string())?;
-            let out = envelope.out.ok_or_else(|| "capture needs out".to_string())?;
+            let url = envelope
+                .url
+                .ok_or_else(|| "capture needs url".to_string())?;
+            let out = envelope
+                .out
+                .ok_or_else(|| "capture needs out".to_string())?;
             Ok(Request::Capture(CaptureRequest {
                 url,
                 width: envelope.width.unwrap_or(1280),
