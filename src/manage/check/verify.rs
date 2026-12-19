@@ -31,7 +31,9 @@ mod signature;
 mod tar;
 mod tray;
 
-pub(crate) use capability::{allows_default_hook, check_capability_delivery};
+pub(crate) use capability::{
+    allows_default_hook, check_capability_delivery, check_declared_capability_effects,
+};
 pub(crate) use domain::ensure_kind_matches;
 pub use domain::verify_package_for;
 pub(crate) use manifest::{check_platform, check_remain_after_exit};

@@ -18,6 +18,7 @@
     {
       "name": "whoami",
       "desc": "Report the identity of this base service",
+      "effect": "read",
       "inputSchema": {
         "type": "object",
         "properties": {},

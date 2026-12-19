@@ -1570,6 +1570,13 @@ fn verify_reports_capabilities_and_compat() {
     assert_eq!(value["name"], "caps");
     assert_eq!(value["displayName"], "caps");
     assert_eq!(value["capabilities"], json!(["status", "up"]));
+    assert_eq!(
+        value["warnings"],
+        json!([
+            "capability status has no effect; treating it as write",
+            "capability up has no effect; treating it as write"
+        ])
+    );
     assert_eq!(value["compat"], json!(["sr6110"]));
     assert_eq!(value["schema"], 1u64);
     assert_eq!(value["signature"]["trusted"], true);
@@ -1578,6 +1585,18 @@ fn verify_reports_capabilities_and_compat() {
     assert!(
         value["host"]["interpreter"].as_str().is_some(),
         "declared interpreter should resolve: {value}"
+    );
+
+    let human = sandbox.run_plugin(&["verify", package.to_str().expect("package")]);
+    assert_eq!(human.status.code(), Some(0), "{}", stderr(&human));
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        text.contains("warning: capability status has no effect; treating it as write"),
+        "{text}"
+    );
+    assert!(
+        text.contains("warning: capability up has no effect; treating it as write"),
+        "{text}"
     );
 }
 

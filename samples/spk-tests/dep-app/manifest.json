@@ -21,6 +21,7 @@
     {
       "name": "report",
       "desc": "Report which dependency svcd started before this service",
+      "effect": "read",
       "inputSchema": {
         "type": "object",
         "properties": {},

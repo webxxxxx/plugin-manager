@@ -18,6 +18,7 @@
     {
       "name": "echo",
       "desc": "Echo one string back, prefixed with the service id",
+      "effect": "read",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -38,6 +39,7 @@
     {
       "name": "add",
       "desc": "Add two numbers and return the sum as text",
+      "effect": "read",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -61,6 +63,7 @@
     {
       "name": "status",
       "desc": "Report pid, uptime and how many tool calls this process served",
+      "effect": "read",
       "inputSchema": {
         "type": "object",
         "properties": {},

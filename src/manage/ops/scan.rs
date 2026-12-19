@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::kernel::contract::{Capability as KernelCapability, CapabilityName, Effect};
+use crate::kernel::contract::{Capability as KernelCapability, CapabilityName};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::{
     valid_capability_name, Carrier, Exec, Hook, Interpreter, Kind, Lifecycle, Modes, Restart,
@@ -113,6 +113,7 @@ pub fn scan(
             }
             continue;
         }
+        manifest.push_capability_effect_warnings(&mut warnings, id);
         let interpreter = match resolve_interpreter(&manifest, interpreter::lookup) {
             Ok(interpreter) => interpreter,
             Err(error) => {
@@ -202,6 +203,7 @@ pub fn scan(
                 continue;
             }
         };
+        manifest.push_capability_effect_warnings(&mut warnings, id);
         let enabled = directory.join("enabled").exists();
         let interpreter = match resolve_interpreter(&manifest, interpreter::lookup) {
             Ok(interpreter) => interpreter,
@@ -285,7 +287,7 @@ pub(crate) fn service_from_manifest(
             desc: capability.desc.clone(),
             input_schema: Some(capability.input_schema.clone()),
             output_schema: capability.output_schema.clone(),
-            effect: Effect::Write,
+            effect: capability.kernel_effect(),
             idempotent: false,
         });
     }
@@ -940,6 +942,46 @@ mod tests {
             .map(|capability| capability.name.as_str())
             .collect();
         assert_eq!(names, vec!["Ping", "a.b"]);
+    }
+
+    /// #1106：能力 effect 映射为内核 Effect，旧包缺失时按 write 并产生警告。
+    #[test]
+    fn scan_maps_capability_effects_and_warns_when_they_are_missing() {
+        let id = "effect-caps";
+        make_plugin(id, "", false);
+        rewrite_plugin_manifest(id, |manifest| {
+            manifest["capabilities"] = serde_json::json!([
+                {"name": "status", "desc": "read", "inputSchema": {}, "effect": "read"},
+                {"name": "up", "desc": "write", "inputSchema": {}, "effect": "write"},
+                {"name": "legacy", "desc": "legacy", "inputSchema": {}}
+            ]);
+        });
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let service = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("plugin is not scanned: {warnings:?}"));
+        let effect = |name: &str| {
+            service
+                .contract
+                .surface()
+                .iter()
+                .find(|capability| capability.name.as_str() == name)
+                .unwrap_or_else(|| panic!("capability {name} is scanned"))
+                .effect
+        };
+        assert_eq!(effect("status"), Effect::Read);
+        assert_eq!(effect("up"), Effect::Write);
+        assert_eq!(effect("legacy"), Effect::Write);
+        assert!(
+            warnings.iter().any(|warning| {
+                warning.starts_with(&format!("{}: ", id))
+                    && warning.contains("legacy")
+                    && warning.contains("no effect")
+            }),
+            "{warnings:?}"
+        );
     }
 
     /// A package that can omit its hook must use a safe argv word, or the

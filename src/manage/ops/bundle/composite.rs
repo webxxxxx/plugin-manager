@@ -200,6 +200,13 @@ pub(super) fn prepare(
         components.push(Value::Object(reference));
 
         for capability in &manifest.capabilities {
+            let Some(effect) = capability.effect else {
+                return Err(Problem::Invalid.error(format!(
+                    "component {} capability {} must declare effect (\"read\" or \"write\")",
+                    manifest.id(),
+                    capability.name
+                )));
+            };
             let mut value = Map::new();
             value.insert(
                 "name".into(),
@@ -207,6 +214,7 @@ pub(super) fn prepare(
             );
             value.insert("desc".into(), Value::String(capability.desc.clone()));
             value.insert("inputSchema".into(), capability.input_schema.clone());
+            value.insert("effect".into(), Value::String(effect.as_str().into()));
             if let Some(output) = &capability.output_schema {
                 value.insert("outputSchema".into(), output.clone());
             }

@@ -92,8 +92,8 @@ done
         "platform": "x86_64-unknown-linux-gnu",
         "exec": {"path": "payload/bin/agent.sh", "ready": "notify"},
         "capabilities": [
-            {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}},
-            {"name": "emit", "desc": "emit", "inputSchema": {"type": "object"}},
+            {"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "read"},
+            {"name": "emit", "desc": "emit", "inputSchema": {"type": "object"}, "effect": "write"},
         ],
         "ui": {"type": "web", "entry": "index.html"},
     }

@@ -18,6 +18,7 @@
     {
       "name": "status",
       "desc": "查看当前事件序号、机房温度与运行时长",
+      "effect": "read",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -58,6 +59,7 @@
     {
       "name": "emit",
       "desc": "手动推送一条事件，两条流都能收到",
+      "effect": "write",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -9,7 +9,8 @@
       "desc": "echo",
       "inputSchema": {
         "type": "object"
-      }
+      },
+      "effect": "read"
     }
   ],
   "config": "config/config",

@@ -79,7 +79,12 @@ fn component_reference(id: &str, platform: &str, path: Option<&str>) -> Value {
 }
 
 fn outer_capability(name: &str) -> Value {
-    json!({"name": name, "desc": "echo", "inputSchema": {"type": "object"}})
+    json!({
+        "name": name,
+        "desc": "echo",
+        "inputSchema": {"type": "object"},
+        "effect": "read"
+    })
 }
 
 /// 一个校验通过的最小完整包：一个组件（含 manifest + 可执行载荷 + 配置 schema
@@ -124,7 +129,7 @@ fn fat_fixture() -> FatFixture {
         "exec": {"path": "payload/bin/agent"},
         "config": "config/config",
         "configSchema": "config/config.schema.json",
-        "capabilities": [{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}}],
+        "capabilities": [{"name": "echo", "desc": "echo", "inputSchema": {"type": "object"}, "effect": "read"}],
         "files": nested_files,
     });
     let nested_bytes = serde_json::to_vec(&nested_manifest).expect("nested manifest");
@@ -202,6 +207,18 @@ fn a_valid_fat_composite_package_verifies() {
 }
 
 #[test]
+fn a_component_capability_effect_must_match_the_component_manifest() {
+    let mut fixture = fat_fixture();
+    fixture.outer["capabilities"][0]["effect"] = json!("write");
+    let bytes = sign_outer(fixture.outer, &fixture.files);
+    let error = verify(&bytes).expect_err("outer effect differs from the component");
+    assert!(
+        error.detail().contains("does not match component"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_thin_composite_package_verifies_without_component_payloads() {
     let outer = outer_manifest(
         json!([component_reference(
@@ -225,6 +242,36 @@ fn a_thin_composite_package_verifies_without_component_payloads() {
         .files
         .iter()
         .all(|file| !file.path.starts_with("payload/components/")));
+}
+
+#[test]
+fn an_old_composite_package_without_capability_effects_still_verifies() {
+    let outer = outer_manifest(
+        json!([component_reference(
+            "dep-a",
+            crate::platform::target(),
+            None
+        )]),
+        json!([{
+            "name": "dep-a.echo",
+            "desc": "echo",
+            "inputSchema": {"type": "object"}
+        }]),
+        json!([]),
+        crate::platform::target(),
+    );
+    let files = vec![(
+        "payload/web/index.html".to_string(),
+        b"<!doctype html><html></html>".to_vec(),
+        0o644,
+    )];
+    let bytes = sign_outer(outer, &files);
+    let package = verify(&bytes).expect("old package without effect still verifies");
+    assert_eq!(package.manifest.capabilities[0].effect, None);
+    assert_eq!(
+        package.manifest.capability_effect_warnings(),
+        vec!["capability dep-a.echo has no effect; treating it as write".to_string()]
+    );
 }
 
 #[test]
