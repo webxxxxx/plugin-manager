@@ -66,7 +66,8 @@ where
             out.push(json!({
                 "name": format!("{}.start", svc.id),
                 "description": format!("Start service {}", svc.id),
-                "inputSchema": {"type": "object", "properties": {}}
+                "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {"readOnlyHint": false}
             }));
         }
         // 停着的双模式包（`modes: ["service", "tool"]`）仍能通过 hook 作答；
@@ -91,7 +92,10 @@ where
                 let mut tool = json!({
                     "name": format!("{}.{}", svc.id, name),
                     "description": description,
-                    "inputSchema": input_schema
+                    "inputSchema": input_schema,
+                    "annotations": {
+                        "readOnlyHint": cap.effect == crate::kernel::contract::Effect::Read
+                    }
                 });
                 // Undeclared stays absent: a `null` outputSchema would claim the
                 // capability has no output, which is a different statement
@@ -132,6 +136,12 @@ pub fn management_tools() -> Vec<Value> {
                 "description": tool.description,
                 "inputSchema": serde_json::from_str::<Value>(tool.input_schema)
                     .expect("management tool schemas are JSON literals"),
+                "annotations": {
+                    "readOnlyHint": matches!(
+                        tool.effect,
+                        crate::wire::control::management::ToolEffect::Read
+                    )
+                },
             })
         })
         .collect()
@@ -476,6 +486,60 @@ mod tests {
             .as_str()
             .is_some_and(|text| !text.is_empty()));
         assert_eq!(services["inputSchema"]["type"], "object");
+        assert_eq!(services["annotations"]["readOnlyHint"], true);
+
+        let stop = projected
+            .iter()
+            .find(|tool| tool["name"] == "svcd.stop")
+            .expect("svcd.stop");
+        assert_eq!(stop["annotations"]["readOnlyHint"], false);
+
+        // 表中每个工具的 effect 与投影的 readOnlyHint 必须一一对应。
+        for tool in all_management_tools() {
+            let projected = projected
+                .iter()
+                .find(|value| value["name"] == tool.name)
+                .unwrap_or_else(|| panic!("missing projected tool {}", tool.name));
+            assert_eq!(
+                projected["annotations"]["readOnlyHint"],
+                tool.effect == crate::wire::control::management::ToolEffect::Read,
+                "{} effect disagrees with readOnlyHint",
+                tool.name
+            );
+        }
+    }
+
+    #[test]
+    fn capability_tools_project_read_only_annotations() {
+        let mut registry = Registry::new();
+        let mut read = capability("status");
+        read.effect = Effect::Read;
+        let mut write = capability("up");
+        write.effect = Effect::Write;
+        let contract = crate::kernel::registry::contract_for(
+            "plug",
+            "1.0.0",
+            vec![read, write],
+            crate::kernel::registry::Carrier::Slot,
+            &crate::platform::limits::test_default(),
+        );
+        let mut plugin = service("plug", Kind::Plugin, &[]);
+        plugin.contract = contract;
+        registry.insert(plugin).expect("plugin");
+        let mut dead = service("dead", Kind::Plugin, &["status"]);
+        dead.exec.as_mut().expect("exec").modes = Default::default();
+        registry.insert(dead).expect("dead plugin");
+
+        let projected = tools(&registry, |id| id == "plug");
+        let tool = |name: &str| {
+            projected
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"))
+        };
+        assert_eq!(tool("plug.status")["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool("plug.up")["annotations"]["readOnlyHint"], false);
+        assert_eq!(tool("dead.start")["annotations"]["readOnlyHint"], false);
     }
 
     #[test]

@@ -306,6 +306,17 @@ fn http_mcp_lists_and_calls_the_daemon_management_tools() {
         .collect();
     assert!(names.contains(&"svcd.services"), "{names:?}");
     assert!(names.contains(&"demo.status"), "{names:?}");
+    let tool = |name: &str| {
+        listed["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"))
+    };
+    assert_eq!(tool("svcd.services")["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool("svcd.stop")["annotations"]["readOnlyHint"], false);
+    assert_eq!(tool("demo.status")["annotations"]["readOnlyHint"], true);
 
     let services = tool_call("svcd.services", json!({}));
     assert_eq!(services["result"]["isError"], false, "{services}");

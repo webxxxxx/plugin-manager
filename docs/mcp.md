@@ -51,7 +51,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 | `mcp.tools` | `{ server, refresh? }` | `{ tools: [{ name, desc?, inputSchema? }] }` | Write（见下） |
 | `mcp.call` | `{ server, tool, arguments, timeout_ms? }` | 解包后的能力值（`structuredContent` 优先，单 text JSON 次之，多块是 `{content:[…]}`） | Write |
 
-能力的 effect 由 manifest 的 `capabilities[].effect` 声明（`read` / `write`；省略按 `write` 兼容旧包并告警），非幂等；`mcp.tools` 也是写操作，所以不能做 flow step 缓存。
+能力的 effect 由 manifest 的 `capabilities[].effect` 声明（`read` / `write`；省略按 `write` 兼容旧包并告警），非幂等；`mcp.tools` 也是写操作，所以不能做 flow step 缓存。宿主 MCP 面把该声明投影为 `tools/list` 的 `annotations.readOnlyHint`（`<id>.start` 恒为 `false`，`svcd.*` 工具按表内 effect），供客户端与 Agent 审批分类。
 
 ## 工具目录（编辑器）
 

@@ -154,9 +154,9 @@ done
             "protocol": 1,
             "exec": {"path": exec, "args": [], "ready": "notify"},
             "capabilities": [
-                {"name": "echo", "desc": "Echo", "inputSchema": {"type": "object"}},
-                {"name": "fail", "desc": "Fail", "inputSchema": {"type": "object"}},
-                {"name": "progress", "desc": "Progress", "inputSchema": {"type": "object"}}
+                {"name": "echo", "desc": "Echo", "inputSchema": {"type": "object"}, "effect": "read"},
+                {"name": "fail", "desc": "Fail", "inputSchema": {"type": "object"}, "effect": "write"},
+                {"name": "progress", "desc": "Progress", "inputSchema": {"type": "object"}, "effect": "write"}
             ],
             "files": []
         });
@@ -761,6 +761,21 @@ fn modern_bridge_discovers_lists_and_calls_tools() {
         .find(|tool| tool["name"] == "demo.echo")
         .expect("echo tool");
     assert_eq!(echo["inputSchema"]["type"], "object");
+    assert_eq!(echo["annotations"]["readOnlyHint"], true);
+    let fail = result["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "demo.fail")
+        .expect("fail tool");
+    assert_eq!(fail["annotations"]["readOnlyHint"], false);
+    let start = result["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "demo.start")
+        .expect("start tool");
+    assert_eq!(start["annotations"]["readOnlyHint"], false);
 
     let called = mcp.request(
         3,
