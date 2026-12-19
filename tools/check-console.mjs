@@ -1270,6 +1270,30 @@ const CHECKS = [
     },
   },
   {
+    id: "plugin-window-mobile-full",
+    run(page) {
+      const open = functionBody(page, "openAppWindow");
+      for (const needle of [
+        "window.matchMedia('(max-width: 760px)')",
+        "if (mobileWindow.matches) setFull(true);",
+        "mobileWindow.addEventListener('change', onMobileWindowChange)",
+        "mobileWindow.removeEventListener('change', onMobileWindowChange)",
+        "if (panel.classList.contains('full')) floatClose.focus();",
+      ]) {
+        if (!open.includes(needle)) {
+          throw new Error("the plugin window is not full-screen on mobile: " + needle);
+        }
+      }
+      return "narrow screens default the plugin window to full-screen with the floating controls";
+    },
+    mutate(page) {
+      return page.replace(
+        "  if (mobileWindow.matches) setFull(true);\n",
+        "",
+      );
+    },
+  },
+  {
     id: "plugin-window-header-compact",
     run(page) {
       

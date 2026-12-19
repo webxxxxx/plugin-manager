@@ -470,6 +470,23 @@ function openAppWindow(plugin, options) {
   floatFull.onclick = function () { setFull(false); };
   floatClose.onclick = function () { closeWindow(); };
 
+  // 窄屏默认进入全屏：隐藏白色标题栏，改用悬浮胶囊承载退出全屏与关闭，
+  // 让插件页面占满手机屏幕；桌面端保持原来的窗口标题栏。
+  const mobileWindow = window.matchMedia
+    ? window.matchMedia('(max-width: 760px)')
+    : null;
+  function onMobileWindowChange(event) {
+    if (event.matches) setFull(true);
+  }
+  if (mobileWindow) {
+    if (mobileWindow.matches) setFull(true);
+    if (mobileWindow.addEventListener) {
+      mobileWindow.addEventListener('change', onMobileWindowChange);
+    } else if (mobileWindow.addListener) {
+      mobileWindow.addListener(onMobileWindowChange);
+    }
+  }
+
   const previousOverflow = document.body.style.overflow;
   document.body.style.overflow = 'hidden';
   function onKey(event) {
@@ -480,6 +497,13 @@ function openAppWindow(plugin, options) {
   }
   function closeWindow() {
     document.removeEventListener('keydown', onKey);
+    if (mobileWindow) {
+      if (mobileWindow.removeEventListener) {
+        mobileWindow.removeEventListener('change', onMobileWindowChange);
+      } else if (mobileWindow.removeListener) {
+        mobileWindow.removeListener(onMobileWindowChange);
+      }
+    }
     document.body.style.overflow = previousOverflow;
     overlay.remove();
     if (PLUGIN_WINDOW_CLOSE === closeWindow) PLUGIN_WINDOW_CLOSE = null;
@@ -494,7 +518,8 @@ function openAppWindow(plugin, options) {
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
   PLUGIN_WINDOW_CLOSE = closeWindow;
-  close.focus();
+  if (panel.classList.contains('full')) floatClose.focus();
+  else close.focus();
   return { body: body, foot: foot, close: closeWindow };
 }
 
