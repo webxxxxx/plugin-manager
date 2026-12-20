@@ -248,6 +248,9 @@ pub struct Service {
     /// current version, the active `config` and the `enabled` marker. `None`
     /// for a core service, which has no install tree.
     pub install_dir: Option<String>,
+    /// 宿主在安装/启动扫描时索引的 Agent 扩展声明摘要；未声明扩展的插件为
+    /// `None`。这里只存索引，不在请求路径上重新读包。
+    pub agent_extensions: Option<serde_json::Value>,
 }
 
 /// The runtime carrier of a service: exactly one owner of its runtime

@@ -64,5 +64,6 @@ pub(crate) fn test_service() -> Service {
         last_exit: Some(3),
         config: Some("/var/lib/svcd/demo/config".into()),
         install_dir: None,
+        agent_extensions: None,
     }
 }

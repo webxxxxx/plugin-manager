@@ -346,6 +346,7 @@ mod tests {
             last_exit: None,
             config: None,
             install_dir: None,
+            agent_extensions: None,
         }
     }
 

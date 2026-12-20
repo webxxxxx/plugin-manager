@@ -132,6 +132,16 @@
 .markdown-table th { background:#fff; font-weight:600; white-space:nowrap; }
 .markdown-table tbody tr:nth-child(even) td { background:#fbfcfe; }
 .catalog-meta { color:var(--faint); font-size:12px; white-space:nowrap; }
+/* #1132：插件详情里的 Agent 扩展只读清单；启用开关在 Agent 自己的设置页。 */
+.catalog-agent-extensions { margin:0 0 12px; padding:12px 14px; border:1px solid var(--line); border-radius:9px; background:#fafbfe; }
+.catalog-agent-extensions h2 { margin:0 0 4px; font-size:13px; font-weight:650; }
+.catalog-agent-extensions-note { margin:0 0 9px; color:var(--muted); font-size:12px; line-height:1.55; }
+.catalog-agent-extensions ul { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:7px; }
+.catalog-agent-extensions li { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 9px; font-size:12.5px; line-height:1.5; }
+.catalog-agent-extensions code { font-family:var(--mono); font-size:12px; color:var(--text); }
+.catalog-agent-extensions-type { padding:1px 7px; border-radius:999px; background:var(--brand-soft); color:var(--brand); font-size:11px; line-height:18px; }
+.catalog-agent-extensions-title { color:var(--muted); }
+.catalog-agent-extensions-permissions { color:var(--muted); font-size:12px; }
 @media (max-width:720px) {
   .catalog-bar { padding:12px 16px; }
   .catalog-controls { margin-left:0; width:100%; }

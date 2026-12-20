@@ -395,6 +395,9 @@ pub(crate) fn service_from_manifest(
         let path = directory.join("config");
         path.is_file().then(|| path.to_string_lossy().to_string())
     };
+    let agent_extensions =
+        crate::manage::model::agent_extensions::read_from_version_dir(version_dir, manifest)?
+            .map(|summary| crate::manage::model::agent_extensions::summary_value(&summary));
 
     Ok(Service {
         id: id.to_string(),
@@ -438,6 +441,7 @@ pub(crate) fn service_from_manifest(
         last_exit: None,
         config,
         install_dir: Some(directory.to_string_lossy().to_string()),
+        agent_extensions,
     })
 }
 
@@ -726,6 +730,63 @@ mod tests {
                 .any(|warning| warning.contains("only takes kind: core")),
             "the warning names the rule: {warnings:?}"
         );
+    }
+
+    #[test]
+    fn scan_indexes_agent_extensions_once_and_leaves_plain_plugins_clean() {
+        let id = "ext-index-demo";
+        make_plugin(id, "", false);
+        let plain = "ext-index-plain";
+        make_plugin(plain, "", false);
+        let version_dir = root().join("data/plugins").join(id).join("1.0.0");
+        let web = version_dir.join("payload/web");
+        std::fs::create_dir_all(web.join("extensions")).expect("web dir");
+        std::fs::write(web.join("extensions/index.js"), "export default {};\n").expect("entry");
+        std::fs::write(
+            web.join("agent-extensions.json"),
+            serde_json::json!({
+                "protocol": 1,
+                "extensions": [{
+                    "id": "board",
+                    "type": "panel",
+                    "entry": "extensions/index.js",
+                    "permissions": ["context.read"]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("declaration");
+        let manifest_path = version_dir.join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                .expect("json");
+        manifest["agentExtensions"] = serde_json::json!("payload/web/agent-extensions.json");
+        manifest["files"] = serde_json::json!([
+            {"path": "payload/web/agent-extensions.json", "size": 100, "sha256": "00", "mode": 420},
+            {"path": "payload/web/extensions/index.js", "size": 20, "sha256": "00", "mode": 420}
+        ]);
+        std::fs::write(&manifest_path, manifest.to_string()).expect("write manifest");
+
+        let (services, warnings) = scan(paths(), &crate::platform::limits::test_default());
+        let indexed = services
+            .iter()
+            .find(|service| service.id == id)
+            .unwrap_or_else(|| panic!("extension plugin not scanned: {warnings:?}"));
+        let extensions = indexed
+            .agent_extensions
+            .as_ref()
+            .expect("indexed extensions");
+        assert_eq!(extensions["count"], 1);
+        assert_eq!(
+            extensions["extensions"][0]["qualifiedId"],
+            "ext-index-demo/board"
+        );
+        assert_eq!(extensions["types"], serde_json::json!(["panel"]));
+        let plain_service = services
+            .iter()
+            .find(|service| service.id == plain)
+            .expect("plain plugin scanned");
+        assert!(plain_service.agent_extensions.is_none());
     }
 
     #[test]

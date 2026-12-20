@@ -205,6 +205,16 @@ pub(crate) fn project_service(status: &Value, paths: &Paths) -> Option<Value> {
         if let Some(index) = root_index {
             object.insert("installRootIndex".into(), json!(index));
         }
+        if let Some(extensions) = object.get("agentExtensions").cloned() {
+            match crate::manage::compact_agent_extensions(&extensions) {
+                Some(compact) => {
+                    object.insert("agentExtensions".into(), compact);
+                }
+                None => {
+                    object.remove("agentExtensions");
+                }
+            }
+        }
     }
     Some(summary)
 }
@@ -247,6 +257,53 @@ mod tests {
         });
         let row = project_service(&status, &paths).expect("row");
         assert_eq!(row["category"], "storage");
+    }
+
+    /// #1132：列表行只带徽标/详情所需的扩展摘要；模型贡献与入口路径留给
+    /// `svcd.services` / 清单接口，不跟着每秒刷新的列表快照走。
+    #[test]
+    fn a_service_row_compacts_agent_extensions() {
+        let paths = Paths::under(std::path::Path::new("agent-ext-row"));
+        let status = json!({
+            "summary": {
+                "id": "deck",
+                "agentExtensions": {
+                    "protocol": 1,
+                    "count": 1,
+                    "types": ["panel"],
+                    "permissions": ["context.read"],
+                    "extensions": [{
+                        "id": "board",
+                        "qualifiedId": "deck/board",
+                        "title": "任务板",
+                        "type": "panel",
+                        "entry": "extensions/board/index.html",
+                        "permissions": ["context.read"],
+                        "model": {"syntax": []}
+                    }]
+                }
+            },
+            "details": {"config": null},
+        });
+        let row = project_service(&status, &paths).expect("row");
+        assert_eq!(row["agentExtensions"]["count"], 1);
+        assert_eq!(
+            row["agentExtensions"]["extensions"][0]["qualifiedId"],
+            "deck/board"
+        );
+        assert!(row["agentExtensions"]["extensions"][0]
+            .get("model")
+            .is_none());
+        assert!(row["agentExtensions"]["extensions"][0]
+            .get("entry")
+            .is_none());
+
+        let plain = json!({
+            "summary": {"id": "plain"},
+            "details": {"config": null},
+        });
+        let row = project_service(&plain, &paths).expect("row");
+        assert!(row.get("agentExtensions").is_none());
     }
 
     /// A tool-only core is absent from the service list but still appears in

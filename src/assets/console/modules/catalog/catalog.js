@@ -994,8 +994,46 @@ function installedVariant(plugin, manifest) {
     issues_url: null,
     size: manifest.size ? settingsBytesText(manifest.size) : '',
     device: null,
-    version: plugin.version
+    version: plugin.version,
+    agentExtensions: manifest.agentExtensions || plugin.agentExtensions || null
   };
+}
+
+// #1132：已安装插件的详情页列出 Agent 扩展；启用/停用只由 Agent 设置负责，
+// 宿主详情只读展示并给出入口说明。
+function catalogAgentExtensions(extensions) {
+  if (!extensions || !extensions.count) return null;
+  const group = document.createElement('section');
+  group.className = 'catalog-agent-extensions';
+  const title = document.createElement('h2');
+  title.textContent = 'Agent 扩展';
+  const note = document.createElement('p');
+  note.className = 'catalog-agent-extensions-note';
+  note.textContent = '此插件向 Agent 声明了扩展。在 Agent 设置 → 扩展中启用或停用；宿主不在这里提供开关。';
+  const list = document.createElement('ul');
+  for (const extension of extensions.extensions || []) {
+    const item = document.createElement('li');
+    const id = document.createElement('code');
+    id.textContent = extension.qualifiedId || extension.id || '';
+    const type = document.createElement('span');
+    type.className = 'catalog-agent-extensions-type';
+    type.textContent = extension.type || '未知类型';
+    const permissions = document.createElement('span');
+    permissions.className = 'catalog-agent-extensions-permissions';
+    permissions.textContent = Array.isArray(extension.permissions) && extension.permissions.length
+      ? '权限：' + extension.permissions.join('、')
+      : '权限：无';
+    item.append(id, type, permissions);
+    if (extension.title) {
+      const name = document.createElement('span');
+      name.className = 'catalog-agent-extensions-title';
+      name.textContent = extension.title;
+      item.appendChild(name);
+    }
+    list.appendChild(item);
+  }
+  group.append(title, note, list);
+  return group;
 }
 
 // A click can beat the catalog fetch that decides whether the dialog gets the
@@ -1325,6 +1363,11 @@ function openCatalogDetail(row, variant, subject) {
     summary.textContent = variant.summary;
     bodyScroll.appendChild(summary);
   }
+
+  const agentExtensions = catalogAgentExtensions(
+    variant.agentExtensions || (plugin && plugin.agentExtensions) || null
+  );
+  if (agentExtensions) bodyScroll.appendChild(agentExtensions);
 
   const more = catalogDetailMore(row, variant);
   if (more) bodyScroll.appendChild(more);

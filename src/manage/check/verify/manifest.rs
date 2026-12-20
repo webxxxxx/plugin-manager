@@ -645,6 +645,7 @@ pub(crate) fn check_manifest_paths(manifest: &Manifest) -> Result<(), ProblemErr
             check_path(entry)?;
         }
     }
+    crate::manage::model::agent_extensions::check_pointer(manifest)?;
     Ok(())
 }
 
@@ -687,6 +688,50 @@ mod tests {
     }
 
     /// #513: 分类是作者声明的单个 slug，宿主只校验形态；保留值与超长都要报错。
+    /// #1132：`agentExtensions` 只能指向 `payload/web/*.json` 且必须登记在
+    /// `files[]`；`kind` 仍是宿主路由字段，不参与扩展声明。
+    #[test]
+    fn agent_extensions_must_name_a_declared_web_json_file() {
+        let valid = manifest_with(json!({
+            "agentExtensions": "payload/web/agent-extensions.json",
+            "files": [
+                {"path": "payload/bin/demo", "size": 3, "sha256": "00", "mode": 493},
+                {"path": "payload/web/agent-extensions.json", "size": 20, "sha256": "00", "mode": 420}
+            ]
+        }))
+        .expect("valid pointer parses");
+        validate_manifest(&valid).expect("valid pointer validates");
+
+        let outside = manifest_with(json!({
+            "agentExtensions": "payload/agent-extensions.json",
+            "files": [
+                {"path": "payload/bin/demo", "size": 3, "sha256": "00", "mode": 493},
+                {"path": "payload/agent-extensions.json", "size": 20, "sha256": "00", "mode": 420}
+            ]
+        }))
+        .expect("pointer parses before path validation");
+        let error = validate_manifest(&outside).expect_err("outside payload/web");
+        assert!(error.to_string().contains("payload/web/"), "{error}");
+
+        let missing = manifest_with(json!({
+            "agentExtensions": "payload/web/agent-extensions.json"
+        }))
+        .expect("missing file parses");
+        let error = validate_manifest(&missing).expect_err("missing declaration");
+        assert!(error.to_string().contains("not in files[]"), "{error}");
+
+        let non_json = manifest_with(json!({
+            "agentExtensions": "payload/web/agent-extensions.txt",
+            "files": [
+                {"path": "payload/bin/demo", "size": 3, "sha256": "00", "mode": 493},
+                {"path": "payload/web/agent-extensions.txt", "size": 20, "sha256": "00", "mode": 420}
+            ]
+        }))
+        .expect("non-json pointer parses");
+        let error = validate_manifest(&non_json).expect_err("non-json declaration");
+        assert!(error.to_string().contains(".json"), "{error}");
+    }
+
     #[test]
     fn a_category_is_an_optional_lowercase_slug() {
         let parsed = manifest_with(json!({"category": "network"})).expect("declared");

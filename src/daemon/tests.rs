@@ -104,6 +104,7 @@ fn service(id: &str, deps: &[&str]) -> Service {
         last_exit: None,
         config: None,
         install_dir: None,
+        agent_extensions: None,
     }
 }
 

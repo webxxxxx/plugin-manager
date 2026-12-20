@@ -143,6 +143,11 @@ pub struct Manifest {
     /// `config` template makes the schema meaningless (rejected at install).
     #[serde(rename = "configSchema", default)]
     pub config_schema: Option<String>,
+    /// 可选：包内 `agent-extensions.json` 的相对路径；声明 Agent 扩展（panel /
+    /// content / interactive）。真正的扩展类型字段叫 `type`，不复用本清单的
+    /// `kind`。
+    #[serde(default, rename = "agentExtensions")]
+    pub agent_extensions: Option<String>,
     #[serde(rename = "configCheck")]
     pub config_check: Option<ConfigCheck>,
     /// Device compatibility list. Absent means universal for this platform;

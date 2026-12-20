@@ -457,6 +457,7 @@ fn validate_exec(
         last_exit: None,
         config: None,
         install_dir: None,
+        agent_extensions: None,
     })
 }
 

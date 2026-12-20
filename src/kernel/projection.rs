@@ -111,6 +111,13 @@ pub struct Summary {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub is_composite: bool,
+    /// Agent 扩展声明摘要（安装/启动扫描索引）；未声明扩展时省略。
+    #[serde(
+        rename = "agentExtensions",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub agent_extensions: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +179,7 @@ impl Status {
                     .map(|spec| spec.devices.clone())
                     .unwrap_or_default(),
                 is_composite: false,
+                agent_extensions: service.agent_extensions.clone(),
             },
             details: Details {
                 dependencies: service.deps.clone(),
@@ -390,6 +398,29 @@ mod tests {
             .as_object()
             .expect("summary")
             .contains_key("devices"));
+    }
+
+    #[test]
+    fn agent_extensions_are_projected_only_when_present() {
+        let mut service = test_service();
+        let value = serde_json::to_value(Status::of(&service)).expect("serialize");
+        assert!(!value["summary"]
+            .as_object()
+            .expect("summary")
+            .contains_key("agentExtensions"));
+
+        service.agent_extensions = Some(serde_json::json!({
+            "count": 1,
+            "types": ["panel"],
+            "permissions": ["context.read"],
+            "extensions": [{"id": "board", "qualifiedId": "demo/board", "type": "panel", "permissions": ["context.read"]}]
+        }));
+        let value = serde_json::to_value(Status::of(&service)).expect("serialize");
+        assert_eq!(value["summary"]["agentExtensions"]["count"], 1);
+        assert_eq!(
+            value["summary"]["agentExtensions"]["extensions"][0]["qualifiedId"],
+            "demo/board"
+        );
     }
 
     #[test]
