@@ -481,6 +481,9 @@ pub struct Ui {
     #[serde(rename = "type")]
     pub kind: String,
     pub entry: Option<String>,
+    /// 仅作为嵌入/托管资源提供，不在插件列表、托盘或快捷方式中暴露入口页面。
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

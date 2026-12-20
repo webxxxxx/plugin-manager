@@ -73,6 +73,25 @@ pub fn active_config(paths: &Paths, id: &str) -> Option<PathBuf> {
 /// Only `web` and `gui` UIs are browser-loadable (the desktop WebView loads the
 /// same files); `headerless` and unknown types have no UI to serve. The entry is
 /// relative to `payload/web/` and defaults to `index.html`.
+/// Whether the plugin's web/gui UI should be exposed as a user-facing entry
+/// in the console, tray, shortcuts, and service summaries. Hidden UIs remain
+/// servable through `/plugin-ui` (e.g. for an Agent panel iframe) but have no
+/// standalone list entry.
+#[cfg(feature = "http")]
+pub fn web_ui_public(paths: &Paths, id: &str) -> bool {
+    let Some(version) = current_version(paths, id) else {
+        return false;
+    };
+    let version_dir = plugin_dir(paths, id).join(version);
+    let Ok(manifest) = read_manifest(&version_dir) else {
+        return false;
+    };
+    let Some(ui) = manifest.ui.as_ref() else {
+        return false;
+    };
+    (ui.kind == "web" || ui.kind == "gui") && !ui.hidden
+}
+
 #[cfg(feature = "http")]
 pub fn web_assets(paths: &Paths, id: &str) -> Option<WebAssets> {
     let version = current_version(paths, id)?;
@@ -231,6 +250,35 @@ mod tests {
         std::fs::write(version_dir.join("manifest.json"), manifest.to_string()).expect("manifest");
         std::fs::write(directory.join("current"), b"1.0.0\n").expect("current");
         paths
+    }
+
+    #[test]
+    fn hidden_web_ui_is_served_but_not_public() {
+        let temp = TempDir::with_prefix("svcd-hidden-ui");
+        let paths = Paths::under(temp.path());
+        let directory = paths.default_plugin_root().join("demo");
+        let version_dir = directory.join("1.0.0");
+        std::fs::create_dir_all(version_dir.join("payload/web")).expect("ui dir");
+        std::fs::write(version_dir.join("payload/web/index.html"), b"<html></html>")
+            .expect("entry");
+        let mut manifest = serde_json::json!({
+            "schema": 1,
+            "id": "demo",
+            "name": "demo",
+            "version": "1.0.0",
+            "desc": "hidden ui",
+            "platform": crate::platform::target(),
+            "protocol": 1,
+            "exec": {"path": "payload/bin/demo", "ready": "exec"},
+            "ui": {"type": "web", "entry": "index.html", "hidden": true}
+        });
+        std::fs::write(version_dir.join("manifest.json"), manifest.to_string()).expect("manifest");
+        std::fs::write(directory.join("current"), b"1.0.0\n").expect("current");
+        assert!(web_assets(&paths, "demo").is_some());
+        assert!(!web_ui_public(&paths, "demo"));
+        manifest["ui"]["hidden"] = serde_json::json!(false);
+        std::fs::write(version_dir.join("manifest.json"), manifest.to_string()).expect("manifest");
+        assert!(web_ui_public(&paths, "demo"));
     }
 
     #[test]
