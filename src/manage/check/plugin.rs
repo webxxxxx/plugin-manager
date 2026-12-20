@@ -154,6 +154,7 @@ pub fn prepare(package: &Package) -> Result<Option<Interpreter>, ProblemError> {
         .map(|file| (file.path.as_str(), file.data.as_slice()))
         .collect();
     package::validate_script_payload(&package.manifest, &files)?;
+    crate::manage::model::agent_extensions::validate_files(&package.manifest, &files)?;
     resolve_interpreter(&package.manifest, interpreter::check)
 }
 

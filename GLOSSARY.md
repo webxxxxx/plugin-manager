@@ -119,6 +119,10 @@ _Avoid_: 插件管理器、PluginManager（那是已退役的进程）
 插件包内可选的 `config.schema.json`（或 manifest `configSchema` 指路的文件），用对象/数组/标量三种节点描述配置形状，`definitions` + `ref` 复用重复结构，并声明字段显示名、类型、约束、默认值与是否可编辑；和配置模板一起签名、一起安装校验。没有 schema 的插件完全走原来的原文编辑路径。见 [ADR-0035](docs/adr/0035-config-schema-v2.md)。
 _Avoid_: 配置模板（模板是初始值，schema 是字段元数据）、JSON Schema（当前是自描述的 v2 树模型，不是 JSON Schema）
 
+**Agent 扩展（Agent extension）**:
+SPK 通过 manifest 的 `agentExtensions` 指针（`payload/web/*.json`）声明、由 Agent 发现并管理的扩展能力。声明协议版本为 `protocol: 1`，每项用 `type` 区分 `panel` / `content` / `interactive`（不复用 SPK manifest 的 `kind`），并声明 `entry`、`permissions` 与可选的 `model` 语法贡献。宿主只在安装/启动扫描时索引，插件列表以图标右下角的 15px 拼图角标表示“声明了扩展”，启用状态由 Agent 设置 → 扩展维护；非扩展插件没有角标与字段。
+_Avoid_: 插件类型（`kind`）、扩展设置（配置归来源插件/扩展自己）
+
 **配置密钥（secret）**:
 schema 里 `secret: true` 的字段；控制台用密码框并在只读时打码，避免自动把明文塞进 DOM/JSON。它**不是机密性边界**：`GET /config/{id}`、`editconfig --print`、export/backup 仍返回明文。见 [ADR-0035](docs/adr/0035-config-schema-v2.md)。
 _Avoid_: 加密字段、权限字段（svcd 不在落盘层加密配置）

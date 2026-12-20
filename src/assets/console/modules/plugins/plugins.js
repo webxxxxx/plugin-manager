@@ -216,9 +216,17 @@ function renderInstalled(plugins) {
     tile.type = 'button';
     tile.className = 'plugin-mark-button';
     const target = pluginTarget(plugin);
+    const agentExtensions = plugin.agentExtensions && plugin.agentExtensions.count > 0
+      ? plugin.agentExtensions
+      : null;
+    const extensionTip = agentExtensions ? agentExtensionTooltip(agentExtensions) : '';
+    const extensionCount = agentExtensions ? agentExtensions.count : 0;
+    const accessibleLabel = extensionCount
+      ? target.label + '，包含 ' + extensionCount + ' 个 Agent 扩展'
+      : target.label;
     tile.disabled = !target.entry;
-    tile.title = target.title;
-    tile.setAttribute('aria-label', target.label);
+    tile.title = extensionTip ? target.title + '\n' + extensionTip : target.title;
+    tile.setAttribute('aria-label', accessibleLabel);
     if (target.entry) tile.setAttribute('aria-haspopup', 'dialog');
     tile.onclick = function () { openPluginEntry(plugin); };
     // The package's own icon when it ships one; otherwise the same default the
@@ -232,6 +240,15 @@ function renderInstalled(plugins) {
     icon.referrerPolicy = 'no-referrer';
     icon.onerror = function () { icon.replaceWith(mark); };
     tile.appendChild(icon);
+    // #1132：只表示“这个插件声明了 Agent 扩展”，不表示扩展已经启用；
+    // 启用状态由 Agent 设置 → 扩展管理，宿主这里不提供开关。
+    if (agentExtensions) {
+      const extBadge = document.createElement('span');
+      extBadge.className = 'plugin-agent-ext-badge';
+      extBadge.setAttribute('aria-hidden', 'true');
+      extBadge.innerHTML = PLUGIN_AGENT_EXT_BADGE_ICON;
+      tile.appendChild(extBadge);
+    }
     cell.appendChild(tile);
 
     const main = document.createElement('div');
@@ -243,8 +260,8 @@ function renderInstalled(plugins) {
     strong.className = 'plugin-name' + (target.entry ? ' plugin-name-link' : '');
     if (target.entry) {
       strong.type = 'button';
-      strong.title = target.title;
-      strong.setAttribute('aria-label', target.label);
+      strong.title = extensionTip ? target.title + '\n' + extensionTip : target.title;
+      strong.setAttribute('aria-label', accessibleLabel);
       strong.setAttribute('aria-haspopup', 'dialog');
       strong.onclick = function () { openPluginEntry(plugin); };
     }
@@ -395,6 +412,20 @@ function renderInstalled(plugins) {
       });
     }
   });
+}
+
+// Agent 扩展的悬停提示：列出限定 id、类型与权限，说明启用入口在 Agent 自己
+// 的设置页，宿主角标不提供启用开关。
+function agentExtensionTooltip(extensions) {
+  const lines = ['Agent 扩展（在 Agent 设置 → 扩展中启用）：'];
+  for (const extension of extensions.extensions || []) {
+    const permissions = Array.isArray(extension.permissions) && extension.permissions.length
+      ? '权限：' + extension.permissions.join('、')
+      : '权限：无';
+    lines.push('- ' + (extension.qualifiedId || extension.id) +
+      ' [' + (extension.type || '未知类型') + '] ' + permissions);
+  }
+  return lines.join('\n');
 }
 
 function toggleAppComponents(id) {

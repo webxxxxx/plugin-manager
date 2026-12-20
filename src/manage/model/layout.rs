@@ -148,7 +148,11 @@ pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
         })
         .collect::<Vec<_>>();
     let size = manifest.files.iter().map(|file| file.size).sum::<u64>();
-    Some(serde_json::json!({
+    let agent_extensions = crate::manage::read_agent_extensions(&version_dir, &manifest)
+        .ok()
+        .flatten()
+        .map(|summary| crate::manage::model::agent_extensions::summary_value(&summary));
+    let mut view = serde_json::json!({
         "id": manifest.id.clone().unwrap_or_else(|| id.to_string()),
         "name": manifest.name,
         "version": manifest.version,
@@ -165,7 +169,13 @@ pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
         })),
         "size": size,
         "capabilities": capabilities,
-    }))
+    });
+    if let Some(extensions) = agent_extensions {
+        view.as_object_mut()
+            .expect("manifest view is an object")
+            .insert("agentExtensions".into(), extensions);
+    }
+    Some(view)
 }
 
 #[cfg(test)]
@@ -356,6 +366,66 @@ mod tests {
 
         let view = manifest_view(&paths, "demo").expect("view");
         assert_eq!(view["category"], crate::kernel::category::OTHER);
+    }
+
+    #[test]
+    fn the_manifest_view_includes_agent_extensions_only_when_declared() {
+        let temp = TempDir::with_prefix("svcd-manifest");
+        let paths = installed_for_detail(&temp);
+        let view = manifest_view(&paths, "demo").expect("view");
+        assert!(view.get("agentExtensions").is_none());
+
+        let manifest_path = paths
+            .default_plugin_root()
+            .join("demo")
+            .join("1.0.0")
+            .join("manifest.json");
+        let web = paths
+            .default_plugin_root()
+            .join("demo")
+            .join("1.0.0")
+            .join("payload/web");
+        std::fs::create_dir_all(web.join("extensions")).expect("web dir");
+        std::fs::write(web.join("extensions/index.js"), "export default {};\n").expect("entry");
+        std::fs::write(
+            web.join("agent-extensions.json"),
+            serde_json::json!({
+                "protocol": 1,
+                "extensions": [{
+                    "id": "board",
+                    "title": "任务板",
+                    "type": "panel",
+                    "entry": "extensions/index.js",
+                    "permissions": ["context.read"]
+                }]
+            })
+            .to_string(),
+        )
+        .expect("declaration");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest"))
+                .expect("json");
+        manifest["agentExtensions"] = serde_json::json!("payload/web/agent-extensions.json");
+        manifest["files"].as_array_mut().expect("files").extend([
+            serde_json::json!({"path": "payload/web/agent-extensions.json", "size": 100, "sha256": "00", "mode": 420}),
+            serde_json::json!({"path": "payload/web/extensions/index.js", "size": 20, "sha256": "00", "mode": 420}),
+        ]);
+        std::fs::write(&manifest_path, manifest.to_string()).expect("write manifest");
+
+        let view = manifest_view(&paths, "demo").expect("view");
+        assert_eq!(view["agentExtensions"]["count"], 1);
+        assert_eq!(
+            view["agentExtensions"]["extensions"][0]["qualifiedId"],
+            "demo/board"
+        );
+        assert_eq!(
+            view["agentExtensions"]["extensions"][0]["entry"],
+            "extensions/index.js"
+        );
+        assert_eq!(
+            view["agentExtensions"]["types"],
+            serde_json::json!(["panel"])
+        );
     }
 
     #[test]

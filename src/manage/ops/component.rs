@@ -261,6 +261,7 @@ pub fn app_service(
         last_exit: None,
         config: None,
         install_dir: Some(app_dir.to_string_lossy().to_string()),
+        agent_extensions: None,
     })
 }
 

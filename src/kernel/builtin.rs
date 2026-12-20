@@ -443,6 +443,7 @@ fn builtin_service(
         last_exit: None,
         config: None,
         install_dir: None,
+        agent_extensions: None,
     }
 }
 

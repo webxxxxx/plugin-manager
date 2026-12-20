@@ -202,6 +202,7 @@ pub(super) fn load_scripts(
             last_exit: None,
             config: None,
             install_dir: None,
+            agent_extensions: None,
         };
         if let Err(reason) = registry.insert(service) {
             issues.push(fail(&id, reason));

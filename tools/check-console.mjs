@@ -7281,6 +7281,76 @@ const CHECKS = [
       );
     },
   },
+  {
+    id: "agent-extension-badge",
+    run(page) {
+      const badge = cssRule(page, ".plugin-agent-ext-badge");
+      if (!badge) throw new Error("the Agent extension badge rule is missing");
+      for (const needle of [
+        "position:absolute",
+        "width:15px",
+        "height:15px",
+        "border-radius:50%",
+        "background:var(--brand)",
+        "border:2px solid var(--bg)",
+        "pointer-events:none",
+      ]) {
+        if (!badge.includes(needle)) {
+          throw new Error("the Agent extension badge lost " + needle);
+        }
+      }
+      const icon = cssRule(page, ".plugin-agent-ext-badge svg");
+      if (!icon || !/width:\s*9px/.test(icon) || !/height:\s*9px/.test(icon)) {
+        throw new Error("the Agent extension puzzle icon must be 9px");
+      }
+      const render = functionBody(page, "renderInstalled");
+      if (!render.includes("plugin-agent-ext-badge")) {
+        throw new Error("the installed plugin row never renders the Agent extension badge");
+      }
+      if (!render.includes("PLUGIN_AGENT_EXT_BADGE_ICON")) {
+        throw new Error("the badge does not use the puzzle icon");
+      }
+      if (!render.includes("plugin.agentExtensions.count > 0")) {
+        throw new Error("the badge appears for a plugin without Agent extensions");
+      }
+      if (!render.includes("' 个 Agent 扩展'")) {
+        throw new Error("the accessible label does not announce Agent extensions");
+      }
+      return "an extension-declaring plugin gets the 15px brand puzzle badge and its row announces it";
+    },
+    mutate(page) {
+      return page.replace(
+        "pointer-events:none; box-shadow:0 1px 2px rgba(16,24,40,.18);",
+        "pointer-events:auto; box-shadow:0 1px 2px rgba(16,24,40,.18);",
+      );
+    },
+  },
+  {
+    id: "agent-extension-detail-readonly",
+    run(page) {
+      const section = functionBody(page, "catalogAgentExtensions");
+      if (!section.includes("Agent 设置 → 扩展")) {
+        throw new Error("the detail page does not point at Agent Settings → Extensions");
+      }
+      if (!section.includes("不在这里提供开关")) {
+        throw new Error("the detail page must say the host does not offer the toggle");
+      }
+      if (/createElement\(['"]input|createElement\(['"]button/.test(section)) {
+        throw new Error("the host detail page must stay read-only");
+      }
+      const detail = functionBody(page, "openCatalogDetail");
+      if (!detail.includes("catalogAgentExtensions(")) {
+        throw new Error("the detail dialog never renders the extension list");
+      }
+      return "the host detail lists Agent extensions and points to Agent Settings without a host toggle";
+    },
+    mutate(page) {
+      return page.replace(
+        "此插件向 Agent 声明了扩展。在 Agent 设置 → 扩展中启用或停用；宿主不在这里提供开关。",
+        "此插件向 Agent 声明了扩展。",
+      );
+    },
+  },
 ];
 
 // The lazy README row only needs these five helpers from the page; the

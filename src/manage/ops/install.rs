@@ -501,6 +501,7 @@ pub fn validate_staged_payload(manifest: &Manifest, root: &Path) -> Result<(), P
             .map_err(|error| Problem::Internal.error(format!("read config schema: {}", error)))?;
         crate::manage::model::config_schema::validate_schema_bytes(&path, &bytes)?;
     }
+    crate::manage::model::agent_extensions::validate_staged(manifest, root)?;
     #[cfg(unix)]
     {
         let mut hooks = Vec::new();

@@ -462,6 +462,7 @@ pub(super) fn assemble_manifest(
         })
         .collect();
     crate::manage::model::config_schema::validate_packaged(&parsed, &file_data)?;
+    crate::manage::model::agent_extensions::validate_files(&parsed, &borrowed)?;
     Ok((manifest_bytes, parsed))
 }
 

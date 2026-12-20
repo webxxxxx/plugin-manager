@@ -13,7 +13,11 @@
 .plugin-component-row td.version { color:#5b6677; }
 .plugin-component-row .actions { min-height:24px; }
 .plugin-mark { flex:none; width:34px; height:34px; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; background:var(--mark-bg,#eef2f9); color:var(--mark-ink,#5c6b82); box-shadow:inset 0 0 0 1px rgba(16,24,40,.05); }
-.plugin-mark-button { flex:none; display:flex; padding:0; border:0; background:transparent; height:auto; border-radius:10px; }
+.plugin-mark-button { flex:none; position:relative; display:flex; padding:0; border:0; background:transparent; height:auto; border-radius:10px; }
+/* #1132：插件图标右下角的 Agent 扩展角标。15px 品牌色圆标、2px 页面底色描边、
+   9px 白色拼图；仅声明扩展时出现，不表示扩展已启用。 */
+.plugin-agent-ext-badge { position:absolute; right:-2px; bottom:-2px; width:15px; height:15px; box-sizing:border-box; border-radius:50%; background:var(--brand); border:2px solid var(--bg); color:#fff; display:grid; place-items:center; pointer-events:none; box-shadow:0 1px 2px rgba(16,24,40,.18); }
+.plugin-agent-ext-badge svg { width:9px; height:9px; display:block; }
 .plugin-mark-button:hover:not(:disabled) { background:transparent; border-color:transparent; }
 .plugin-mark-button:not(:disabled):hover .plugin-mark { box-shadow:0 0 0 3px rgba(47,111,237,.16); }
 .plugin-mark-button:disabled { opacity:1; cursor:default; }
