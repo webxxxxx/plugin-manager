@@ -3,6 +3,7 @@
 //! server 的 poll loop 持有 [`PreBodyRoutes`] trait object，所以 trait 由
 //! `server/http` 定义、face 实现、compose 构造。
 
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use crate::face::routes::{self, Endpoint};
@@ -52,12 +53,14 @@ impl PreBodyFaces {
         &self,
         head: &http::Head,
         lan: &Arc<Mutex<Lan>>,
+        peer: IpAddr,
         raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
     ) -> Option<Result<crate::server::http::Exchange, Vec<u8>>> {
         crate::face::plugin_ui::PluginUiFace::route_for(&head.method, &head.path)?;
         Some(crate::face::plugin_ui::PluginUiFace::exchange(
             head,
             lan,
+            peer,
             self.config.clone(),
             Some(raw_hub),
             self.bus.clone(),
@@ -70,13 +73,19 @@ impl PreBodyFaces {
         &self,
         head: &http::Head,
         lan: &Arc<Mutex<Lan>>,
+        peer: IpAddr,
     ) -> Option<Result<crate::server::http::Exchange, Vec<u8>>> {
         if self.config.settings.static_root.is_none()
             || !crate::face::static_site::is_path(&head.path)
         {
             return None;
         }
-        Some(crate::face::static_site::exchange(&self.config, head, lan))
+        Some(crate::face::static_site::exchange(
+            &self.config,
+            head,
+            lan,
+            peer,
+        ))
     }
 
     /// The package upload claim. The stream switches to the transfer timeout.
@@ -84,6 +93,7 @@ impl PreBodyFaces {
         &self,
         head: &http::Head,
         lan: &Arc<Mutex<Lan>>,
+        peer: IpAddr,
     ) -> Option<Result<crate::server::http::Exchange, Vec<u8>>> {
         let matched = routes::resolve(&head.method, &head.path).found()?;
         if !matches!(
@@ -96,6 +106,7 @@ impl PreBodyFaces {
         Some(crate::face::install::exchange(
             head,
             lan,
+            peer,
             self.config.clone(),
         ))
     }
@@ -105,6 +116,7 @@ impl PreBodyFaces {
         &self,
         head: &http::Head,
         lan: &Arc<Mutex<Lan>>,
+        peer: IpAddr,
     ) -> Option<Result<crate::server::http::Exchange, Vec<u8>>> {
         let matched = routes::resolve(&head.method, &head.path).found()?;
         if !matches!(
@@ -120,6 +132,7 @@ impl PreBodyFaces {
         Some(crate::face::blob_upload::exchange(
             head,
             lan,
+            peer,
             self.config.paths.clone(),
         ))
     }
@@ -130,20 +143,21 @@ impl crate::server::http::hooks::PreBodyRoutes for PreBodyFaces {
         &self,
         head: &http::Head,
         lan: &Arc<Mutex<Lan>>,
+        peer: IpAddr,
         raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
     ) -> Option<crate::server::http::hooks::PreBodyClaim> {
         // Endpoint precedence lives here, in the face layer. The loop calls this
         // one method; the first Some wins.
-        if let Some(exchange) = self.static_site(head, lan) {
+        if let Some(exchange) = self.static_site(head, lan, peer) {
             return Some(crate::server::http::hooks::PreBodyClaim { exchange });
         }
-        if let Some(exchange) = self.plugin_ui(head, lan, raw_hub) {
+        if let Some(exchange) = self.plugin_ui(head, lan, peer, raw_hub) {
             return Some(crate::server::http::hooks::PreBodyClaim { exchange });
         }
-        if let Some(exchange) = self.package_upload(head, lan) {
+        if let Some(exchange) = self.package_upload(head, lan, peer) {
             return Some(crate::server::http::hooks::PreBodyClaim { exchange });
         }
-        if let Some(exchange) = self.blob_upload(head, lan) {
+        if let Some(exchange) = self.blob_upload(head, lan, peer) {
             return Some(crate::server::http::hooks::PreBodyClaim { exchange });
         }
         None
@@ -165,7 +179,7 @@ impl crate::server::http::hooks::PreBodyRoutes for PreBodyFaces {
         let (password_hash, require_auth) = match lan.lock() {
             Ok(state) => (
                 state.password_hash().map(str::to_string),
-                state.require_auth,
+                state.requires_auth_for(request.peer),
             ),
             // A poisoned LAN state cannot say whether the caller is local, so
             // it fails closed instead of silently admitting the request.
@@ -262,6 +276,7 @@ mod tests {
         let lan = lan();
         let raw = RawHub::new(faces.config.limits.clone());
 
+        let peer: std::net::IpAddr = "127.0.0.1".parse().expect("peer");
         for (method, path) in [
             ("GET", "/plugin-ui/demo/"),
             ("POST", "/api/v1/plugins"),
@@ -269,12 +284,12 @@ mod tests {
             ("POST", "/api/v1/blobs"),
         ] {
             faces
-                .claim(&head(method, path), &lan, raw.clone())
+                .claim(&head(method, path), &lan, peer, raw.clone())
                 .unwrap_or_else(|| panic!("{method} {path} must be claimed"));
         }
 
         assert!(faces
-            .claim(&head("GET", "/api/v1/version"), &lan, raw)
+            .claim(&head("GET", "/api/v1/version"), &lan, peer, raw)
             .is_none());
     }
 }

@@ -151,8 +151,8 @@ fn json<T: serde::de::DeserializeOwned>(
         http::post(base, path, None)?
     };
     match status {
-        // Loopback is unauthenticated by default; a LAN bind with a password
-        // also asks for it on loopback. The console owns that login.
+        // 回环对端始终算本机、不要求登录（即使绑定了局域网地址）；这里保留
+        // 401/403 兜底，真落到控制台时由控制台处理错误。
         401 | 403 => return Err(login_required()),
         200 => {}
         other => {

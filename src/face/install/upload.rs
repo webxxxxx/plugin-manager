@@ -79,9 +79,10 @@ pub fn target(head: &http::Head) -> Option<PackageTarget> {
 pub fn exchange(
     head: &http::Head,
     lan: &Arc<Mutex<Lan>>,
+    peer: std::net::IpAddr,
     config: Arc<Config>,
 ) -> Result<Exchange, Vec<u8>> {
-    exchange_with_gate(head, lan, config, global_gate())
+    exchange_with_gate(head, lan, peer, config, global_gate())
 }
 
 /// The same exchange against an explicit gate, so a test can run uploads in
@@ -89,6 +90,7 @@ pub fn exchange(
 pub(crate) fn exchange_with_gate(
     head: &http::Head,
     lan: &Arc<Mutex<Lan>>,
+    peer: std::net::IpAddr,
     config: Arc<Config>,
     gate: Arc<InstallGate>,
 ) -> Result<Exchange, Vec<u8>> {
@@ -100,7 +102,7 @@ pub(crate) fn exchange_with_gate(
         ));
     };
     let auth = match lan.lock() {
-        Ok(mut state) => match state.authenticate(&head.headers) {
+        Ok(mut state) => match state.authenticate_from(peer, &head.headers) {
             Ok(auth) => auth,
             Err(()) => {
                 return Err(http::json_error(

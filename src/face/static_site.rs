@@ -12,6 +12,7 @@
 //! canonicalize inside the root, and dotfiles/dot-directories are refused.
 
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -54,8 +55,9 @@ pub(crate) fn exchange(
     config: &Config,
     head: &http::Head,
     lan: &Arc<Mutex<Lan>>,
+    peer: IpAddr,
 ) -> Result<Exchange, Vec<u8>> {
-    match Admission::new(lan).admit(&head.headers) {
+    match Admission::new(lan).admit(peer, &head.headers) {
         Ok(_) => {}
         Err(Rejected::Unavailable) => {
             return Err(http::json_error(

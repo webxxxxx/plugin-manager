@@ -165,6 +165,7 @@ mod tests {
             version: "HTTP/1.1".to_string(),
             headers: headers.to_vec(),
             body: Vec::new(),
+            peer: "192.168.5.10".parse().expect("peer"),
         }
     }
 
@@ -247,7 +248,10 @@ mod tests {
         assert!(!session.is_empty());
         let mut state = lan.lock().expect("lan");
         assert_eq!(
-            state.authenticate(&[("cookie".to_string(), format!("{COOKIE_SESSION}={session}"))]),
+            state.authenticate_from(
+                "192.168.5.10".parse().expect("peer"),
+                &[("cookie".to_string(), format!("{COOKIE_SESSION}={session}"))]
+            ),
             Ok(AuthKind::Cookie)
         );
     }

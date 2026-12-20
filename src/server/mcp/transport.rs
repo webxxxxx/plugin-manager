@@ -24,12 +24,10 @@ pub struct Request<'a> {
     pub body: &'a [u8],
 }
 
-/// `POST /mcp`. `serve` is the face's MCP endpoint projection; `password_hash`
-/// is the configured `auth_passwd`, and `None` means no Bearer value can match,
-/// so the endpoint stays closed. `require_auth` is the LAN state's bind-derived
-/// switch: a loopback listener admits the local machine without a credential,
-/// exactly like `/api/v1` (ADR-0010), so the two local HTTP faces cannot
-/// disagree about who is local.
+/// `POST /mcp`。`serve` 是 face 的 MCP 端点投影；`password_hash` 是配置的
+/// `auth_passwd`，`None` 表示任何 Bearer 都匹配不上、端点保持关闭。
+/// `require_auth` 由调用方按绑定与对端地址算出（`Lan::requires_auth_for`）：
+/// 回环对端免凭证，和 `/api/v1` 对「本机」只有一个答案（ADR-0010 修订）。
 pub fn handle(
     serve: &dyn Fn(&rpc::Request) -> Served,
     request: &Request<'_>,
@@ -95,10 +93,9 @@ pub struct StreamingCall {
     pub progress_token: Value,
 }
 
-/// Validate the same transport contract as `handle`, then decide whether this
-/// request should stream. `Ok(None)` means the caller should use the normal
-/// one-JSON response path. `require_auth` is the same bind-derived LAN switch
-/// `handle` takes; a loopback listener admits without a credential.
+/// 校验与 `handle` 相同的传输契约，再决定这次请求是否流式回答。`Ok(None)`
+/// 表示调用方走普通单 JSON 响应。`require_auth` 也是 `Lan::requires_auth_for`
+/// 按绑定与对端算出的结果：回环对端免凭证。
 pub fn prepare_streaming(
     request: &Request<'_>,
     password_hash: Option<&str>,
@@ -281,13 +278,9 @@ fn decode_mcp_name(value: &str) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-/// Bearer only. Cookies are deliberately not consulted: `/mcp` has no CSRF
-/// surface because a browser never attaches an Authorization header.
-/// The Bearer gate, skipped entirely when the listener admits the local
-/// machine. `require_auth == false` is the LAN state's bind-derived rule
-/// (ADR-0010): a loopback listener is reached by the same local users
-/// `/api/v1` already admits without a session, so demanding a second,
-/// MCP-only credential here would make the two local faces disagree.
+/// 只认 Bearer，不认 cookie：`/mcp` 没有 CSRF 面，浏览器不会自动带
+/// Authorization 头。`require_auth == false` 来自 `Lan::requires_auth_for`：
+/// 回环对端与 `/api/v1` 一样免凭证，不再单独为 `/mcp` 要一次凭据。
 fn authorize(
     headers: &[(String, String)],
     password_hash: Option<&str>,
@@ -391,9 +384,8 @@ mod tests {
 
     #[test]
     fn a_loopback_listener_asks_for_no_bearer() {
-        // ADR-0010: auth follows the bind. A loopback listener is the local
-        // machine, which `/api/v1` already admits without a session; `/mcp`
-        // must not be the one HTTP face that disagrees.
+        // ADR-0010 修订：回环对端算本机，`/api/v1` 已免会话；`/mcp` 与其他
+        // HTTP 面用同一条本地规则。
         let hash = crate::platform::auth::hash_password("local-password").expect("hash");
         assert!(authorize(&[], Some(&hash), false).is_ok());
         assert!(authorize(&[], None, false).is_ok());

@@ -22,3 +22,10 @@
 
 - **`/mcp` 也遵守「认证由 bind 推导」**：原文讲的是 HTTP 面整体，但 `/mcp` 的实现一直自己无条件要 Bearer（`server/mcp/transport.rs` 的 `authorize`），回环监听上也回 401。本次把 `/mcp` 接到同一个 S9 准入：`Lan::require_auth` 为假（回环监听）时不要求任何凭证，为真时保持 Bearer 校验。现在 `/api/v1` 与 `/mcp` 对「谁算本机」只有一个答案。
 - **代价照旧是 loopback 信任的代价**：回环监听下，本机任意进程都能调 `/mcp` 的 23 条管理工具（system 安装即 daemon 的 SYSTEM 权限）。这不是新增面——`/api/v1` 早已如此；本次只是让 `/mcp` 与它一致，并把这个结论写下来。
+
+## 修订（2026-12-20）
+
+- **是否认证改由「绑定 + 对端地址」共同决定**：以上「认证由 bind 推导」在开启局域网访问（`bind = 0.0.0.0`）后把本机回环连接也推到了登录墙后，桌面壳从 `127.0.0.1` 调 `/api/v1` 取插件 UI token 会得到 401，从桌面启动插件看起来毫无反应，而本机本应免登录。
+- 现在 `Lan::requires_auth_for(peer)` 只在「`require_auth` 为真且对端不是回环地址」时要求认证；回环对端（含 IPv6 回环与 IPv4-mapped 回环）一律 `AuthKind::None`。局域网对端仍按原规则要会话 cookie 或 Bearer。`Admission::admit(peer, headers)` 是唯一判断点，服务器把连接的对端 `IpAddr` 一路带到 pre-body 路由、MCP 与回退面。
+- 桌面壳无需改认证流程：它本来就连回环；这次修的是服务端把回环也算成了远端。
+- 代价：system 安装下，本机任何进程仍可免登录访问回环 HTTP（与 ADR-0043 的本地权限一致）；局域网暴露面仍由 `auth_passwd` 保护。

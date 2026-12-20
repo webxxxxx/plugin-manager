@@ -1,5 +1,6 @@
 //! Inline dispatch and exchange validation for the S4 seam.
 
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::time::Instant;
@@ -69,6 +70,7 @@ pub(crate) fn route_face_request(
     face: &dyn Face,
     head: &http::Head,
     lan: &Arc<Mutex<Lan>>,
+    peer: IpAddr,
 ) -> Result<Option<PreparedFace>, Vec<u8>> {
     let Some(route) = face.route(&head.method, &head.path) else {
         return Ok(None);
@@ -76,7 +78,7 @@ pub(crate) fn route_face_request(
     let principal = if route.public {
         Admission::local()
     } else {
-        match Admission::new(lan).admit(&head.headers) {
+        match Admission::new(lan).admit(peer, &head.headers) {
             Ok(principal) => principal,
             Err(Rejected::Unauthorized) => {
                 return Err(http::json_error(
@@ -333,7 +335,8 @@ mod tests {
             headers: Vec::new(),
         };
 
-        let result = route_face_request(&face, &head, &lan).expect("route");
+        let result = route_face_request(&face, &head, &lan, "127.0.0.1".parse().expect("peer"))
+            .expect("route");
         assert!(result.is_none());
         assert_eq!(
             face.calls.load(std::sync::atomic::Ordering::SeqCst),

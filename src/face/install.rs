@@ -189,7 +189,13 @@ mod tests {
     /// An exchange with its own install slot: the tests run in parallel, and
     /// the process-wide gate would otherwise let two of them collide.
     fn exchange_test(head: &http::Head, config: Arc<Config>) -> Result<Exchange, Vec<u8>> {
-        exchange_with_gate(head, &lan(), config, Arc::new(InstallGate::default()))
+        exchange_with_gate(
+            head,
+            &lan(),
+            "127.0.0.1".parse().expect("peer"),
+            config,
+            Arc::new(InstallGate::default()),
+        )
     }
 
     fn parse_head(request: &[u8]) -> http::Head {
@@ -674,16 +680,24 @@ mod tests {
         let head = parse_head(
             b"POST /api/v1/plugins HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: 7\r\n\r\n",
         );
-        let Exchange::Stream(first) =
-            exchange_with_gate(&head, &lan(), test_config("install-face"), gate.clone())
-                .expect("the first upload streams")
-        else {
+        let Exchange::Stream(first) = exchange_with_gate(
+            &head,
+            &lan(),
+            "127.0.0.1".parse().expect("peer"),
+            test_config("install-face"),
+            gate.clone(),
+        )
+        .expect("the first upload streams") else {
             panic!("a package route must stream")
         };
-        let Exchange::Stream(mut second) =
-            exchange_with_gate(&head, &lan(), test_config("install-face"), gate.clone())
-                .expect("the refusal streams")
-        else {
+        let Exchange::Stream(mut second) = exchange_with_gate(
+            &head,
+            &lan(),
+            "127.0.0.1".parse().expect("peer"),
+            test_config("install-face"),
+            gate.clone(),
+        )
+        .expect("the refusal streams") else {
             panic!("a refused upload still drains")
         };
         let (response, reason, consumed) =

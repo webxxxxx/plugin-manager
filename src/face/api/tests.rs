@@ -694,7 +694,8 @@ fn a_public_face_route_skips_transport_auth() {
         version: "HTTP/1.1".into(),
         headers: Vec::new(),
     };
-    let prepared = route_face_request(&face, &login, &lan)
+    let remote = "192.168.5.10".parse().expect("peer");
+    let prepared = route_face_request(&face, &login, &lan, remote)
         .expect("a public route must not fail authentication")
         .expect("the face claims login");
     assert_eq!(prepared.request.principal, AuthKind::None);
@@ -706,8 +707,17 @@ fn a_public_face_route_skips_transport_auth() {
         headers: Vec::new(),
     };
     assert!(
-        route_face_request(&face, &protected, &lan).is_err(),
-        "a protected route still requires a principal"
+        route_face_request(&face, &protected, &lan, remote).is_err(),
+        "a protected route still requires a principal from a remote peer"
+    );
+    assert_eq!(
+        route_face_request(&face, &protected, &lan, "127.0.0.1".parse().expect("peer"))
+            .expect("loopback route")
+            .expect("the face claims the protected route")
+            .request
+            .principal,
+        AuthKind::None,
+        "a loopback peer stays local even when the bind requires auth"
     );
 }
 #[test]

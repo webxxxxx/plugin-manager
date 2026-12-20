@@ -36,13 +36,12 @@ pub(crate) fn respond(config: &Config, request: &HttpRequest, lan: &Arc<Mutex<La
     if path == "/mcp" {
         // Outside the cookie/session policy on purpose: the MCP surface must
         // not share the browser's CSRF model (see #40). Whether a credential is
-        // required at all is the LAN state's bind-derived rule (ADR-0010), the
-        // same one `/api/v1` uses, so a loopback listener admits the local
-        // machine without a Bearer (#463).
+        // 是否需要凭据由 `Lan::requires_auth_for` 按绑定与对端地址判定（ADR-0010
+        // 修订）：回环对端免 Bearer，和 `/api/v1` 用同一条本地规则。
         let (password_hash, require_auth) = match lan.lock() {
             Ok(state) => (
                 state.password_hash().map(str::to_string),
-                state.require_auth,
+                state.requires_auth_for(request.peer),
             ),
             Err(_) => return error(500, "internal", "auth state unavailable"),
         };
@@ -68,7 +67,7 @@ pub(crate) fn respond(config: &Config, request: &HttpRequest, lan: &Arc<Mutex<La
     if path == "/vendor-login" && config.settings.vendor_login {
         return crate::face::vendor_login::respond(request, lan);
     }
-    let auth = match Admission::new(lan).admit(&request.headers) {
+    let auth = match Admission::new(lan).admit(request.peer, &request.headers) {
         Ok(auth) => auth,
         Err(Rejected::Unavailable) => return error(500, "internal", "LAN state unavailable"),
         Err(Rejected::Unauthorized) => {
@@ -210,7 +209,7 @@ fn ui_rpc(config: &Path, request: &HttpRequest, id: &str, auth: AuthKind) -> Vec
 
 /// Browsers send `Origin` on cross-origin (and same-origin POST) requests. A
 /// mismatched origin is CSRF or DNS rebinding; an absent origin is allowed on
-/// the unauthenticated loopback surface but never with a session cookie.
+/// 免认证的回环面，但绝不接受会话 cookie。
 fn same_origin(request: &HttpRequest) -> bool {
     http::same_origin(&request.headers)
 }
@@ -276,6 +275,7 @@ mod tests {
                 .map(|value| vec![("If-None-Match".to_string(), value.to_string())])
                 .unwrap_or_default(),
             body: Vec::new(),
+            peer: "127.0.0.1".parse().expect("peer"),
         }
     }
 
@@ -298,6 +298,8 @@ mod tests {
             version: "HTTP/1.1".into(),
             headers: vec![("Accept".into(), "TEXT/HTML".into())],
             body: Vec::new(),
+            // 绑定了局域网且需要认证时，远端对端未登录要被送去登录页。
+            peer: "192.168.5.10".parse().expect("peer"),
         };
 
         let response = respond(&config, &request, &lan);
@@ -340,6 +342,8 @@ mod tests {
                 ("X-Vendor-OK".into(), "1".into()),
             ],
             body: Vec::new(),
+            // 远端对端：未开启 vendor_login 时才落到普通准入并返回 401。
+            peer: "192.168.5.10".parse().expect("peer"),
         };
         let paths = crate::platform::paths::Paths::under(&root);
 

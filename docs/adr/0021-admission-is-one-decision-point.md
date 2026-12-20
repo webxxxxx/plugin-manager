@@ -28,3 +28,7 @@ Accepted。细化 [docs/architecture.md](../architecture.md) §8 的 S9 行；#1
 - 两个入口共用同一条判定；四个分支各有模块级测试，包含锁中毒时失败关闭。
 - 新增一种准入方式只改 `Admission` 一处。
 - HTTP 语义不变：401 / 303 / 403 的文案、`CSRF` 与 `Origin` 规则、登录限速都保持现状。
+
+## 修订（2026-12-20）
+
+- `Admission::admit` 增加对端参数：`admit(peer: IpAddr, headers)`。本机免认证的判定从「`require_auth == false`」扩展为「`require_auth == false` 或对端是回环地址」，仍只有一个判断点（见 [ADR-0010](0010-bind-and-plugin-ui-token.md) 修订）。

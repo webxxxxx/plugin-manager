@@ -53,8 +53,13 @@ impl ConnectionOps for Server {
 
     fn on_accept(&mut self, _connection: &mut Connection) {}
 
-    fn route_request(&mut self, id: u64, head: &http::Head) -> Result<BodyPolicy, Vec<u8>> {
-        match route_face_request(self.face.as_ref(), head, &self.lan) {
+    fn route_request(
+        &mut self,
+        id: u64,
+        peer: IpAddr,
+        head: &http::Head,
+    ) -> Result<BodyPolicy, Vec<u8>> {
+        match route_face_request(self.face.as_ref(), head, &self.lan, peer) {
             Ok(Some(prepared)) => {
                 let body = prepared.route.body;
                 self.face_plans.insert(id, prepared);
@@ -87,7 +92,10 @@ impl ConnectionOps for Server {
         // record the method here as well. advance_request resets it for the
         // requests that continue to the buffered path.
         connection.head_only = http::is_head(&head.method);
-        let Some(claim) = self.routes.claim(&head, &self.lan, self.raw_hub.clone()) else {
+        let Some(claim) =
+            self.routes
+                .claim(&head, &self.lan, connection.peer, self.raw_hub.clone())
+        else {
             return PreRequest::Continue;
         };
         let exchange = match claim.exchange {

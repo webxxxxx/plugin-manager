@@ -59,19 +59,19 @@ pub fn upload_target(head: &http::Head) -> Option<UploadTarget> {
     }
 }
 
-/// Resolve auth and endpoint policy, validate the framing, and return the
-/// stream handler. Errors are complete response bytes: the server writes them
-/// and closes without reading a body.
+/// 解析认证与端点策略、校验 framing，返回流处理器；错误是完整响应字节，
+/// 由服务器写出后关闭连接，不再读 body。
 pub fn exchange(
     head: &http::Head,
     lan: &Arc<Mutex<Lan>>,
+    peer: std::net::IpAddr,
     paths: Arc<Paths>,
 ) -> Result<Exchange, Vec<u8>> {
     let Some(target) = upload_target(head) else {
         return Err(http::json_error(404, "not_found", "not an upload route"));
     };
     let auth = match lan.lock() {
-        Ok(mut state) => match state.authenticate(&head.headers) {
+        Ok(mut state) => match state.authenticate_from(peer, &head.headers) {
             Ok(auth) => auth,
             Err(()) => {
                 return Err(http::json_error(

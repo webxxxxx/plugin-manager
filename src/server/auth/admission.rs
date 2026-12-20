@@ -2,8 +2,8 @@
 //!
 //! 四个 adapter 全部在这里收口：
 //!
-//! - **本机免认证**：LAN 状态说「这个监听不需要认证」，`admit` 直接给
-//!   [`AuthKind::None`]；
+//! - **本机免认证**：回环对端（或 LAN 状态说「这个监听不需要认证」），`admit`
+//!   直接给 [`AuthKind::None`]；
 //! - **bearer**：`Authorization: Bearer <口令>` 与 `auth_passwd` 哈希比对；
 //! - **cookie 会话**：`svcd_session` / `svcd_api` 里的会话值仍在有效期内；
 //! - **plugin token**：短期、绑定单个插件 id，走 [`Admission::admit_plugin`]。
@@ -14,6 +14,7 @@
 //!
 //! 拒绝按**类别**返回，方便调用方投影成同一种 HTTP 错误；文案只用于展示。
 
+use std::net::IpAddr;
 use std::sync::Mutex;
 
 use super::lan::{AuthKind, Lan};
@@ -37,17 +38,21 @@ impl<'a> Admission<'a> {
         Admission { lan }
     }
 
-    /// 本机 / 公开路由的准入结果。它是一条真实分支（LAN 的 `require_auth`
-    /// 为假），不是调用方的隐式早退。
+    /// 公开路由的准入结果，不经过对端地址或凭证判断。
     pub(crate) fn local() -> AuthKind {
         AuthKind::None
     }
 
-    /// bearer 与 cookie 两条 adapter 的判定入口。
-    pub(crate) fn admit(&self, headers: &[(String, String)]) -> Result<AuthKind, Rejected> {
+    /// 本机 / 远端判断加 bearer 与 cookie 两条 adapter 的判定入口。
+    /// 回环对端免认证；远端对端按 `require_auth` 校验凭证。
+    pub(crate) fn admit(
+        &self,
+        peer: IpAddr,
+        headers: &[(String, String)],
+    ) -> Result<AuthKind, Rejected> {
         let mut state = self.lan.lock().map_err(|_| Rejected::Unavailable)?;
         state
-            .authenticate(headers)
+            .authenticate_from(peer, headers)
             .map_err(|()| Rejected::Unauthorized)
     }
 
@@ -115,15 +120,48 @@ mod tests {
         vec![("authorization".to_string(), format!("Bearer {token}"))]
     }
 
+    fn remote() -> std::net::IpAddr {
+        "192.168.5.10".parse().expect("remote peer")
+    }
+
+    fn local() -> std::net::IpAddr {
+        "127.0.0.1".parse().expect("loopback peer")
+    }
+
     #[test]
     fn the_local_adapter_admits_without_credentials() {
         let lan = lan(false);
         let admission = Admission::new(&lan);
 
-        assert_eq!(admission.admit(&[]), Ok(AuthKind::None));
+        assert_eq!(admission.admit(local(), &[]), Ok(AuthKind::None));
         // Credentials are irrelevant when the bind does not require auth.
-        assert_eq!(admission.admit(&bearer("whatever")), Ok(AuthKind::None));
+        assert_eq!(
+            admission.admit(remote(), &bearer("whatever")),
+            Ok(AuthKind::None)
+        );
         assert_eq!(Admission::local(), AuthKind::None);
+    }
+
+    #[test]
+    fn a_loopback_peer_is_local_even_when_the_bind_requires_auth() {
+        let lan = lan(true);
+        let admission = Admission::new(&lan);
+
+        assert_eq!(admission.admit(local(), &[]), Ok(AuthKind::None));
+        assert_eq!(
+            admission.admit("::1".parse().expect("ipv6 loopback"), &[]),
+            Ok(AuthKind::None)
+        );
+        assert_eq!(
+            admission.admit("::ffff:127.0.0.1".parse().expect("mapped loopback"), &[]),
+            Ok(AuthKind::None)
+        );
+        // Credentials are not required, and a bad one is not a failure.
+        assert_eq!(
+            admission.admit(local(), &bearer("wrong")),
+            Ok(AuthKind::None)
+        );
+        assert_eq!(admission.admit(remote(), &[]), Err(Rejected::Unauthorized));
     }
 
     #[test]
@@ -131,12 +169,15 @@ mod tests {
         let lan = lan(true);
         let admission = Admission::new(&lan);
 
-        assert_eq!(admission.admit(&bearer("secret")), Ok(AuthKind::Bearer));
         assert_eq!(
-            admission.admit(&bearer("wrong")),
+            admission.admit(remote(), &bearer("secret")),
+            Ok(AuthKind::Bearer)
+        );
+        assert_eq!(
+            admission.admit(remote(), &bearer("wrong")),
             Err(Rejected::Unauthorized)
         );
-        assert_eq!(admission.admit(&[]), Err(Rejected::Unauthorized));
+        assert_eq!(admission.admit(remote(), &[]), Err(Rejected::Unauthorized));
     }
 
     #[test]
@@ -146,10 +187,13 @@ mod tests {
 
         let session = lan.lock().expect("lan").login("secret").expect("login");
         let cookie = vec![("cookie".to_string(), format!("{COOKIE_SESSION}={session}"))];
-        assert_eq!(admission.admit(&cookie), Ok(AuthKind::Cookie));
+        assert_eq!(admission.admit(remote(), &cookie), Ok(AuthKind::Cookie));
 
         lan.lock().expect("lan").logout(&cookie);
-        assert_eq!(admission.admit(&cookie), Err(Rejected::Unauthorized));
+        assert_eq!(
+            admission.admit(remote(), &cookie),
+            Err(Rejected::Unauthorized)
+        );
     }
 
     #[test]
@@ -198,7 +242,7 @@ mod tests {
         });
 
         assert_eq!(
-            admission.admit(&bearer("secret")),
+            admission.admit(remote(), &bearer("secret")),
             Err(Rejected::Unavailable)
         );
         assert!(!admission.admit_plugin("token", "alpha"));

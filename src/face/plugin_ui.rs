@@ -6,6 +6,8 @@
 //! A browser loading one page therefore costs one connection, not one thread
 //! per asset, and a one-shot asset never consumes `max_streams`.
 
+use std::net::IpAddr;
+
 use crate::face::plugin_streams::{self, StreamContext};
 use crate::face::webui;
 use crate::manage as plugin;
@@ -213,6 +215,7 @@ impl PluginUiFace {
     pub(crate) fn exchange(
         head: &http::Head,
         lan: &Arc<Mutex<Lan>>,
+        peer: IpAddr,
         config: Arc<Config>,
         raw_hub: Option<Arc<crate::wire::contract::rawhub::RawHub>>,
         bus: Arc<crate::face::uichannel::EventBus>,
@@ -221,7 +224,7 @@ impl PluginUiFace {
             return Err(http::json_error(404, "not_found", "not a plugin UI path"));
         };
         let principal = match lan.lock() {
-            Ok(mut state) => state.authenticate(&head.headers),
+            Ok(mut state) => state.authenticate_from(peer, &head.headers),
             Err(_) => Err(()),
         };
         let principal = match principal {
@@ -441,6 +444,7 @@ mod tests {
                     version: "HTTP/1.1".into(),
                     headers: request_headers,
                     body: Vec::new(),
+                    peer: "127.0.0.1".parse().expect("peer"),
                 },
                 &path,
                 &metadata,

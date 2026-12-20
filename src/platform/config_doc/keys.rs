@@ -384,7 +384,7 @@ pub const CONF_KEYS: &[ConfKey] = &[
         group: Group::Network,
         kind: Kind::SocketAddr,
         default: "127.0.0.1:8787",
-        doc: "HTTP 监听地址。绑定非回环地址时必须有 auth_passwd，否则回退到 127.0.0.1。",
+        doc: "HTTP 监听地址。绑定非回环地址时必须有 auth_passwd，否则回退到 127.0.0.1；回环对端始终免登录，局域网对端需要登录。",
         recommend: "默认只监听回环；要从局域网访问时先 `svc lan passwd`，再改 0.0.0.0:8787。",
         editable_in_console: true,
         needs_restart: true,

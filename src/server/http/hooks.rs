@@ -4,6 +4,7 @@
 //! root builds them before any loop exists, and the unix control channel uses
 //! the same hooks.
 
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use crate::server::auth::lan::Lan;
@@ -35,6 +36,7 @@ pub(crate) trait PreBodyRoutes: Send + Sync {
         &self,
         head: &http::Head,
         lan: &Arc<Mutex<Lan>>,
+        peer: IpAddr,
         raw_hub: Arc<crate::wire::contract::rawhub::RawHub>,
     ) -> Option<PreBodyClaim>;
 

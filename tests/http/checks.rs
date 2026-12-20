@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -272,12 +272,57 @@ pub(crate) fn set_password(sandbox: &Sandbox, password: &str) {
     );
 }
 
+/// 本机一个非回环 IPv4 地址：对端地址决定 HTTP 准入，回环连接在 LAN 鉴权下
+/// 也免登录，所以需要验证远端 401 的测试必须走本机的局域网地址。
+pub(crate) fn non_loopback_address(loopback: &str) -> String {
+    let port = loopback
+        .rsplit_once(':')
+        .map(|(_, port)| port)
+        .expect("loopback address with port");
+    for target in [
+        "8.8.8.8:80",
+        "1.1.1.1:80",
+        "192.0.2.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ] {
+        let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        let Ok(()) = socket.connect(target) else {
+            continue;
+        };
+        let Ok(local) = socket.local_addr() else {
+            continue;
+        };
+        if !local.ip().is_loopback() {
+            return format!("{}:{}", local.ip(), port);
+        }
+    }
+    panic!("no non-loopback IPv4 address is available for LAN auth tests");
+}
+
+/// 把 LAN 测试地址换回同端口的回环地址，用来验证本机免登录。
+pub(crate) fn loopback_address(address: &str) -> String {
+    let port = address
+        .rsplit_once(':')
+        .map(|(_, port)| port)
+        .expect("address with port");
+    format!("127.0.0.1:{port}")
+}
+
+/// 绑定局域网并设好密码；返回的地址是本机非回环地址，模拟局域网客户端。
 pub(crate) fn enable_auth(sandbox: &mut Sandbox) -> (String, String) {
     set_password(sandbox, TEST_PASSWORD);
     sandbox.shutdown();
     sandbox.start_daemon_with_bind("0.0.0.0:0");
-    let address = sandbox.wait_for_http();
-    (address, TEST_PASSWORD.to_string())
+    let loopback = sandbox.wait_for_http();
+    let remote = non_loopback_address(&loopback);
+    assert!(
+        TcpStream::connect(&remote).is_ok(),
+        "LAN-bound daemon must accept its non-loopback local address"
+    );
+    (remote, TEST_PASSWORD.to_string())
 }
 
 pub(crate) fn plugin_dir(sandbox: &Sandbox, id: &str) -> PathBuf {

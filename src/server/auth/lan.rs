@@ -1,13 +1,12 @@
 //! Sessions, login throttling and the credential checks behind the S9
 //! [`super::admission::Admission`] seam.
 //!
-//! `bind` chooses the listener and also decides whether authentication is
-//! required: loopback is open, a non-loopback bind requires `auth_passwd`.
-//! Sessions are random values held in memory. Plugin UI tokens are short-lived,
-//! bound to one plugin id, and travel in the plugin URL path.
+//! `bind` 选择监听地址，是否认证由绑定与对端地址共同决定：回环对端一律免认证，
+//! 非回环对端只有在非回环绑定（`require_auth`）下才要求 `auth_passwd`。
+//! 会话是内存里的随机值；插件 UI token 短期有效、绑定单个插件 id，走 URL 路径。
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64;
@@ -135,8 +134,20 @@ impl Lan {
         session
     }
 
-    pub fn authenticate(&mut self, headers: &[(String, String)]) -> Result<AuthKind, ()> {
-        if !self.require_auth {
+    /// 这个对端在本实例的绑定下是否必须认证。回环对端永远算本机：即使绑定了
+    /// 局域网地址，桌面壳和控制台从 `127.0.0.1` 连接也走免认证的本地路径。
+    pub fn requires_auth_for(&self, peer: IpAddr) -> bool {
+        self.require_auth && !peer.to_canonical().is_loopback()
+    }
+
+    /// 按对端地址判定认证。回环对端直接给 [`AuthKind::None`]；其余走 bearer
+    /// 与 cookie 两条凭证校验。
+    pub fn authenticate_from(
+        &mut self,
+        peer: IpAddr,
+        headers: &[(String, String)],
+    ) -> Result<AuthKind, ()> {
+        if !self.requires_auth_for(peer) {
             return Ok(AuthKind::None);
         }
         if let Some(bearer) = header(headers, "authorization")

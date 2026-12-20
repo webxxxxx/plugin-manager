@@ -38,6 +38,8 @@ pub struct HttpRequest {
     pub version: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// 连接的对端地址；准入据此判断回环（本机）还是局域网客户端。
+    pub peer: IpAddr,
 }
 
 pub struct PendingRequest {
@@ -131,7 +133,12 @@ pub trait ConnectionOps {
     fn reads_request(&self, connection: &Connection<Self::State>) -> bool;
     /// Resolve the request's route (once) and authentication, and return the
     /// body policy the loop must apply before reading a single body byte.
-    fn route_request(&mut self, id: u64, head: &http::Head) -> Result<BodyPolicy, Vec<u8>>;
+    fn route_request(
+        &mut self,
+        id: u64,
+        peer: IpAddr,
+        head: &http::Head,
+    ) -> Result<BodyPolicy, Vec<u8>>;
     fn pre_request(&mut self, connection: &mut Connection<Self::State>) -> PreRequest;
     fn on_request(&mut self, connection: &mut Connection<Self::State>, request: HttpRequest);
     fn on_error(&mut self, connection: &mut Connection<Self::State>, response: Vec<u8>);
@@ -341,8 +348,9 @@ pub fn run<S, H>(
                             match handler.pre_request(connection) {
                                 PreRequest::Continue => {
                                     let id = connection.id;
+                                    let peer = connection.peer;
                                     match advance_request(connection, limits.max_header, |head| {
-                                        handler.route_request(id, head)
+                                        handler.route_request(id, peer, head)
                                     }) {
                                         Ok(None) => {}
                                         Ok(Some(request)) => {
@@ -551,6 +559,7 @@ pub fn advance_request<S>(
         version: pending.version,
         headers: pending.headers,
         body: pending.body,
+        peer: connection.peer,
     }))
 }
 

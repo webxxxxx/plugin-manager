@@ -49,6 +49,28 @@ fn lan_bind_without_password_falls_back_to_loopback() {
     assert!(text.contains("auth required: false"), "{text}");
 }
 
+/// 开了局域网访问后，远端要密码，但从本机回环连进来的桌面壳仍然免登录；
+/// 桌面端直接打开插件的路径（ui-token）也不能被登录弹窗挡住。
+#[test]
+fn loopback_stays_local_when_lan_auth_is_enabled() {
+    let (mut sandbox, _) = web_ui_sandbox(71);
+    let (remote, _password) = enable_auth(&mut sandbox);
+    let local = loopback_address(&remote);
+
+    let denied = request(&remote, "GET", "/api/v1/services", "", b"");
+    assert_eq!(denied.status, 401);
+    let remote_token = request(&remote, "POST", "/api/v1/plugins/demo/ui-token", "", b"");
+    assert_eq!(remote_token.status, 401);
+
+    let services = request(&local, "GET", "/api/v1/services", "", b"");
+    assert_eq!(services.status, 200, "{}", services.body);
+    let token = request(&local, "POST", "/api/v1/plugins/demo/ui-token", "", b"");
+    assert_eq!(token.status, 200, "{}", token.body);
+    let url = token.body["url"].as_str().expect("plugin ui url");
+    let page = raw_request(&local, "GET", url, "", b"");
+    assert_eq!(page.status, 200);
+}
+
 #[test]
 fn password_auth_bearer_cookie_csrf() {
     let mut sandbox = Sandbox::new();
@@ -72,7 +94,8 @@ fn password_auth_bearer_cookie_csrf() {
     // exists. No `lan enable` step is involved anymore.
     sandbox.shutdown();
     sandbox.start_daemon_with_bind("0.0.0.0:0");
-    let address = sandbox.wait_for_http();
+    let loopback = sandbox.wait_for_http();
+    let address = non_loopback_address(&loopback);
     let password = TEST_PASSWORD.to_string();
     assert!(!sandbox.config.join("lan-token").exists());
     assert!(!sandbox.config.join("lan.json").exists());
@@ -298,7 +321,8 @@ fn password_auth_bearer_cookie_csrf() {
 
     sandbox.shutdown();
     sandbox.start_daemon_with_bind("0.0.0.0:0");
-    let address = sandbox.wait_for_http();
+    let loopback = sandbox.wait_for_http();
+    let address = non_loopback_address(&loopback);
     let denied_after_restart = request(&address, "GET", "/api/v1/services", "", b"");
     assert_eq!(denied_after_restart.status, 401);
     let new_bearer = format!("Bearer {}", TEST_PASSWORD_2);

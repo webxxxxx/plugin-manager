@@ -497,6 +497,7 @@ mod tests {
             version: "HTTP/1.1".into(),
             headers: Vec::new(),
             body: Vec::new(),
+            peer: "127.0.0.1".parse().expect("peer"),
         };
         let busy = submit_rendered_job(
             &pool,
