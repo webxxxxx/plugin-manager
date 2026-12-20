@@ -122,38 +122,11 @@ pub fn icon_asset(paths: &Paths, id: &str) -> Option<IconAsset> {
     path.is_file().then_some(IconAsset { path, mime })
 }
 
-/// The display half of an installed package's manifest, for the console's
-/// detail dialog (#447): everything the host knows about a plugin the store has
-/// never seen.
+/// 已安装包 manifest 的展示视图（#447）：控制台详情弹框读取作者/许可/主页/
+/// 大小与能力；这是视图而非完整清单，`outputSchema` 有意不投影。
 ///
-/// This is a *view*, not the manifest: `capabilities[].outputSchema` is the
-/// whole output document and the dialogs do not render it. `inputSchema` stays
-/// because the console reads it to gate features on what the package actually
-/// accepts — the check-update dialog only asks the store for svcd's own
-/// changelog when `changelog` declares `kind: core` (#479).
-#[cfg(feature = "http")]
-pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
-    let version = current_version(paths, id)?;
-    let version_dir = plugin_dir(paths, id).join(version);
-    let manifest = read_manifest(&version_dir).ok()?;
-    let agent_extensions = match crate::manage::read_agent_extensions(&version_dir, &manifest) {
-        Ok(summary) => {
-            summary.map(|summary| crate::manage::model::agent_extensions::summary_value(&summary))
-        }
-        Err(error) => {
-            warn!(
-                "plugin {}: agentExtensions 解析失败：{}",
-                id,
-                error.detail()
-            );
-            None
-        }
-    };
-    Some(build_manifest_view(id, &manifest, agent_extensions))
-}
-
-/// 清单视图使用调用方已取得的扩展索引（`/api/v1/plugins/{id}/manifest` 从
-/// `svc.status` 的 `summary.agentExtensions` 取），不重新读取声明文件。
+/// Agent 扩展摘要由调用方传入运行时索引（`/api/v1/plugins/{id}/manifest` 从
+/// `svc.status` 的 `summary.agentExtensions` 取），不在这里重新读取声明文件。
 #[cfg(feature = "http")]
 pub fn manifest_view_with_agent_extensions(
     paths: &Paths,
@@ -214,6 +187,20 @@ fn build_manifest_view(
 mod tests {
     use super::*;
     use crate::platform::test_support::TempDir;
+
+    /// 测试专用：从已安装目录读取声明文件再构造清单视图；生产清单 API 使用
+    /// 运行时索引，不走这条磁盘路径。
+    fn manifest_view_from_disk(paths: &Paths, id: &str) -> Option<serde_json::Value> {
+        let version = current_version(paths, id)?;
+        let version_dir = plugin_dir(paths, id).join(version);
+        let manifest = read_manifest(&version_dir).ok()?;
+        let agent_extensions =
+            crate::manage::model::agent_extensions::read_from_version_dir(&version_dir, &manifest)
+                .ok()
+                .flatten()
+                .map(|summary| crate::manage::model::agent_extensions::summary_value(&summary));
+        Some(build_manifest_view(id, &manifest, agent_extensions))
+    }
 
     /// Install a minimal `demo` version directory under a fresh root.
     fn installed(temp: &TempDir, icons: Option<serde_json::Value>) -> Paths {
@@ -348,7 +335,7 @@ mod tests {
     fn the_manifest_view_carries_the_fields_the_dialog_renders() {
         let temp = TempDir::with_prefix("svcd-manifest");
         let paths = installed_for_detail(&temp);
-        let view = manifest_view(&paths, "demo").expect("view");
+        let view = manifest_view_from_disk(&paths, "demo").expect("view");
         assert_eq!(view["id"], "demo");
         assert_eq!(view["name"], "演示插件");
         assert_eq!(view["version"], "1.0.0");
@@ -374,7 +361,7 @@ mod tests {
     fn the_manifest_view_keeps_the_input_schema_but_drops_the_output_schema() {
         let temp = TempDir::with_prefix("svcd-manifest");
         let paths = installed_for_detail(&temp);
-        let view = manifest_view(&paths, "demo").expect("view");
+        let view = manifest_view_from_disk(&paths, "demo").expect("view");
         let text = view.to_string();
         assert!(text.contains("inputSchema"), "{text}");
         assert!(!text.contains("outputSchema"), "{text}");
@@ -396,7 +383,7 @@ mod tests {
         manifest.as_object_mut().expect("object").remove("category");
         std::fs::write(&manifest_path, manifest.to_string()).expect("write manifest");
 
-        let view = manifest_view(&paths, "demo").expect("view");
+        let view = manifest_view_from_disk(&paths, "demo").expect("view");
         assert_eq!(view["category"], crate::kernel::category::OTHER);
     }
 
@@ -404,7 +391,7 @@ mod tests {
     fn the_manifest_view_includes_agent_extensions_only_when_declared() {
         let temp = TempDir::with_prefix("svcd-manifest");
         let paths = installed_for_detail(&temp);
-        let view = manifest_view(&paths, "demo").expect("view");
+        let view = manifest_view_from_disk(&paths, "demo").expect("view");
         assert!(view.get("agentExtensions").is_none());
 
         let manifest_path = paths
@@ -444,7 +431,7 @@ mod tests {
         ]);
         std::fs::write(&manifest_path, manifest.to_string()).expect("write manifest");
 
-        let view = manifest_view(&paths, "demo").expect("view");
+        let view = manifest_view_from_disk(&paths, "demo").expect("view");
         assert_eq!(view["agentExtensions"]["count"], 1);
         assert_eq!(
             view["agentExtensions"]["extensions"][0]["qualifiedId"],
@@ -493,6 +480,6 @@ mod tests {
     fn an_uninstalled_plugin_has_no_manifest_view() {
         let temp = TempDir::with_prefix("svcd-manifest");
         let paths = Paths::under(temp.path());
-        assert!(manifest_view(&paths, "demo").is_none());
+        assert!(manifest_view_from_disk(&paths, "demo").is_none());
     }
 }
