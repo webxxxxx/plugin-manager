@@ -1216,6 +1216,25 @@ const CHECKS = [
     },
   },
   {
+    id: "plugin-view-no-backdrop-blur",
+    run(page) {
+      const view = cssRule(page, ".plugin-view") || "";
+      if (!view.includes("background:rgba(17,24,39,.46)")) {
+        throw new Error("the plugin window overlay lost its translucent scrim");
+      }
+      if (view.includes("backdrop-filter")) {
+        throw new Error("backdrop-filter on the plugin overlay makes scrolling inside the plugin iframe janky in PC browsers");
+      }
+      return "the plugin window overlay uses a plain scrim without backdrop-filter";
+    },
+    mutate(page) {
+      return page.replace(
+        ".plugin-view { position:fixed; inset:0; z-index:1120; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(17,24,39,.46); }",
+        ".plugin-view { position:fixed; inset:0; z-index:1120; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(17,24,39,.46); backdrop-filter:blur(2px); }",
+      );
+    },
+  },
+  {
     id: "plugin-fullscreen-float",
     run(page) {
       const css = cssRule(page, ".plugin-window-float") || "";

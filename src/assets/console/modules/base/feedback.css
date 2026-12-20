@@ -32,7 +32,8 @@
 .confirm-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
 /* The plugin UI does not leave the console: it opens in a window with its own
    close and full-screen controls, above the list. */
-.plugin-view { position:fixed; inset:0; z-index:1120; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(17,24,39,.46); backdrop-filter:blur(2px); }
+/* 遮罩不要加 backdrop-filter：PC 浏览器里它会让 iframe 内每次滚动都重算背景模糊（#1125）。 */
+.plugin-view { position:fixed; inset:0; z-index:1120; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(17,24,39,.46); }
 .plugin-window { display:flex; flex-direction:column; width:min(1180px,100%); height:min(820px,92vh); max-height:92vh; overflow:hidden; background:#fff; border-radius:14px; box-shadow:var(--shadow-pop); }
 /* A config form needs a panel, not the plugin canvas: same chrome, a
    smaller box (#373). */
