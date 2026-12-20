@@ -138,7 +138,7 @@ pub(crate) fn project_service(status: &Value, paths: &Paths) -> Option<Value> {
         .and_then(|summary| summary.get("id"))
         .and_then(Value::as_str);
     let has_ui = summary_id
-        .map(|id| crate::manage::web_assets(paths, id).is_some())
+        .map(|id| crate::manage::web_ui_public(paths, id))
         .unwrap_or(false);
     let install_dir = status
         .pointer("/summary/installDir")

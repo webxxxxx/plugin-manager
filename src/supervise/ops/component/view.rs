@@ -140,7 +140,7 @@ impl Supervisor {
                 "hasConfig": has_config,
                 "hasConfigSchema": has_schema,
                 "configTitle": config_title,
-                "hasUI": manifest.ui.as_ref().is_some_and(|ui| ui.kind == "web" || ui.kind == "gui"),
+                "hasUI": manifest.ui.as_ref().is_some_and(|ui| (ui.kind == "web" || ui.kind == "gui") && !ui.hidden),
                 "state": status.summary.state.as_str(),
                 "pid": status.summary.pid,
                 "failures": status.details.failures,
