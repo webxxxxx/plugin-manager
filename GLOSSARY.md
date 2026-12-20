@@ -120,7 +120,7 @@ _Avoid_: 插件管理器、PluginManager（那是已退役的进程）
 _Avoid_: 配置模板（模板是初始值，schema 是字段元数据）、JSON Schema（当前是自描述的 v2 树模型，不是 JSON Schema）
 
 **Agent 扩展（Agent extension）**:
-SPK 通过 manifest 的 `agentExtensions` 指针（`payload/web/*.json`）声明、由 Agent 发现并管理的扩展能力。声明协议版本为 `protocol: 1`，每项用 `type` 区分 `panel` / `content` / `interactive`（不复用 SPK manifest 的 `kind`），并声明 `entry`、`permissions` 与可选的 `model` 语法贡献。宿主只在安装/启动扫描时索引，插件列表以图标右下角的 15px 拼图角标表示“声明了扩展”，启用状态由 Agent 设置 → 扩展维护；非扩展插件没有角标与字段。
+SPK 通过 manifest 的 `agentExtensions` 指针（固定指向 `payload/web/agent-extensions.json`）声明、由 Agent 发现并管理的扩展能力。声明协议版本为 `protocol: 1`，每项用 `type` 区分 `panel` / `content` / `interactive`（不复用 SPK manifest 的 `kind`），并声明 `entry`、`permissions` 与可选的 `model` 语法贡献。宿主只在安装/启动扫描时索引，插件列表以图标右下角的 15px 拼图角标表示“声明了扩展”，启用状态由 Agent 设置 → 扩展维护；非扩展插件没有角标与字段。
 _Avoid_: 插件类型（`kind`）、扩展设置（配置归来源插件/扩展自己）
 
 **配置密钥（secret）**:

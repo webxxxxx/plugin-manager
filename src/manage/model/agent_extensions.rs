@@ -1,9 +1,10 @@
 //! SPK 的 Agent 扩展声明：校验、索引与接口投影。
 //!
-//! SPK 只在 manifest 里声明 `agentExtensions` 指针（必须位于 `payload/web/`
-//! 下且登记在 `files[]`），真正的扩展描述放在被指向的 JSON 文件。宿主在
-//! 安装校验和启动扫描时解析一次，把摘要挂在 `Service` 上；列表与清单接口
-//! 只读这份索引，不在请求路径上重新扫描插件包。
+//! SPK 只在 manifest 里声明 `agentExtensions` 指针（固定指向
+//! `payload/web/agent-extensions.json` 且登记在 `files[]`），真正的扩展描述放在
+//! 被指向的 JSON 文件。宿主在安装校验和启动扫描时解析一次，把摘要挂在
+//! `Service` 上；插件列表从这份索引投影，清单详情由 API 从 `svc.status` 索引
+//! 取扩展摘要，不在请求路径上重新解析插件包。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -105,13 +106,10 @@ pub fn check_pointer(manifest: &Manifest) -> Result<(), ProblemError> {
         return Ok(());
     };
     check_path(pointer)?;
-    if !pointer.starts_with("payload/web/") {
+    if pointer != "payload/web/agent-extensions.json" {
         return Err(Problem::Invalid.error(
-            "agentExtensions must point under payload/web/ so the Agent can load extension entries",
+            "agentExtensions must point to payload/web/agent-extensions.json so the Agent can load extension entries",
         ));
-    }
-    if !pointer.ends_with(".json") {
-        return Err(Problem::Invalid.error("agentExtensions must point to a .json declaration"));
     }
     if !manifest.files.iter().any(|file| file.path == pointer) {
         return Err(Problem::Invalid.error(format!("agentExtensions is not in files[]: {pointer}")));
@@ -178,9 +176,8 @@ fn web_relative(
     if !manifest.files.iter().any(|file| file.path == resolved) {
         return Err(Problem::Invalid.error(format!("{field} is not in files[]: {resolved}")));
     }
-    // `pointer` is validated separately; keep the dependency visible here so a
-    // future relocation of declarations cannot silently change the base.
-    debug_assert!(pointer.starts_with("payload/web/"));
+    // 声明指针固定为 `payload/web/agent-extensions.json`，因此入口相对 web 根解析。
+    debug_assert_eq!(pointer, "payload/web/agent-extensions.json");
     Ok(value.to_string())
 }
 
@@ -199,6 +196,7 @@ pub fn parse_declaration(
     let pointer = pointer(manifest).ok_or_else(|| {
         Problem::Invalid.error("agentExtensions declaration exists without a manifest pointer")
     })?;
+    check_pointer(manifest)?;
     let file: DeclarationFile = serde_json::from_slice(bytes).map_err(|error| {
         Problem::Invalid.error(format!(
             "agentExtensions declaration is invalid JSON: {error}"
@@ -271,7 +269,6 @@ pub fn parse_declaration(
                 )));
             }
             if !declared_permissions.contains(&permission) {
-                types.insert(entry.kind.clone());
                 permissions.insert(permission.clone());
                 declared_permissions.push(permission);
             }
@@ -435,7 +432,7 @@ mod tests {
             "files": files
         }))
         .map(|mut manifest: Manifest| {
-            // The declaration itself must be declared like any other web asset.
+            // 声明文件本身也必须像其它 web 资源一样登记在 files[] 里。
             if !manifest
                 .files
                 .iter()
@@ -521,6 +518,102 @@ mod tests {
                 .expect_err("invalid declaration");
             assert!(error.to_string().contains("agentExtensions"), "{error}");
         }
+    }
+
+    #[test]
+    fn declaration_enforces_size_counts_control_chars_and_model_shape() {
+        let manifest = manifest_with(
+            json!([]),
+            files(&[
+                "payload/bin/demo",
+                "payload/web/agent-extensions.json",
+                "payload/web/ok.js",
+            ]),
+        );
+        let too_big = vec![b' '; MAX_BYTES + 1];
+        let error = parse_declaration(&manifest, &too_big).expect_err("oversized declaration");
+        assert!(error.to_string().contains("ceiling"), "{error}");
+
+        let too_many: Vec<Value> = (0..=MAX_EXTENSIONS)
+            .map(|index| {
+                json!({
+                    "id": format!("e{index}"),
+                    "type": "content",
+                    "entry": "ok.js"
+                })
+            })
+            .collect();
+        let value = json!({"protocol": 1, "extensions": too_many});
+        let error = parse_declaration(&manifest, &serde_json::to_vec(&value).expect("json"))
+            .expect_err("too many extensions");
+        assert!(error.to_string().contains("ceiling"), "{error}");
+
+        let too_many_permissions: Vec<Value> = (0..=MAX_PERMISSIONS)
+            .map(|index| json!(format!("p{index}")))
+            .collect();
+        let value = json!({
+            "protocol": 1,
+            "extensions": [{
+                "id": "x",
+                "type": "content",
+                "entry": "ok.js",
+                "permissions": too_many_permissions
+            }]
+        });
+        let error = parse_declaration(&manifest, &serde_json::to_vec(&value).expect("json"))
+            .expect_err("too many permissions");
+        assert!(error.to_string().contains("ceiling"), "{error}");
+
+        let value = json!({
+            "protocol": 1,
+            "extensions": [{
+                "id": "x",
+                "title": "bad\u{7}",
+                "type": "content",
+                "entry": "ok.js"
+            }]
+        });
+        let error = parse_declaration(&manifest, &serde_json::to_vec(&value).expect("json"))
+            .expect_err("control character");
+        assert!(error.to_string().contains("control characters"), "{error}");
+
+        let value = json!({
+            "protocol": 1,
+            "extensions": [{
+                "id": "x",
+                "type": "content",
+                "entry": "ok.js",
+                "model": [1]
+            }]
+        });
+        let error = parse_declaration(&manifest, &serde_json::to_vec(&value).expect("json"))
+            .expect_err("non-object model");
+        assert!(
+            error.to_string().contains("model must be an object"),
+            "{error}"
+        );
+
+        let syntax: Vec<Value> = (0..16)
+            .map(|index| {
+                json!({
+                    "language": format!("l{index}"),
+                    "description": "d".repeat(600),
+                    "example": "e".repeat(2000)
+                })
+            })
+            .collect();
+        let value = json!({
+            "protocol": 1,
+            "extensions": [{
+                "id": "x",
+                "type": "content",
+                "entry": "ok.js",
+                "model": {"syntax": syntax}
+            }]
+        });
+        let error = parse_declaration(&manifest, &serde_json::to_vec(&value).expect("json"))
+            .expect_err("model too large");
+        assert!(error.to_string().contains("ceiling"), "{error}");
     }
 
     #[test]

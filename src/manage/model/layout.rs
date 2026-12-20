@@ -136,6 +136,42 @@ pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
     let version = current_version(paths, id)?;
     let version_dir = plugin_dir(paths, id).join(version);
     let manifest = read_manifest(&version_dir).ok()?;
+    let agent_extensions = match crate::manage::read_agent_extensions(&version_dir, &manifest) {
+        Ok(summary) => {
+            summary.map(|summary| crate::manage::model::agent_extensions::summary_value(&summary))
+        }
+        Err(error) => {
+            warn!(
+                "plugin {}: agentExtensions 解析失败：{}",
+                id,
+                error.detail()
+            );
+            None
+        }
+    };
+    Some(build_manifest_view(id, &manifest, agent_extensions))
+}
+
+/// 清单视图使用调用方已取得的扩展索引（`/api/v1/plugins/{id}/manifest` 从
+/// `svc.status` 的 `summary.agentExtensions` 取），不重新读取声明文件。
+#[cfg(feature = "http")]
+pub fn manifest_view_with_agent_extensions(
+    paths: &Paths,
+    id: &str,
+    agent_extensions: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let version = current_version(paths, id)?;
+    let version_dir = plugin_dir(paths, id).join(version);
+    let manifest = read_manifest(&version_dir).ok()?;
+    Some(build_manifest_view(id, &manifest, agent_extensions))
+}
+
+#[cfg(feature = "http")]
+fn build_manifest_view(
+    id: &str,
+    manifest: &crate::manage::model::manifest::Manifest,
+    agent_extensions: Option<serde_json::Value>,
+) -> serde_json::Value {
     let capabilities = manifest
         .capabilities
         .iter()
@@ -148,10 +184,6 @@ pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
         })
         .collect::<Vec<_>>();
     let size = manifest.files.iter().map(|file| file.size).sum::<u64>();
-    let agent_extensions = crate::manage::read_agent_extensions(&version_dir, &manifest)
-        .ok()
-        .flatten()
-        .map(|summary| crate::manage::model::agent_extensions::summary_value(&summary));
     let mut view = serde_json::json!({
         "id": manifest.id.clone().unwrap_or_else(|| id.to_string()),
         "name": manifest.name,
@@ -175,7 +207,7 @@ pub fn manifest_view(paths: &Paths, id: &str) -> Option<serde_json::Value> {
             .expect("manifest view is an object")
             .insert("agentExtensions".into(), extensions);
     }
-    Some(view)
+    view
 }
 
 #[cfg(test)]
@@ -426,6 +458,35 @@ mod tests {
             view["agentExtensions"]["types"],
             serde_json::json!(["panel"])
         );
+    }
+
+    #[test]
+    fn the_indexed_manifest_view_uses_the_runtime_summary_without_reading_the_file() {
+        let temp = TempDir::with_prefix("svcd-manifest");
+        let paths = installed_for_detail(&temp);
+        let extra = serde_json::json!({
+            "count": 1,
+            "types": ["panel"],
+            "permissions": ["context.read"],
+            "extensions": [{
+                "id": "board",
+                "qualifiedId": "demo/board",
+                "title": "任务板",
+                "type": "panel",
+                "entry": "extensions/index.js",
+                "permissions": ["context.read"]
+            }]
+        });
+        let view = manifest_view_with_agent_extensions(&paths, "demo", Some(extra))
+            .expect("view from index");
+        assert_eq!(view["agentExtensions"]["count"], 1);
+        assert_eq!(
+            view["agentExtensions"]["extensions"][0]["qualifiedId"],
+            "demo/board"
+        );
+        // 不声明扩展的清单即使传入空索引也不多出字段。
+        let plain = manifest_view_with_agent_extensions(&paths, "demo", None).expect("view");
+        assert!(plain.get("agentExtensions").is_none());
     }
 
     #[test]
