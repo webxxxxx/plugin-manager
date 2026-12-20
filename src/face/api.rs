@@ -598,7 +598,19 @@ impl ApiFace {
     /// dialog with its author, license, homepage and size (#447).
     fn plugin_manifest(&self, call: &ApiCall<'_>) -> Response {
         let id = call.param("id");
-        match crate::manage::manifest_view(&self.config.paths, &id) {
+        // 扩展摘要来自运行时已建立的 Service 索引，不在这里重新解析声明文件。
+        let indexed_extensions = match self.rpc(call.budget(), "svc.status", json!({ "id": id })) {
+            Ok(status) => status
+                .get("summary")
+                .and_then(|summary| summary.get("agentExtensions"))
+                .cloned(),
+            Err(_) => None,
+        };
+        match crate::manage::manifest_view_with_agent_extensions(
+            &self.config.paths,
+            &id,
+            indexed_extensions,
+        ) {
             Some(view) => Response::json(200, &view).with_header("Cache-Control", "no-store"),
             None => error_response(
                 404,

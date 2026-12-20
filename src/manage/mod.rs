@@ -15,9 +15,7 @@ pub use check::plugin::*;
 pub use check::report::{inspect_file, verify_host, verify_json};
 pub use check::verify::*;
 #[cfg(feature = "http")]
-pub use model::agent_extensions::{
-    compact_summary as compact_agent_extensions, read_from_version_dir as read_agent_extensions,
-};
+pub use model::agent_extensions::compact_summary as compact_agent_extensions;
 #[cfg(feature = "http")]
 pub use model::backup::*;
 pub(crate) use model::hex::hex_sha256;
