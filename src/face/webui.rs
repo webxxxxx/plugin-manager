@@ -5,12 +5,19 @@
 //! JSON-RPC request to the plugin's stdio channel (see `bridge_request`), and
 //! `uichannel` mirrors the plugin's notifications to SSE/WebSocket clients.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use serde_json::Value;
 
+use crate::server::http::media;
 use crate::wire::message::rpc;
+
+/// 单文件按需 gzip 的内存上限；超过的文本资源继续走零拷贝原文发送，避免
+/// 一次静态请求把大文件整体读进内存。
+pub(crate) const MAX_GZIP_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The page-facing JSON-RPC bridge for `/plugin-ui/{id}/rpc`.
 ///
@@ -150,6 +157,68 @@ pub fn etag(modified: std::time::SystemTime, size: u64) -> String {
     )
 }
 
+/// 同一 URL 的 gzip 表示与原文表示必须有不同的强 ETag，避免条件请求把
+/// 两种编码混用。
+pub(crate) fn etag_encoded(
+    modified: std::time::SystemTime,
+    size: u64,
+    encoding: Option<&str>,
+) -> String {
+    let base = etag(modified, size);
+    match encoding {
+        Some(encoding) if !encoding.is_empty() => {
+            format!("{}-{}\"", base.trim_end_matches('"'), encoding)
+        }
+        _ => base,
+    }
+}
+
+/// 客户端是否接受 gzip。解析 `Accept-Encoding` 的 q 值，显式 `gzip;q=0`
+/// 优先于通配符 `*`；没有该头或全部拒绝时返回 false。
+pub(crate) fn accepts_gzip(headers: &[(String, String)]) -> bool {
+    let mut gzip_q: Option<f32> = None;
+    let mut wildcard_q: Option<f32> = None;
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("accept-encoding") {
+            continue;
+        }
+        for token in value.split(',') {
+            let mut parts = token.split(';');
+            let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            if coding.is_empty() {
+                continue;
+            }
+            let q = parts
+                .find_map(|part| {
+                    let (key, value) = part.trim().split_once('=')?;
+                    key.trim()
+                        .eq_ignore_ascii_case("q")
+                        .then(|| value.trim().parse::<f32>().ok())
+                        .flatten()
+                })
+                .unwrap_or(1.0);
+            match coding.as_str() {
+                "gzip" | "x-gzip" => gzip_q = Some(q),
+                "*" => wildcard_q = Some(q),
+                _ => {}
+            }
+        }
+    }
+    gzip_q.or(wildcard_q).map(|q| q > 0.0).unwrap_or(false)
+}
+
+/// 按扩展名判断是否值得压缩；图片、字体、压缩包等保持原样。
+pub(crate) fn compressible(path: &Path) -> bool {
+    media::for_path(&path.to_string_lossy()).compressible
+}
+
+/// 生成确定性的 gzip 字节（mtime 为 0，不随请求变化）。
+pub(crate) fn gzip_bytes(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(data)?;
+    encoder.finish()
+}
+
 /// Whether an `If-None-Match` header selects the current representation.
 /// Weak validators and comma-separated lists are accepted; `*` matches anything.
 pub fn not_modified(if_none_match: Option<&str>, etag: &str) -> bool {
@@ -199,8 +268,17 @@ pub(crate) fn asset_validators(
     metadata: &std::fs::Metadata,
     if_none_match: Option<&str>,
 ) -> AssetValidators {
+    asset_validators_encoded(metadata, if_none_match, None)
+}
+
+/// 带内容编码的校验器投影：ETag 和 304 判定都基于同一编码。
+pub(crate) fn asset_validators_encoded(
+    metadata: &std::fs::Metadata,
+    if_none_match: Option<&str>,
+    encoding: Option<&str>,
+) -> AssetValidators {
     let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
-    let etag = etag(modified, metadata.len());
+    let etag = etag_encoded(modified, metadata.len(), encoding);
     AssetValidators {
         matches_if_none_match: not_modified(if_none_match, &etag),
         headers: web_headers(&etag),
@@ -279,7 +357,7 @@ pub(crate) fn web_headers(etag: &str) -> Vec<(String, String)> {
     vec![
         ("ETag".to_string(), etag.to_string()),
         ("Cache-Control".to_string(), "no-cache".to_string()),
-        ("Vary".to_string(), "Accept".to_string()),
+        ("Vary".to_string(), "Accept, Accept-Encoding".to_string()),
         ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
         ("Referrer-Policy".to_string(), "no-referrer".to_string()),
     ]
@@ -380,6 +458,23 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
+    fn accept_encoding_gzip_honours_quality_values() {
+        let value = |text: &str| {
+            vec![(
+                "Accept-Encoding".to_string(),
+                text.to_string(),
+            )]
+        };
+        assert!(accepts_gzip(&value("gzip, deflate, br")));
+        assert!(accepts_gzip(&value("gzip;q=0.5")));
+        assert!(accepts_gzip(&value("br, *;q=0.1")));
+        assert!(!accepts_gzip(&value("gzip;q=0")));
+        assert!(!accepts_gzip(&value("gzip;q=0, *;q=1")));
+        assert!(!accepts_gzip(&value("br")));
+        assert!(!accepts_gzip(&[]));
+    }
+
+    #[test]
     fn the_prefix_injection_matches_the_in_memory_one() {
         use std::io::Cursor;
 
@@ -434,7 +529,7 @@ mod tests {
             [
                 ("ETag".to_string(), tag.clone()),
                 ("Cache-Control".to_string(), "no-cache".to_string()),
-                ("Vary".to_string(), "Accept".to_string()),
+                ("Vary".to_string(), "Accept, Accept-Encoding".to_string()),
                 ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
                 ("Referrer-Policy".to_string(), "no-referrer".to_string()),
             ]

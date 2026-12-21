@@ -152,6 +152,72 @@ impl AssetStream {
         head_only: bool,
     ) -> AssetStream {
         let mime = http::content_type(&path.to_string_lossy());
+        let length = metadata.len();
+        let gzip_candidate = length > 0
+            && length <= webui::MAX_GZIP_BYTES
+            && webui::accepts_gzip(headers)
+            && webui::compressible(path);
+        if gzip_candidate {
+            let data = match fs::read(path) {
+                Ok(data) => data,
+                Err(error) => {
+                    return AssetStream::error(500, "internal", &format!("read asset: {}", error))
+                }
+            };
+            let data = if let Some(base) = base {
+                if mime.starts_with("text/html") {
+                    webui::inject_base(&data, base)
+                } else {
+                    data
+                }
+            } else {
+                data
+            };
+            let (encoding, body) = match webui::gzip_bytes(&data) {
+                Ok(compressed) if compressed.len() < data.len() => {
+                    (Some("gzip"), compressed)
+                }
+                Ok(_) => (None, data),
+                Err(error) => {
+                    return AssetStream::error(
+                        500,
+                        "internal",
+                        &format!("compress asset: {}", error),
+                    )
+                }
+            };
+            let validators = webui::asset_validators_encoded(
+                metadata,
+                http::header(headers, "if-none-match"),
+                encoding,
+            );
+            let mut response_headers = validators.headers().to_vec();
+            if let Some(encoding) = encoding {
+                response_headers.push(("Content-Encoding".to_string(), encoding.to_string()));
+            }
+            if validators.matches_if_none_match() {
+                return AssetStream::response(http::response_with_headers(
+                    304,
+                    mime,
+                    &response_headers,
+                    b"",
+                ));
+            }
+            if head_only {
+                return AssetStream::response(http::response_head(
+                    200,
+                    mime,
+                    &response_headers,
+                    body.len() as u64,
+                ));
+            }
+            return AssetStream::response(http::response_with_headers(
+                200,
+                mime,
+                &response_headers,
+                &body,
+            ));
+        }
         let mut file = match fs::File::open(path) {
             Ok(file) => file,
             Err(error) => {
@@ -167,7 +233,6 @@ impl AssetStream {
                 b"",
             ));
         }
-        let length = metadata.len();
         if let Some(base) = base {
             if mime.starts_with("text/html") {
                 // Insert the base tag from a bounded prefix, then send the rest

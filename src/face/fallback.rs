@@ -155,20 +155,41 @@ pub(crate) fn serve_web_file(
     base: &str,
 ) -> Vec<u8> {
     let mime = http::content_type(&path.to_string_lossy());
-    let validators = webui::asset_validators(metadata, request_header(request, "if-none-match"));
-    if validators.matches_if_none_match() {
-        return http::response_with_headers(304, mime, validators.headers(), b"");
-    }
     let data = match fs::read(path) {
         Ok(data) => data,
         Err(cause) => return error(500, "internal", &format!("read UI asset: {}", cause)),
     };
-    let body = if mime.starts_with("text/html") {
+    let data = if mime.starts_with("text/html") {
         webui::inject_base(&data, base)
     } else {
         data
     };
-    http::response_with_headers(200, mime, validators.headers(), &body)
+    let gzip_candidate = !data.is_empty()
+        && data.len() as u64 <= webui::MAX_GZIP_BYTES
+        && webui::accepts_gzip(&request.headers)
+        && webui::compressible(path);
+    let (encoding, body) = if gzip_candidate {
+        match webui::gzip_bytes(&data) {
+            Ok(compressed) if compressed.len() < data.len() => (Some("gzip"), compressed),
+            Ok(_) => (None, data),
+            Err(cause) => return error(500, "internal", &format!("compress UI asset: {}", cause)),
+        }
+    } else {
+        (None, data)
+    };
+    let validators = webui::asset_validators_encoded(
+        metadata,
+        request_header(request, "if-none-match"),
+        encoding,
+    );
+    let mut response_headers = validators.headers().to_vec();
+    if let Some(encoding) = encoding {
+        response_headers.push(("Content-Encoding".to_string(), encoding.to_string()));
+    }
+    if validators.matches_if_none_match() {
+        return http::response_with_headers(304, mime, &response_headers, b"");
+    }
+    http::response_with_headers(200, mime, &response_headers, &body)
 }
 
 fn ui_rpc(config: &Path, request: &HttpRequest, id: &str, auth: AuthKind) -> Vec<u8> {
@@ -363,6 +384,45 @@ mod tests {
         let open = String::from_utf8_lossy(&respond(&open, &request, &lan)).to_string();
         assert!(open.starts_with("HTTP/1.1 200"), "{open}");
         assert!(open.contains("Set-Cookie: svcd_session="), "{open}");
+    }
+
+    #[test]
+    fn the_buffered_asset_path_compresses_when_negotiated() {
+        use std::io::Read;
+
+        let root = crate::platform::test_support::temp_dir().join(format!(
+            "svcd-fallback-gzip-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).expect("temp root");
+        let script = "console.log(1);\n".repeat(120);
+        fs::write(root.join("app.js"), &script).expect("write asset");
+        let (path, metadata) = webui::web_file(&root, "app.js").expect("asset");
+        let request = HttpRequest {
+            method: "GET".into(),
+            path: "/plugin-ui/demo/tok/app.js".into(),
+            version: "HTTP/1.1".into(),
+            headers: vec![("Accept-Encoding".into(), "gzip".into())],
+            body: Vec::new(),
+            peer: "127.0.0.1".parse().expect("peer"),
+        };
+        let response = serve_web_file(&request, &path, &metadata, "/");
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("response head");
+        let head = String::from_utf8_lossy(&response[..split]).to_string();
+        assert!(head.contains("Content-Encoding: gzip"), "{head}");
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(&response[split + 4..])
+            .read_to_end(&mut decoded)
+            .expect("gunzip");
+        assert_eq!(decoded, script.as_bytes());
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The buffered face answers 304 from the same projection the streamed

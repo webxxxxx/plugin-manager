@@ -390,7 +390,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Cache-Control: no-cache\r\n"), "{text}");
-        assert!(text.contains("Vary: Accept\r\n"), "{text}");
+        assert!(text.contains("Vary: Accept, Accept-Encoding\r\n"), "{text}");
         assert!(
             text.contains("<base href=\"/plugin-ui/demo/tok/\">\n"),
             "{text}"
@@ -469,6 +469,77 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gzip_compressible_assets_negotiate_encoding_and_etag() {
+        use std::io::Read;
+
+        let dir = TempDir::new();
+        let script = b"export const answer = 42;\n".repeat(80);
+        fs::write(dir.0.join("app.js"), &script).expect("write asset");
+        let base = "/plugin-ui/demo/tok/";
+        let request_headers = headers(&[("Accept-Encoding", "gzip")]);
+        let (all, reason) = drive(
+            PluginUiStream::asset(&request_headers, "app.js", &assets(&dir), base),
+            4096,
+        );
+        assert_eq!(reason, CloseReason::Completed);
+        let split = all
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("response head");
+        let head = String::from_utf8_lossy(&all[..split]).to_string();
+        let body = &all[split + 4..];
+        assert!(
+            head.lines().any(|line| line.trim() == "Content-Encoding: gzip"),
+            "{head}"
+        );
+        assert!(
+            head.lines()
+                .any(|line| line.trim() == "Vary: Accept, Accept-Encoding"),
+            "{head}"
+        );
+        assert!(
+            head.contains(&format!("Content-Length: {}\r\n", body.len())),
+            "{head}"
+        );
+        assert!(body.len() < script.len());
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(body)
+            .read_to_end(&mut decoded)
+            .expect("gunzip");
+        assert_eq!(decoded, script);
+        let etag = head
+            .lines()
+            .find_map(|line| line.strip_prefix("ETag: "))
+            .expect("etag")
+            .trim()
+            .to_string();
+        assert!(etag.ends_with("-gzip\""), "etag: {etag}");
+        let conditional = headers(&[
+            ("Accept-Encoding", "gzip"),
+            ("If-None-Match", etag.as_str()),
+        ]);
+        let (not_modified, _) = drive(
+            PluginUiStream::asset(&conditional, "app.js", &assets(&dir), base),
+            4096,
+        );
+        assert!(
+            String::from_utf8_lossy(&not_modified)
+                .starts_with("HTTP/1.1 304 Not Modified\r\n"),
+            "{}",
+            String::from_utf8_lossy(&not_modified)
+        );
+
+        let declined = headers(&[("Accept-Encoding", "gzip;q=0")]);
+        let mut handler =
+            PluginUiStream::asset(&declined, "app.js", &assets(&dir), base);
+        let mut out = Vec::new();
+        let step = handler.on_event(StreamEvent::Writable, &mut OutBuffer::new(&mut out, 4096));
+        let text = String::from_utf8_lossy(&out);
+        assert!(matches!(step.action, StreamAction::SendFile(_)));
+        assert!(!text.contains("Content-Encoding"), "{text}");
     }
 
     #[test]
