@@ -612,6 +612,7 @@ JSON，`schema: 1`（唯一版本；旧线的 1/2/3 分级已合并，见 §1.8 
 - TLS 终止、多用户/角色、配置加密、svcd 自升级——v1 不做；要做单开票。
 
 ## 15. 修订记录
+- 2026-12-22（#1158）：回退 #1157——能力 hook 非零退出的失败文本只有退出码与 stdout 前 160 字符（`the hook exited {status}: {stdout}`），**不带 stderr**；stderr 只进 `<id>-hooks.log`。ADR-0013 说 `detail` 不得被上层解析，把插件要用的机读载荷塞进失败文本会逼着消费方去解析它。插件自己的业务失败（逐项报错、参数不合法、打不开文件）要作为**结果**走 stdout（`{"ok":false,…}` + 退出 0），非零退出留给「这次调用没跑成」。
 - 2026-12-05（#612，ADR-0051）：`outputSchema` 语义定为**能力值**（宿主投影后的载荷），不描述 MCP `result` 信封；样例插件补 schema，对象值同时返回 `structuredContent`。
 - 2026-12-05（#609，ADR-0048）：插件清单与服务/flow 定义顶层增加可选 `category`（单个小写 slug，宿主只校验形态、不闭集合）；`flow.targets`、`/api/v1/services` 摘要与插件详情统一投影为「声明值 / 内置 `builtin` / 未声明 `other`」，`flow.targets` 原有的 file/script/url/plugin/flow/core 派生值被替换。
 - 2026-11-30（#379）：`svc ui` 等待启动状态后返回；manifest 增加 `tray {name, command}`，托盘固定打开/退出并追加插件菜单；`svcd.conf` 增加 `close_action`（tray/hide/quit）；快捷方式与插件窗口使用 manifest `icons`。

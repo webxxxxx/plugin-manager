@@ -86,7 +86,9 @@ manifest 格式重编号为唯一的 `schema: 1`，本 ADR 的两条结论随之
 - **`capabilities[].hook`**：一个能力可以由一次短命动作作答（`{path, args?, env?, timeout?}`）。宿主每次
   `tools/call` 起一次该动作：参数写 stdin，stdout 是这次调用的文本结果——与通道那侧 handler 的 stdout
   同形，所以页面 `invoke()` 与 MCP 客户端在两条路径上拿到的形状一致。非零退出、超时、取消都是这次调用
-  的失败，不是服务失败（不标降级）。
+  的失败，不是服务失败（不标降级）。非零退出的失败文本只有退出码与 stdout 的前 160 字符，**不带 stderr**
+  —— stderr 是日志（`<id>-hooks.log`）的，拼进 `detail` 会逼着消费方去解析它（ADR-0013、#1158）；插件
+  自己的业务失败要作为结果走 stdout（`{"ok":false,…}` + 退出 0，plugins README §8.8）。
 - **一个能力只有一种投递方式**：`ready: notify` 的通道对端不许声明 `hook`（通道已经投递了）；没有通道的
   `exec` / `port` 插件必须给**每个**能力声明 `hook`，否则那是一个永远答不上来的工具。
 - 它和 `started` 是同一个形状的两个位置：`started` 是「有一个窗口要跑一次性动作」，钩子能力是「有一次
