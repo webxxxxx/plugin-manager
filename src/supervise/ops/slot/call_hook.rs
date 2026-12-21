@@ -348,15 +348,26 @@ pub(super) fn run(call: &HookCall) -> Result<Value, Failure> {
             }
             hook_result(&call.paths, &output)
         }
-        Ok(status) => Err(implementation(format!(
-            "the hook exited {}{}",
-            status,
-            if output.trim().is_empty() {
+        Ok(status) => {
+            // A hook has one channel for saying why it failed: its stderr (stdout is the
+            // result). Carry it into the failure so the caller sees the reason instead of
+            // only "exit code 1".
+            let stderr_reason = if stderr.trim().is_empty() {
                 String::new()
             } else {
-                format!(": {}", clip(output.trim()))
-            }
-        ))),
+                format!(" (stderr: {})", clip(stderr.trim(), 2000))
+            };
+            Err(implementation(format!(
+                "the hook exited {}{}{}",
+                status,
+                if output.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", clip(output.trim(), 160))
+                },
+                stderr_reason
+            )))
+        }
         Err(Unfinished::Cancelled) => Err(Failure::new(
             Class::Cancelled,
             Retry::Never,
@@ -457,9 +468,9 @@ fn text_result(output: &str) -> Value {
     })
 }
 
-fn clip(text: &str) -> String {
-    let mut clipped: String = text.chars().take(160).collect();
-    if text.chars().count() > 160 {
+fn clip(text: &str, limit: usize) -> String {
+    let mut clipped: String = text.chars().take(limit).collect();
+    if text.chars().count() > limit {
         clipped.push('…');
     }
     clipped
