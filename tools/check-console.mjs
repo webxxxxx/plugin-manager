@@ -927,6 +927,34 @@ const CHECKS = [
     },
   },
   {
+    id: "tool-only-package-opens-without-start",
+    run(page) {
+      // tool-only 包（`modes: ["tool"]`，含带页面的那种）在 `/api/v1/services` 的
+      // `packages` 里，常驻件在 `services` 里：按 id 找得两堆都找；而且它没有进程可
+      // 拉起，不许去 /start（#1156）。
+      const lookup = functionBody(page, "serviceById");
+      if (!lookup.includes("(data.services || []).concat(data.packages || [])")) {
+        throw new Error("serviceById must look in services and packages alike");
+      }
+      const gate = functionBody(page, "isToolOnly");
+      if (!gate.includes("service.toolOnly === true")) {
+        throw new Error("a tool-only package is the one with toolOnly === true");
+      }
+      const ensure = functionBody(page, "ensureStarted");
+      if (!ensure.includes("if (isToolOnly(current)) return true;")) {
+        throw new Error("opening a tool-only package must not try to start it");
+      }
+      const desktop = functionBody(page, "ensurePluginRunning");
+      if (!desktop.includes("if (isToolOnly(current)) return current;")) {
+        throw new Error("the desktop shell must skip start for a tool-only package");
+      }
+      return "tool-only packages are found in packages and open without a start";
+    },
+    mutate(page) {
+      return page.replace("(data.services || []).concat(data.packages || [])", "(data.services || [])");
+    },
+  },
+  {
     id: "settings-booleans-are-switches",
     run(page) {
       if (!page.includes("function settingsSwitch")) {
