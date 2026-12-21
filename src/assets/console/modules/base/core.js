@@ -125,6 +125,7 @@ async function ensureStarted(plugin) {
     return false;
   }
   if (isProcesslessApp(current)) return true;
+  if (isToolOnly(current)) return true;
   // `starting` and `stopping` are transitions, not resting states: wait them
   // out, then decide from the settled state. Starting again while one is in
   // flight would race it.
@@ -231,7 +232,17 @@ function hideDesktopBoot() {
 
 async function serviceById(id) {
   const data = await api('/api/v1/services');
-  return (data.services || []).filter(function (service) { return service.id === id; })[0] || null;
+  // `/api/v1/services` 把包分成两堆：常驻件在 `services`，tool-only 包
+  // （`modes: ["tool"]`，含带页面的那种）在 `packages`。按 id 找就得两堆都找 ——
+  // 只查 `services` 会让列表里看得见的 tool-only 插件一点「打开」就报找不到（#1156）。
+  return (data.services || []).concat(data.packages || [])
+    .filter(function (service) { return service.id === id; })[0] || null;
+}
+
+// tool-only 包没有常驻进程可拉起（宿主回 `it has no service to start`）：
+// 打开它不需要 start / wait，发 ui-token 就行（#1156）。
+function isToolOnly(service) {
+  return Boolean(service) && service.toolOnly === true;
 }
 
 // A stopped plugin is started on demand. `starting` and `stopping` are
@@ -259,6 +270,7 @@ async function ensurePluginRunning(plugin) {
   if (!current) throw new Error('找不到插件 ' + id);
   if (current.hasUI !== true) throw new Error('插件 ' + id + ' 没有界面');
   if (isProcesslessApp(current)) return current;
+  if (isToolOnly(current)) return current;
   if (current.state === 'stopping') {
     setDesktopBoot('正在停止旧实例…');
     const started = Date.now();

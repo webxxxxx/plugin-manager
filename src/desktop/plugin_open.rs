@@ -26,6 +26,9 @@ const POLL: Duration = Duration::from_millis(100);
 struct Services {
     #[serde(default)]
     services: Vec<Service>,
+    /// tool-only 包（`modes: ["tool"]`，含带页面的那种）在 `packages` 里（#1156）。
+    #[serde(default)]
+    packages: Vec<Service>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +38,9 @@ struct Service {
     display_name: Option<String>,
     #[serde(rename = "hasUI", default)]
     has_ui: bool,
+    /// 没有常驻进程可拉起（宿主：`it has no service to start`）：打开它只发 ui-token。
+    #[serde(rename = "toolOnly", default)]
+    tool_only: bool,
     #[serde(default)]
     state: String,
 }
@@ -71,7 +77,8 @@ fn resolve_or_reason(base: &Base, id: &str) -> Result<Open, String> {
     if !service.has_ui {
         return Err(format!("{id} 没有界面"));
     }
-    if service.state != "running" {
+    // tool-only 包没有常驻进程：没得 start，也不用等它变 running（#1156）。
+    if !service.tool_only && service.state != "running" {
         // A stop in flight has to finish before a start can succeed; the console
         // waits the same way.
         if service.state == "stopping" {
@@ -96,7 +103,9 @@ fn service(base: &Base, id: &str) -> Result<Service, String> {
 
 fn services(base: &Base) -> Result<Vec<Service>, String> {
     let list: Services = json(base, "GET", "/api/v1/services")?;
-    Ok(list.services)
+    // `/api/v1/services` 分两堆：常驻件在 `services`，tool-only 包在 `packages` ——
+    // 按 id 找就得两堆都看（#1156）。
+    Ok(list.services.into_iter().chain(list.packages).collect())
 }
 
 fn wait_running(base: &Base, id: &str) -> Result<(), String> {
@@ -267,6 +276,36 @@ mod tests {
         let seen = seen.lock().expect("seen");
         assert!(
             seen[1].starts_with("POST /api/v1/services/plugin-store/start "),
+            "{:?}",
+            seen[1]
+        );
+    }
+
+    /// tool-only 且带页面的包在 `/api/v1/services` 的 `packages` 里（`services` 里没有它），
+    /// 也没有常驻进程可拉起：打开它只发 ui-token，不许去 /start（#1156）。
+    #[test]
+    fn a_tool_only_package_in_packages_opens_without_a_start() {
+        let (base, seen) = serve(vec![
+            reply(
+                200,
+                r#"{"services":[{"id":"plugin-store","hasUI":true,"state":"running"}],"packages":[{"id":"pdf-edit","displayName":"pdf-edit","hasUI":true,"toolOnly":true,"state":"stopped"}]}"#,
+            ),
+            reply(200, r#"{"url":"/plugin-ui/pdf-edit/tok/"}"#),
+        ]);
+
+        let open = resolve(&base, "pdf-edit");
+
+        assert_eq!(
+            open,
+            Open::Ready {
+                url: format!("http://{}/plugin-ui/pdf-edit/tok/", base.addr),
+                title: "pdf-edit".into(),
+            }
+        );
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 2, "只该有读列表 + 发 token 两次请求: {seen:?}");
+        assert!(
+            seen[1].starts_with("POST /api/v1/plugins/pdf-edit/ui-token "),
             "{:?}",
             seen[1]
         );
