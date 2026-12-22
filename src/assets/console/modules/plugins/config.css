@@ -3,6 +3,8 @@
    the dotted path and the schema constraints go into the `?` tip, which
    leaves the row itself a label on the left and a control on the right. */
 .config-sections { display:flex; flex-direction:column; gap:16px; }
+/* 弹框底部的格式/字段数只是辅助信息，弱于状态文字与操作按钮。 */
+.config-meta { font-size:11.5px; color:#7d8797; }
 .config-section-title { display:flex; align-items:center; gap:7px; margin:0 2px 7px; font-size:12px; font-weight:700; color:#4a5564; letter-spacing:.02em; }
 .config-section-desc { margin:-3px 2px 8px; color:var(--muted); font-size:12px; line-height:1.55; }
 /* A titled section is one group: the caption, its cards and the add button
