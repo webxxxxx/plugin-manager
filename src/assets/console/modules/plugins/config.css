@@ -23,6 +23,9 @@
 .config-field-name { font-size:13px; font-weight:600; color:#26303c; overflow-wrap:anywhere; }
 .config-field-body { min-width:0; }
 .config-subhead { padding:11px 16px 3px; font-size:12px; font-weight:700; color:#4a5564; background:#fafbfe; border-top:1px solid var(--line-soft); }
+/* 嵌套对象数组也要露出字段名与说明，否则卡片里只剩一个「添加一项」按钮。 */
+.config-array-subhead { display:flex; align-items:center; gap:6px; padding-bottom:5px; }
+.config-array-desc { margin:5px 16px 0; color:var(--muted); font-size:12px; line-height:1.55; }
 .config-required { color:var(--danger); }
 .config-field-desc { margin:6px 0 0; color:var(--muted); font-size:12px; line-height:1.55; }
 .config-control { display:flex; flex-direction:column; gap:6px; min-width:0; }

@@ -2722,6 +2722,24 @@ const CHECKS = [
     },
   },
   {
+    id: "nested-array-keeps-its-title",
+    run(page) {
+      const body = functionBody(page, "configArrayBlock");
+      if (!body.includes("config-array-subhead") || !body.includes("config-array-desc")) {
+        throw new Error(
+          "a nested object array must render its field title and description above the add button",
+        );
+      }
+      return "nested object arrays keep their field title and description";
+    },
+    mutate(page) {
+      return page.replace(
+        "note.className = 'config-array-desc';",
+        "note.className = 'config-array-note';",
+      );
+    },
+  },
+  {
     id: "config-form-drops-the-runbook",
     run(page) {
       for (const stale of [
