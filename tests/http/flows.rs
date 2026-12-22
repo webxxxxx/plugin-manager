@@ -86,6 +86,20 @@ fn big_value() -> Value {
     json!({"text": "x".repeat(BIG_CHARS)})
 }
 
+fn small_value_flow(id: &str) -> Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "small", "kind": "value", "out": {"text": "ok"}}],
+            "edges": []
+        }
+    })
+}
+
 fn blob_digest(row: &Value) -> String {
     let id = row["blob"]["id"].as_str().expect("blob id");
     id.strip_prefix("sha256:").expect("sha256 ref").to_string()
@@ -1404,6 +1418,145 @@ fn a_run_blob_download_honours_a_single_byte_range() {
     let other_unit = blob_download(&address, &run, &digest, Some("items=0-1"));
     assert_eq!(other_unit.status, 200);
     assert_eq!(other_unit.body, expected);
+}
+
+/// #1164：完整 GET 在客户端接受 gzip 时压缩；拒绝 gzip 或带 Range 的请求
+/// 保持原文，Range 的字节偏移与 Content-Range 始终按原文表示计算。
+#[test]
+fn a_run_blob_download_compresses_negotiated_full_responses() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    put_big_flow(&address);
+    let run = start_big(&address);
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    let digest = blob_digest(&finished["nodes"]["big"]);
+    let expected = serde_json::to_vec(&big_value()).expect("blob bytes");
+    let path = format!("/api/v1/runs/{run}/blobs/{digest}");
+
+    let compressed = raw_request_with(
+        &address,
+        "GET",
+        &path,
+        "",
+        b"",
+        &[("Accept-Encoding", "gzip")],
+    );
+    assert_eq!(compressed.status, 200);
+    assert_eq!(raw_header(&compressed, "content-encoding"), Some("gzip"));
+    assert_eq!(
+        raw_header_values(&compressed, "vary"),
+        vec!["Accept-Encoding"]
+    );
+    assert!(raw_header(&compressed, "accept-ranges").is_none());
+    assert!(raw_header(&compressed, "content-range").is_none());
+    let length = raw_header(&compressed, "content-length")
+        .and_then(|value| value.parse::<u64>().ok())
+        .expect("compressed content-length");
+    assert_eq!(length, compressed.body.len() as u64);
+    assert!(
+        length < expected.len() as u64,
+        "压缩后应比原文小: {length} >= {}",
+        expected.len()
+    );
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(&compressed.body[..])
+        .read_to_end(&mut decoded)
+        .expect("gunzip blob");
+    assert_eq!(decoded, expected);
+
+    let declined = raw_request_with(
+        &address,
+        "GET",
+        &path,
+        "",
+        b"",
+        &[("Accept-Encoding", "gzip;q=0")],
+    );
+    assert_eq!(declined.status, 200);
+    assert!(raw_header(&declined, "content-encoding").is_none());
+    assert_eq!(raw_header(&declined, "accept-ranges"), Some("bytes"));
+    assert_eq!(declined.body, expected);
+
+    let ranged = raw_request_with(
+        &address,
+        "GET",
+        &path,
+        "",
+        b"",
+        &[("Accept-Encoding", "gzip"), ("Range", "bytes=100-199")],
+    );
+    assert_eq!(ranged.status, 206);
+    assert!(raw_header(&ranged, "content-encoding").is_none());
+    assert_eq!(
+        raw_header(&ranged, "content-range"),
+        Some(format!("bytes 100-199/{}", expected.len()).as_str())
+    );
+    assert_eq!(ranged.body, &expected[100..200]);
+
+    let unsatisfiable = format!("bytes={}-", expected.len());
+    let refused = raw_request_with(
+        &address,
+        "GET",
+        &path,
+        "",
+        b"",
+        &[("Accept-Encoding", "gzip"), ("Range", unsatisfiable.as_str())],
+    );
+    assert_eq!(refused.status, 416);
+    assert!(raw_header(&refused, "content-encoding").is_none());
+    assert_eq!(
+        raw_header(&refused, "content-range"),
+        Some(format!("bytes */{}", expected.len()).as_str())
+    );
+    assert_eq!(
+        json_body(&refused)["error"]["code"],
+        json!("range_not_satisfiable")
+    );
+}
+
+/// #1164：压缩后不比原文小时回退原文；用 `flow_output_inline_bytes = 0`
+/// 让一个很小的输出也走 blob，gzip 头与尾会使压缩结果反而更大。
+#[test]
+fn a_run_blob_download_falls_back_when_gzip_is_not_smaller() {
+    let mut sandbox = Sandbox::new();
+    sandbox.allow_insecure_install_with("flow_output_inline_bytes = 0\n");
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    assert_eq!(
+        put_definition(&address, "small", &small_value_flow("small"), None).status,
+        200
+    );
+    let started = start_run(&address, "small", json!({}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_for_run(&sandbox, &address, &run, "succeeded");
+    let digest = blob_digest(&finished["nodes"]["small"]);
+    let expected = serde_json::to_vec(&small_value_flow("small")["graph"]["nodes"][0]["out"])
+        .expect("blob bytes");
+    assert_eq!(expected, br#"{"text":"ok"}"#);
+    let path = format!("/api/v1/runs/{run}/blobs/{digest}");
+
+    let response = raw_request_with(
+        &address,
+        "GET",
+        &path,
+        "",
+        b"",
+        &[("Accept-Encoding", "gzip")],
+    );
+    assert_eq!(response.status, 200);
+    assert!(raw_header(&response, "content-encoding").is_none());
+    assert_eq!(raw_header(&response, "accept-ranges"), Some("bytes"));
+    assert_eq!(
+        raw_header_values(&response, "vary"),
+        vec!["Accept-Encoding"]
+    );
+    assert_eq!(
+        raw_header(&response, "content-length").and_then(|value| value.parse::<u64>().ok()),
+        Some(expected.len() as u64)
+    );
+    assert_eq!(response.body, expected);
 }
 
 /// #798：删除/清空 run 时连同 `<run>/blobs/` 一起删，blob 不跨 run 回收。
