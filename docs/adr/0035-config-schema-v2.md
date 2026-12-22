@@ -20,7 +20,8 @@ Accepted（2026-11-29）。实现 #358；取代 ADR-0034 里「v1 是一个扁�
   `minItems`/`maxItems`（数组）、`default`（标量或标量数组，不物化）。`required` 与
   `minItems` 正交：元素的必填只在元素存在时判断。
 - **复用**：顶层 `definitions` + 字段上的 `ref`（短名或 `#/definitions/<name>`）；只允许 DAG，
-  环在解析时报错。引用点不能再叠 `type`/`default`，避免出现第三种合并规则。
+  环在解析时报错。引用点不能再叠 `type`/`default`，避免出现第三种合并规则。`ref` 只替换该节点，
+  不额外占一层嵌套；同一 definition 在不同深度引用时分别按该处实际深度做深度与格式校验。
 - **格式能力在解析期校验**：json/toml/yaml 支持 object/array（YAML 用 `- ` 块序列）；ini 只允许
   一层 `[section]`；text 只允许标量。不支持的形状直接拒绝，不等到运行时猜。
 - **v1 仍可读**：扁平点路径机械归一化成树（`a.b` → object，`a.0.b` → 对象数组，下标必须连续、

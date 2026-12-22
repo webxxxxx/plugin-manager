@@ -2,6 +2,8 @@
 //! 按配置格式的能力校验。
 //!
 //! v2 的 `key` 是单段名，嵌套由结构表达；v1 的扁平点路径仍由旧解析器处理。
+//! `ref` 只做复用替换，不额外占一层嵌套；同一 definition 在不同深度引用时
+//! 按该处实际深度校验。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,7 +94,9 @@ pub(super) fn parse(
 
 struct Resolver<'a> {
     defs: &'a Map<String, Value>,
-    cache: BTreeMap<String, ConfigField>,
+    /// 定义编译结果按 (名称, 实际引用深度) 缓存；INI 的格式限制与
+    /// `MAX_DEPTH` 都依赖引用点深度，不能只按名称缓存。
+    cache: BTreeMap<(String, usize), ConfigField>,
     stack: Vec<String>,
     format: ConfigFormat,
 }
@@ -153,18 +157,20 @@ impl Resolver<'_> {
         if !self.defs.contains_key(name) {
             return Err(format!("{context}.ref names an unknown definition: {name}"));
         }
-        if let Some(node) = self.cache.get(name) {
+        let cache_key = (name.to_string(), depth);
+        if let Some(node) = self.cache.get(&cache_key) {
             return Ok(node.clone());
         }
         if self.stack.iter().any(|seen| seen == name) {
             return Err(format!("{context}.ref forms a cycle through {name}"));
         }
         self.stack.push(name.to_string());
+        // 定义体取代引用节点本身，因此从引用点的同一深度开始算。
         let result = node_object(&self.defs[name], &format!("definitions.{name}"))
-            .and_then(|object| self.build(object, &format!("definitions.{name}"), depth + 1));
+            .and_then(|object| self.build(object, &format!("definitions.{name}"), depth));
         self.stack.pop();
         let node = result?;
-        self.cache.insert(name.to_string(), node.clone());
+        self.cache.insert(cache_key, node.clone());
         Ok(node)
     }
 
@@ -544,6 +550,97 @@ mod tests {
         }))
         .expect_err("combined");
         assert!(combined.contains("cannot be combined"), "{combined}");
+    }
+
+    #[test]
+    fn refs_do_not_consume_nesting_depth() {
+        let schema = parse(json!({
+            "schema": 2,
+            "format": "json",
+            "definitions": {
+                "Leaf": {
+                    "type": "object",
+                    "fields": [{"key": "value", "type": "string"}]
+                }
+            },
+            "fields": [{
+                "key": "a", "type": "array",
+                "items": {
+                    "type": "array", "items": {
+                        "type": "array", "items": {
+                            "type": "array", "items": {
+                                "type": "array", "items": {
+                                    "type": "array", "items": {
+                                        "type": "array", "items": {"ref": "Leaf"}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }]
+        }))
+        .expect("ref 不额外占一层深度");
+        assert_eq!(schema.fields[0].kind, FieldType::Array);
+    }
+
+    #[test]
+    fn definition_depth_is_checked_at_each_reference_depth() {
+        let mut nested = json!({"type": "string"});
+        for _ in 0..6 {
+            nested = json!({"type": "array", "items": nested});
+        }
+        let definitions = json!({
+            "Deep": {
+                "type": "object",
+                "fields": [{
+                    "key": "chain",
+                    "type": "array",
+                    "items": nested
+                }]
+            }
+        });
+        parse(json!({
+            "schema": 2,
+            "format": "json",
+            "definitions": definitions,
+            "fields": [{"key": "shallow", "ref": "Deep"}]
+        }))
+        .expect("定义在浅层引用时合法");
+
+        let error = parse(json!({
+            "schema": 2,
+            "format": "json",
+            "definitions": definitions,
+            "fields": [
+                {"key": "shallow", "ref": "Deep"},
+                {"key": "outer", "type": "array", "items": {"ref": "Deep"}}
+            ]
+        }))
+        .expect_err("同一 definition 在更深层引用时必须按该处深度校验");
+        assert!(error.contains("nesting is deeper than 8"), "{error}");
+    }
+
+    #[test]
+    fn definitions_keep_format_rules_at_reference_depth() {
+        let error = parse(json!({
+            "schema": 2,
+            "format": "ini",
+            "definitions": {
+                "Section": {
+                    "type": "object",
+                    "fields": [{"key": "value", "type": "string"}]
+                }
+            },
+            "fields": [
+                {"key": "root", "ref": "Section"},
+                {"key": "outer", "type": "object", "fields": [
+                    {"key": "inner", "ref": "Section"}
+                ]}
+            ]
+        }))
+        .expect_err("嵌套 section 里的 ref 也必须按深度拒绝");
+        assert!(error.contains("at most one [section]"), "{error}");
     }
 
     #[test]
