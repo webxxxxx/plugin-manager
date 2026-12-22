@@ -78,18 +78,13 @@ impl AssetStream {
     }
 
     /// 内容寻址的输出 blob（#798）：固定 `application/json`、`no-store`，
-    /// 不走条件 GET；默认整份响应交给 `SendFile`。
+    /// 不走条件 GET；整份响应交给 `SendFile`，不把大对象读进内存。
     ///
-    /// 客户端接受 gzip 时，不超过 `MAX_GZIP_BYTES` 的完整 GET 会被整份读入
-    /// 压缩；压缩后不比原文小或超过上限则继续 `SendFile`（#1164）。Range 始终
-    /// 按原文表示协商，206/416 不压缩，避免偏移与 `Content-Range` 对不上。
-    /// 响应带 `Vary: Accept-Encoding`；压缩响应不再声明 `Accept-Ranges`。
-    ///
-    /// `Range`（#864）：命中单段时回 206 + `Content-Range`，只把 `[start, end]`
-    /// 交给 `SendFile`（按偏移 seek，不读整份文件）；不带 `Range` 或 range-unit
-    /// 不是 `bytes` 时仍是 200 全量；越界（`start` 或 `end` 大于等于总长）、
-    /// `start > end`、多段与 `bytes=` 后语法非法回 416 +
-    /// `Content-Range: bytes */total`。
+    /// `range` 是请求的 `Range` 头（#864）：命中单段时回 206 + `Content-Range`，
+    /// 只把 `[start, end]` 交给 `SendFile`（按偏移 seek，不读整份文件）；不带
+    /// `Range` 或 range-unit 不是 `bytes` 时仍是 200 全量；越界（`start` 或
+    /// `end` 大于等于总长）、`start > end`、多段与 `bytes=` 后语法非法回
+    /// 416 + `Content-Range: bytes */total`。
     ///
     /// `end` 越界**不**按 RFC 截到 `total - 1`：这里的取舍与静态下载
     /// （`face::blob`）不同（#886）。blob 是内容寻址的产物，客户端拿 Range
@@ -99,7 +94,7 @@ impl AssetStream {
     pub(crate) fn json_blob(
         path: &Path,
         metadata: &fs::Metadata,
-        request_headers: &[(String, String)],
+        range: Option<&str>,
     ) -> AssetStream {
         let total = metadata.len();
         let file = match fs::File::open(path) {
@@ -110,17 +105,15 @@ impl AssetStream {
         };
         let mut headers = vec![
             ("Cache-Control".to_string(), "no-store".to_string()),
-            ("Vary".to_string(), "Accept-Encoding".to_string()),
+            ("Accept-Ranges".to_string(), "bytes".to_string()),
         ];
-        let range_value = http::header(request_headers, "range");
-        let (status, start, length) = match range_value
+        let (status, start, length) = match range
             .map(|value| parse_range(value, total))
             .unwrap_or(RangeRequest::Full)
         {
             RangeRequest::Full => (200, 0, total),
             RangeRequest::Partial { start, end } => (206, start, end - start + 1),
             RangeRequest::Unsatisfiable => {
-                headers.push(("Accept-Ranges".to_string(), "bytes".to_string()));
                 headers.push(("Content-Range".to_string(), format!("bytes */{total}")));
                 return AssetStream::response(http::json_error_with_headers(
                     416,
@@ -130,43 +123,6 @@ impl AssetStream {
                 ));
             }
         };
-        if status == 200
-            && range_value.is_none()
-            && total > 0
-            && total <= webui::MAX_GZIP_BYTES
-            && webui::accepts_gzip(request_headers)
-        {
-            let data = match fs::read(path) {
-                Ok(data) => data,
-                Err(error) => {
-                    return AssetStream::error(
-                        500,
-                        "internal",
-                        &format!("read output blob: {error}"),
-                    )
-                }
-            };
-            match webui::gzip_bytes(&data) {
-                Ok(compressed) if compressed.len() < data.len() => {
-                    headers.push(("Content-Encoding".to_string(), "gzip".to_string()));
-                    return AssetStream::response(http::response_with_headers(
-                        200,
-                        "application/json",
-                        &headers,
-                        &compressed,
-                    ));
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    return AssetStream::error(
-                        500,
-                        "internal",
-                        &format!("compress output blob: {error}"),
-                    )
-                }
-            }
-        }
-        headers.push(("Accept-Ranges".to_string(), "bytes".to_string()));
         if status == 206 {
             headers.push((
                 "Content-Range".to_string(),
