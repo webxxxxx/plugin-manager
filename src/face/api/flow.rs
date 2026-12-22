@@ -476,15 +476,18 @@ impl ApiFace {
     /// 读 `<flow-runs-dir>/<run>/blobs/<hex>`，**不走控制帧**，所以大输出不受
     /// 本机管理帧限制。run id 与 digest 都先校验，路径穿越回 400。
     ///
-    /// 响应走 `SendFile` 流式发送、不整块读入；`Range` 命中单段回 206 + `Content-Range`，越界/多段 416（#864）。
+    /// 响应走 `SendFile` 流式发送、不整块读入；客户端接受 gzip 时完整 GET
+    /// 返回压缩后的 JSON（#1164）。`Range` 命中单段回 206 + `Content-Range`，
+    /// 越界/多段 416（#864）；Range 始终按原文表示计算字节偏移。
     pub(super) fn flow_run_blob(&self, call: &ApiCall<'_>) -> Exchange {
         use crate::flow::journal::Error as JournalError;
         let store = support::run_journal_store(&self.config);
         match store.blob_file(&call.param("id"), &call.param("digest")) {
-            Ok((path, metadata)) => {
-                let range = call.header("range");
-                Exchange::Stream(Box::new(AssetStream::json_blob(&path, &metadata, range)))
-            }
+            Ok((path, metadata)) => Exchange::Stream(Box::new(AssetStream::json_blob(
+                &path,
+                &metadata,
+                call.headers(),
+            ))),
             // streamed 路由的应答也必须是 stream（server 的 exchange 契约），
             // 错误因此走同一个 AssetStream 的 JSON 错误体。
             Err(error @ (JournalError::InvalidRunId(_) | JournalError::InvalidBlobId(_))) => {

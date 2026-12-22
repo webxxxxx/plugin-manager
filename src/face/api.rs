@@ -100,6 +100,11 @@ impl<'a> ApiCall<'a> {
             .map(|(_, value)| value.as_str())
     }
 
+    /// 全部请求头，供需要按多个头做内容协商的 handler 使用。
+    pub(crate) fn headers(&self) -> &'a [(String, String)] {
+        &self.request.headers
+    }
+
     pub(crate) fn budget(&self) -> &CallBudget {
         &self.budget
     }

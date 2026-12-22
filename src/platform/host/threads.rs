@@ -21,9 +21,10 @@ pub(crate) fn io_stack(limits: &crate::platform::limits::Limits) -> usize {
 }
 
 /// Streaming package/asset handlers need more headroom than a plain I/O loop:
-/// they parse tar/JSON and write through the HTTP layer. Keep a floor even in
-/// the low profile, where `request_stack` can be 128 KiB.
+/// they parse tar/JSON, write through the HTTP layer, and may gzip a response
+/// (the deflate encoder needs a few hundred KiB of stack in debug builds). Keep
+/// a floor even in the low profile, where `request_stack` can be 128 KiB.
 #[cfg(any(unix, feature = "http"))]
 pub(crate) fn transfer_stack(limits: &crate::platform::limits::Limits) -> usize {
-    request_stack(limits).max(256 * 1024)
+    request_stack(limits).max(512 * 1024)
 }
