@@ -225,7 +225,33 @@ fn ui_rpc(config: &Path, request: &HttpRequest, id: &str, auth: AuthKind) -> Vec
             Err(cause) => rpc::err(client_id, -32603, &format!("svcd unreachable: {}", cause)),
         },
     };
-    http::response(200, "application/json", rpc::to_line(&response).as_bytes())
+    rpc_http_response(request, &response)
+}
+
+/// Plugin UI RPC 响应编码：大响应按 `Accept-Encoding` 做 gzip；浏览器 fetch
+/// 会自动解码 Content-Encoding，无该头或压缩后不更小时保持原文。
+fn rpc_http_response(request: &HttpRequest, response: &rpc::Response) -> Vec<u8> {
+    const GZIP_MIN_BYTES: usize = 4 * 1024;
+    let body = rpc::to_line(response).into_bytes();
+    let should_gzip =
+        body.len() >= GZIP_MIN_BYTES && webui::accepts_gzip(&request.headers);
+    if should_gzip {
+        if let Ok(compressed) = webui::gzip_bytes(&body) {
+            if compressed.len() < body.len() {
+                let headers = [
+                    ("Content-Encoding".to_string(), "gzip".to_string()),
+                    ("Vary".to_string(), "Accept-Encoding".to_string()),
+                ];
+                return http::response_with_headers(
+                    200,
+                    "application/json",
+                    &headers,
+                    &compressed,
+                );
+            }
+        }
+    }
+    http::response(200, "application/json", &body)
 }
 
 /// Browsers send `Origin` on cross-origin (and same-origin POST) requests. A
@@ -465,5 +491,60 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plugin_ui_rpc_gzip_compresses_only_large_negotiated_responses() {
+        use std::io::Read;
+
+        let rpc_request = |accept: Option<&str>| HttpRequest {
+            method: "POST".into(),
+            path: "/plugin-ui/demo/tok/rpc".into(),
+            version: "HTTP/1.1".into(),
+            headers: accept
+                .map(|value| vec![("Accept-Encoding".to_string(), value.to_string())])
+                .unwrap_or_default(),
+            body: Vec::new(),
+            peer: "127.0.0.1".parse().expect("peer"),
+        };
+        let response = rpc::ok(Some(json!(7)), json!({"text": "x".repeat(64 * 1024)}));
+        let expected = rpc::to_line(&response);
+
+        let raw = rpc_http_response(&rpc_request(None), &response);
+        let split = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("response head");
+        let head = String::from_utf8_lossy(&raw[..split]);
+        assert!(!head.contains("Content-Encoding"), "{head}");
+        assert_eq!(&raw[split + 4..], expected.as_bytes());
+
+        let gzip = rpc_http_response(&rpc_request(Some("gzip, deflate")), &response);
+        let split = gzip
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("response head");
+        let head = String::from_utf8_lossy(&gzip[..split]);
+        assert!(head.contains("Content-Encoding: gzip"), "{head}");
+        assert!(head.contains("Vary: Accept-Encoding"), "{head}");
+        assert!(gzip.len() < raw.len());
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&gzip[split + 4..])
+            .read_to_string(&mut decoded)
+            .expect("gunzip");
+        assert_eq!(decoded, expected);
+
+        let denied = rpc_http_response(&rpc_request(Some("gzip;q=0")), &response);
+        let denied = String::from_utf8_lossy(&denied[..denied
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("response head")])
+            .to_string();
+        assert!(!denied.contains("Content-Encoding"), "{denied}");
+
+        let small = rpc::ok(Some(json!(8)), json!({"ok": true}));
+        let small = rpc_http_response(&rpc_request(Some("gzip")), &small);
+        let small = String::from_utf8_lossy(&small).to_string();
+        assert!(!small.contains("Content-Encoding"), "{small}");
     }
 }
