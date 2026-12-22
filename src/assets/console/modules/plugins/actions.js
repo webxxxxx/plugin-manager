@@ -978,6 +978,24 @@ function configArrayBlock(container, field, path, arrayPaths, readers, state, re
   add.className = 'config-add';
   list.appendChild(add);
   if (inline) {
+    const head = document.createElement('div');
+    head.className = 'config-subhead config-array-subhead';
+    const name = document.createElement('span');
+    name.className = 'config-field-name';
+    name.textContent = field.label || field.key;
+    head.appendChild(name);
+    const count = document.createElement('span');
+    count.className = 'config-count';
+    count.textContent = elements.length + ' 项';
+    head.appendChild(count);
+    head.appendChild(configHelp(field, path));
+    container.appendChild(head);
+    if (field.description) {
+      const note = document.createElement('p');
+      note.className = 'config-array-desc';
+      note.textContent = field.description;
+      container.appendChild(note);
+    }
     list.className += ' config-array-inline';
     container.appendChild(list);
     return;
