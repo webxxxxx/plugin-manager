@@ -7354,6 +7354,55 @@ const CHECKS = [
     },
   },
   {
+    id: "plugin-tool-only-badge",
+    run(page) {
+      const badge = cssRule(page, ".plugin-tool-badge");
+      if (!badge) throw new Error("the tool-only badge rule is missing");
+      for (const needle of [
+        "position:absolute",
+        "right:-2px",
+        "bottom:-2px",
+        "width:15px",
+        "height:15px",
+        "border-radius:50%",
+        "background:var(--brand)",
+        "border:2px solid var(--bg)",
+        "pointer-events:none",
+      ]) {
+        if (!badge.includes(needle)) {
+          throw new Error("the tool-only badge lost " + needle);
+        }
+      }
+      const icon = cssRule(page, ".plugin-tool-badge svg");
+      if (!icon || !/width:\s*9px/.test(icon) || !/height:\s*9px/.test(icon)) {
+        throw new Error("the tool-only lightning icon must be 9px");
+      }
+      const render = functionBody(page, "renderInstalled");
+      if (!render.includes("const toolOnly = plugin.toolOnly === true;")) {
+        throw new Error("the tool-only badge is not gated on plugin.toolOnly");
+      }
+      if (!render.includes("plugin-tool-badge")) {
+        throw new Error("the installed plugin row never renders the tool-only badge");
+      }
+      if (!render.includes("PLUGIN_TOOL_ONLY_BADGE_ICON")) {
+        throw new Error("the tool-only badge does not use the lightning icon");
+      }
+      if (render.includes("mode-tag") || /textContent\s*=\s*'一次性'/.test(render)) {
+        throw new Error("the visible one-shot text must not come back");
+      }
+      if (!render.includes("一次性插件：每次调用起一个短命进程；没有常驻服务")) {
+        throw new Error("the tooltip no longer explains the one-shot badge");
+      }
+      return "a tool-only plugin gets the 15px lightning badge at the icon's lower right without visible text";
+    },
+    mutate(page) {
+      return page.replace(
+        "toolBadge.className = 'plugin-tool-badge';",
+        "toolBadge.className = 'mode-tag';",
+      );
+    },
+  },
+  {
     id: "agent-extension-detail-readonly",
     run(page) {
       const section = functionBody(page, "catalogAgentExtensions");

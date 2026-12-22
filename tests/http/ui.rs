@@ -394,6 +394,13 @@ fn serves_the_embedded_console() {
             && html.contains("where.title='安装位置：'+plugin.installDir"),
         "the plugin list shows the id and its root number, with the path in the tip"
     );
+    // 一次性（tool-only）包在图标右下角显示闪电角标，不再在 id 后显示“一次性”文字。
+    assert!(
+        html.contains("plugin-tool-badge")
+            && html.contains("PLUGIN_TOOL_ONLY_BADGE_ICON")
+            && !html.contains("mode-tag"),
+        "a tool-only plugin uses the corner lightning badge instead of a visible text tag"
+    );
     // Regression guards for the settings form: false spellings are "关", an
     // untouched password is not a mismatch, and a restart that expires the
     // session stops the poll instead of producing a stream of 401s.

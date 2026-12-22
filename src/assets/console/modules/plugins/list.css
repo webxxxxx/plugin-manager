@@ -18,6 +18,11 @@
    9px 白色拼图；仅声明扩展时出现，不表示扩展已启用。 */
 .plugin-agent-ext-badge { position:absolute; right:-2px; bottom:-2px; width:15px; height:15px; box-sizing:border-box; border-radius:50%; background:var(--brand); border:2px solid var(--bg); color:#fff; display:grid; place-items:center; pointer-events:none; box-shadow:0 1px 2px rgba(16,24,40,.18); }
 .plugin-agent-ext-badge svg { width:9px; height:9px; display:block; }
+/* 一次性（tool-only）插件角标：与 Agent 扩展角标同位置同尺寸，闪电表示每次调用起短命进程。 */
+.plugin-tool-badge { position:absolute; right:-2px; bottom:-2px; width:15px; height:15px; box-sizing:border-box; border-radius:50%; background:var(--brand); border:2px solid var(--bg); color:#fff; display:grid; place-items:center; pointer-events:none; box-shadow:0 1px 2px rgba(16,24,40,.18); }
+.plugin-tool-badge svg { width:9px; height:9px; display:block; }
+/* 同一插件同时带两类角标时左右错开，避免互相覆盖。 */
+.plugin-mark-button .plugin-agent-ext-badge + .plugin-tool-badge { right:auto; left:-2px; }
 .plugin-mark-button:hover:not(:disabled) { background:transparent; border-color:transparent; }
 .plugin-mark-button:not(:disabled):hover .plugin-mark { box-shadow:0 0 0 3px rgba(47,111,237,.16); }
 .plugin-mark-button:disabled { opacity:1; cursor:default; }
@@ -64,7 +69,6 @@ label.check input { margin:0; }
 .tablewrap table { min-width:720px; }
 .install-root { display:flex; align-items:center; gap:5px; font-family:var(--mono); font-size:11.5px; line-height:1.4; color:var(--muted); overflow-wrap:anywhere; }
 .root-index { font-family:inherit; font-size:10px; line-height:14px; min-width:14px; padding:0 3px; text-align:center; border-radius:4px; background:#eef2f8; color:#66717f; }
-.mode-tag { font-family:inherit; font-size:10px; line-height:14px; padding:0 5px; border-radius:4px; background:var(--brand-soft); color:var(--brand); border:1px solid #d3e2ff; white-space:nowrap; }
 .empty { flex:1 1 auto; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:56px 24px 60px; text-align:center; }
 .empty.hidden { display:none; }
 .empty-art { display:grid; place-items:center; width:46px; height:46px; margin:0 auto 12px; border:1px dashed #cbd5e3; border-radius:14px; color:#9aa8bc; font-size:24px; font-weight:300; line-height:1; }

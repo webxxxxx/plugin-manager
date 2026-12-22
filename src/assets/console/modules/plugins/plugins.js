@@ -221,11 +221,16 @@ function renderInstalled(plugins) {
       : null;
     const extensionTip = agentExtensions ? agentExtensionTooltip(agentExtensions) : '';
     const extensionCount = agentExtensions ? agentExtensions.count : 0;
-    const accessibleLabel = extensionCount
-      ? target.label + '，包含 ' + extensionCount + ' 个 Agent 扩展'
-      : target.label;
+    const toolOnly = plugin.toolOnly === true;
+    const toolTip = toolOnly
+      ? '一次性插件：每次调用起一个短命进程；没有常驻服务'
+      : '';
+    const detailTips = [extensionTip, toolTip].filter(Boolean).join('\n');
+    const accessibleLabel = target.label +
+      (extensionCount ? '，包含 ' + extensionCount + ' 个 Agent 扩展' : '') +
+      (toolOnly ? '，一次性插件' : '');
     tile.disabled = !target.entry;
-    tile.title = extensionTip ? target.title + '\n' + extensionTip : target.title;
+    tile.title = detailTips ? target.title + '\n' + detailTips : target.title;
     tile.setAttribute('aria-label', accessibleLabel);
     if (target.entry) tile.setAttribute('aria-haspopup', 'dialog');
     tile.onclick = function () { openPluginEntry(plugin); };
@@ -249,6 +254,15 @@ function renderInstalled(plugins) {
       extBadge.innerHTML = PLUGIN_AGENT_EXT_BADGE_ICON;
       tile.appendChild(extBadge);
     }
+    // 一次性（tool-only）插件用图标角标表示每次调用起一个短命进程；
+    // 说明留在 tooltip 与无障碍标签里，不再在 id 后显示“一次性”文字。
+    if (toolOnly) {
+      const toolBadge = document.createElement('span');
+      toolBadge.className = 'plugin-tool-badge';
+      toolBadge.setAttribute('aria-hidden', 'true');
+      toolBadge.innerHTML = PLUGIN_TOOL_ONLY_BADGE_ICON;
+      tile.appendChild(toolBadge);
+    }
     cell.appendChild(tile);
 
     const main = document.createElement('div');
@@ -260,7 +274,7 @@ function renderInstalled(plugins) {
     strong.className = 'plugin-name' + (target.entry ? ' plugin-name-link' : '');
     if (target.entry) {
       strong.type = 'button';
-      strong.title = extensionTip ? target.title + '\n' + extensionTip : target.title;
+      strong.title = detailTips ? target.title + '\n' + detailTips : target.title;
       strong.setAttribute('aria-label', accessibleLabel);
       strong.setAttribute('aria-haspopup', 'dialog');
       strong.onclick = function () { openPluginEntry(plugin); };
@@ -296,13 +310,6 @@ function renderInstalled(plugins) {
     badge.textContent = plugin.installRootIndex ? String(plugin.installRootIndex) : '';
     badge.hidden = !plugin.installRootIndex;
     where.appendChild(badge);
-    if (plugin.toolOnly === true) {
-      const mode = document.createElement('span');
-      mode.className = 'mode-tag';
-      mode.textContent = '一次性';
-      mode.title = '每次调用起一个短命进程；没有常驻服务';
-      where.appendChild(mode);
-    }
     if (plugin.installDir) where.title = '安装位置：' + plugin.installDir;
     main.appendChild(where);
     cell.appendChild(main);
@@ -329,7 +336,6 @@ function renderInstalled(plugins) {
     }
     tr.appendChild(version);
 
-    const toolOnly = plugin.toolOnly === true;
     const running = isUp(plugin.state);
     const bad = plugin.state === 'failed' || plugin.state === 'backoff';
     const state = document.createElement('td');
