@@ -1215,7 +1215,7 @@ fn clearing_runs_with_include_active_removes_unfinished_runs_too() {
         404
     );
 
-    // 取值只认 true/false/1/0，别的值直接 400。
+    // 取值只认 true/1，其它写法按 false 处理（与现有 query_bool 口径一致）。
     let bad = request(
         &address,
         "DELETE",
@@ -1223,7 +1223,8 @@ fn clearing_runs_with_include_active_removes_unfinished_runs_too() {
         "",
         b"",
     );
-    assert_eq!(bad.status, 400, "{:?}", bad.body);
+    assert_eq!(bad.status, 200, "{:?}", bad.body);
+    assert_eq!(bad.body["deleted"], json!([]), "{:?}", bad.body);
 }
 
 /// 删除定义时正在等慢 provider 的 run 也能立刻取消并清掉：取消令牌让 worker

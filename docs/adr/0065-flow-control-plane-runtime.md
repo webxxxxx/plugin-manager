@@ -210,9 +210,12 @@ run 的选项，缺省 false。按流清空只处理那条流，别的流既不�
 journal 还在」的半状态。运行数据清完后删掉 `<id>.config.json` 旁路配置与定义
 本身，返回 `{deleted, runs_deleted}`。
 
-应用卸载和升级时不再声明的 flow 也走这一套清理：daemon 在真正移除前对应用
-自有的 flow 执行 `clear_runs(Some(id), true)`，清不掉就拒绝卸载/升级；定义
-文件随后仍由安装事务的 `cleanup_uninstalled` / `AppFlowInstall::commit` 删除。
+应用卸载和升级时不再声明的 flow 也走同一份运行数据清理：定义文件由安装事务
+（`cleanup_uninstalled` / `AppFlowInstall::commit`）删除，卸载或升级成功后
+daemon 再对应用自有的这些 flow 执行 `clear_runs(Some(id), true)`，把 run
+（含未结束的）清掉；卸载或升级失败时运行数据不动。定义已经消失后才清运行
+数据，不会再有新 run 插进清理窗口；清不掉的 run 记 warn，可稍后用清空数据
+（`include_active=true`）重试。
 
 直接删除定义文件（daemon 离线或外部操作）不经过这条 API，仍按 pinned doc
 恢复；`clear_runs` 只保护经过控制面或应用生命周期清理的 flow。
@@ -266,7 +269,7 @@ v4 采用同构做法，journal 回到「事件信封」而不是「数据容器
   节点就能超过 1 MiB。视图构造时按 256 KiB 总预算保留节点 preview，超出的节点
   只留 `blob`/`bytes`（`preview = None`），保证整份视图装得下 1 MiB 帧。
 - **归属**：blob 属于 run 目录；`flow.runs.delete`、`flow.runs.clear` 与
-  `clear_finished` 删除 journal/起跑快照时连同 `blobs/` 一起删，不做跨 run GC；
+  `clear_runs` 删除 journal/起跑快照时连同 `blobs/` 一起删，不做跨 run GC；
   run 内的输出保留/prune 见 §14。删除顺序是**先 blobs 后
   journal**：blob 删失败就中止并保留 journal（run 仍可读），反之会留下没有
   journal 的孤儿目录；daemon 启动时清扫没有 journal 文件的孤儿 run 目录

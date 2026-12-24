@@ -202,7 +202,7 @@ schema、不参与求值，也不改变 journal。`human` / `wait` 没有 `in` �
   留在结果 `skipped` 里；带 `--include-active`（HTTP `?include_active=true`）时
   先取消未结束的 run（含 running / queued / paused）再删。删 `flow.def.delete`
   也会清掉该 flow 的全部 run（含未结束的同理先取消），并从 `data/flows` 一起删除
-  `<id>.config.json`；应用卸载/升级时不再声明的 flow 走同一套清理。blob 归属
+  `<id>.config.json`；应用卸载/升级时不再声明的 flow 在定义删除后走同一套运行数据清理。blob 归属
   run 目录，不做跨 run GC；daemon 启动时清扫没有 journal 文件的孤儿 run 目录
   （旧删除顺序/掉电留下的空壳）。
 - `flow.logs` 读审计线 `<logs>/flows.log`（ADR-0022 行格式，source 为 `flows`）；

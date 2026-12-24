@@ -52,14 +52,12 @@ impl Daemon {
             &self.config.paths,
             std::path::Path::new(&state.install.path),
         );
-        // 升级后不再声明的 flow 会被安装事务删掉；先按同一套删除逻辑把
-        // 它们的运行数据清掉（含未结束的 run），失败就不落盘。
-        if let Err(error) = self.clear_app_flows(&id, Some(&verified.package.manifest)) {
-            warn!("call={} install failed: {}", call, error.detail());
-            let response = problem_response(entry.id, -32006, error);
-            entry.reply.send(rpc::to_line(&stamp_call(response, call)));
-            return;
-        }
+        // 升级事务会删掉新版本不再声明的 flow 定义；定义消失后由收尾按
+        // 删除 flow 的同一套逻辑清它们的运行数据（含未结束的 run）。
+        #[cfg(feature = "flow")]
+        let stale_flows = self.stale_app_flows(&id, &verified.package.manifest);
+        #[cfg(not(feature = "flow"))]
+        let stale_flows = Vec::new();
         let was_running = self.host.is_running(&id);
         if was_running && state.install.strategy == crate::manage::Strategy::Replace {
             if let Err(error) = self.host.stop_service(&id, clock) {
@@ -84,6 +82,7 @@ impl Daemon {
                     was_running,
                     still_running,
                     signature_verified,
+                    stale_flows,
                 });
                 entry.command = pending::Command::Install(state);
                 self.pending.insert(call, entry);
@@ -112,6 +111,10 @@ impl Daemon {
         let response = match (outcome, state.commit.as_ref()) {
             (Ok(service), Some(commit)) => {
                 let id = service.id.as_str().to_string();
+                // 新定义已经落盘、被删掉的旧 flow 定义已经消失；这时再清
+                // 它们的运行数据，启动窗口已经关闭，也不会在失败时误删数据。
+                #[cfg(feature = "flow")]
+                self.clear_flows_after_removal(&commit.stale_flows);
                 match self.finish_install(
                     call,
                     &id,
@@ -182,7 +185,12 @@ impl Daemon {
                     &format!("plugin {} uninstalled", state.id),
                 );
                 #[cfg(feature = "flow")]
-                self.flow.flows_changed();
+                {
+                    self.flow.flows_changed();
+                    // 应用 flow 的定义已经随卸载删除；此时再清它们的运行数据
+                    // （含未结束的 run），不会有新 run 插进这个窗口。
+                    self.clear_flows_after_removal(&state.flows);
+                }
                 rpc::ok(entry.id, json!({ "ok": true }))
             }
             Err(error) => problem_response(entry.id, -32007, error),
@@ -190,29 +198,23 @@ impl Daemon {
         entry.reply.send(rpc::to_line(&stamp_call(response, call)));
     }
 
-    /// 把 uninstall 的 hooks + 删树交给宿主池。应用自带的 flow 也走删除
-    /// flow 的同一套清理：先取消并清掉它们的运行数据（含未结束的 run），
-    /// 清不掉就拒绝这次卸载，定义与运行数据保持原样。
-    pub(crate) fn submit_uninstall(&mut self, call: CallId, entry: pending::PendingEntry) {
-        let pending::Command::Uninstall(state) = &entry.command else {
+    /// 把 uninstall 的 hooks + 删树交给宿主池；应用自带的 flow 定义会随之外
+    /// 删除，卸载成功后由 `advance_uninstall_removed` 清它们的运行数据。
+    pub(crate) fn submit_uninstall(&mut self, call: CallId, mut entry: pending::PendingEntry) {
+        let pending::Command::Uninstall(state) = &mut entry.command else {
             self.pending.insert(call, entry);
             return;
         };
-        let app = state.id.clone();
-        let purge = state.purge;
-        let force = state.force;
-        if let Err(error) = self.clear_app_flows(&app, None) {
-            warn!("call={} uninstall failed: {}", call, error.detail());
-            let response = problem_response(entry.id, -32007, error);
-            entry.reply.send(rpc::to_line(&stamp_call(response, call)));
-            return;
+        #[cfg(feature = "flow")]
+        {
+            state.flows = self.app_flow_ids(&state.id);
         }
         let task = blocking::HostTask::UninstallRemove {
             call,
             config: self.config.clone(),
-            id: app,
-            purge,
-            force,
+            id: state.id.clone(),
+            purge: state.purge,
+            force: state.force,
         };
         match self.blocking.submit(task) {
             Ok(()) => self.pending.insert(call, entry),
@@ -223,46 +225,47 @@ impl Daemon {
         }
     }
 
-    /// 清掉应用自有 flow 的运行数据（取消未结束的 run 后删除）。
-    ///
-    /// `keep` 给出时只清升级后不再声明的 flow；卸载传 `None` 清全部。
-    /// 任何一条 flow 的运行数据没清掉都中止调用，避免卸载/升级后留下
-    /// 没有定义可归属的孤儿 run。
-    pub(in crate::daemon) fn clear_app_flows(
-        &mut self,
-        app: &str,
-        keep: Option<&crate::manage::Manifest>,
-    ) -> Result<(), ProblemError> {
-        let kept: std::collections::BTreeSet<String> = keep
-            .map(|manifest| {
-                manifest
-                    .flows
-                    .iter()
-                    .filter_map(|flow| flow.get("id").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+    /// 应用当前声明的全部 flow id。
+    #[cfg(feature = "flow")]
+    fn app_flow_ids(&self, app: &str) -> Vec<String> {
         let owners = crate::manage::ops::component::app_flow_owners(&self.config.paths);
-        let flows: Vec<String> = owners
+        owners
             .into_iter()
             .filter(|(_, owner)| owner.app == app)
             .map(|(flow, _)| flow)
+            .collect()
+    }
+
+    /// 升级后不再声明的 flow：应用当前声明的减去新 manifest 仍声明的。
+    #[cfg(feature = "flow")]
+    pub(in crate::daemon) fn stale_app_flows(
+        &self,
+        app: &str,
+        keep: &crate::manage::Manifest,
+    ) -> Vec<String> {
+        let kept: std::collections::BTreeSet<String> =
+            crate::manage::ops::component::manifest_flows(keep)
+                .map(|flows| flows.into_iter().map(|(id, _)| id).collect())
+                .unwrap_or_default();
+        self.app_flow_ids(app)
+            .into_iter()
             .filter(|flow| !kept.contains(flow))
-            .collect();
+            .collect()
+    }
+
+    /// flow 定义删除后清它们的运行数据（取消未结束的 run 后删除）。
+    /// 清不掉的留在 `skipped` 里并记 warn，可稍后通过清空数据重试。
+    #[cfg(feature = "flow")]
+    pub(in crate::daemon) fn clear_flows_after_removal(&mut self, flows: &[String]) {
         for flow in flows {
-            let report = self.flow.clear_runs(Some(&flow), true);
+            let report = self.flow.clear_runs(Some(flow), true);
             if !report.skipped.is_empty() {
-                return Err(ProblemError::new(
-                    Problem::Internal,
-                    format!(
-                        "app {app} 的 flow {flow} 还有运行数据没清掉：{}；稍后重试",
-                        report.skipped.join(", ")
-                    ),
-                ));
+                warn!(
+                    "flow {flow}: 定义删除后仍有运行数据未清空：{}",
+                    report.skipped.join(", ")
+                );
             }
         }
-        Ok(())
     }
 
     /// uninstall 的入口：先停（若在跑），再把 hooks + 删树交给池。
@@ -333,6 +336,7 @@ impl Daemon {
                 purge,
                 force,
                 phase,
+                flows: Vec::new(),
             }),
         };
         if submit_now {

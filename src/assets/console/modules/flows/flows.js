@@ -7,7 +7,7 @@
 //   PUT  /api/v1/flows/{id}/armed              触发器开关（停用后定时触发器不开火）
 //   POST /api/v1/runs                          起 run（普通 flow 的 bindings 必填）
 //   GET  /api/v1/runs?flow=&limit=             运行列表
-//   DELETE /api/v1/runs                        清空已结束的运行记录
+//   DELETE /api/v1/runs?include_active=true    清空运行记录（默认只清已结束的）
 //   POST /api/v1/runs/{id}/{pause,continue}    暂停 / 恢复（只对手动暂停的 run 恢复）
 //   POST /api/v1/runs/{id}/{submit,approve,signal,recover,cancel}
 //   GET  /api/v1/runs/{id}/events              SSE，id 是 journal seq

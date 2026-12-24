@@ -341,10 +341,7 @@ impl ApiFace {
     /// `DELETE /api/v1/flows/{id}/runs`：清空这条 flow 的运行数据；默认只删
     /// 已结束的 run，`?include_active=true` 时未结束的 run 也先取消再删。
     pub(super) fn flow_runs_clear_flow(&self, call: &ApiCall<'_>) -> Response {
-        let include_active = match include_active_query(call) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
+        let include_active = support::query_bool(call.query(), "include_active").unwrap_or(false);
         flow_rpc(
             self,
             call,
@@ -514,10 +511,7 @@ impl ApiFace {
     /// `DELETE /api/v1/runs`：清空全部 run 的运行数据；默认只删已结束的 run，
     /// `?include_active=true` 时未结束的 run 也先取消再删。
     pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
-        let include_active = match include_active_query(call) {
-            Ok(value) => value,
-            Err(response) => return response,
-        };
+        let include_active = support::query_bool(call.query(), "include_active").unwrap_or(false);
         flow_rpc(
             self,
             call,
@@ -689,18 +683,5 @@ impl ApiFace {
             "flow.runs.retry",
             json!({"id": call.param("id"), "node": node}),
         )
-    }
-}
-
-/// `?include_active=`：缺省 false；只认 true/false/1/0，别的值直接 400。
-#[cfg(feature = "flow")]
-fn include_active_query(call: &ApiCall<'_>) -> Result<bool, Response> {
-    match support::query_value(call.query(), "include_active") {
-        None => Ok(false),
-        Some(value) => match value.as_str() {
-            "true" | "1" => Ok(true),
-            "false" | "0" | "" => Ok(false),
-            _ => Err(bad_request("include_active must be true or false")),
-        },
     }
 }
