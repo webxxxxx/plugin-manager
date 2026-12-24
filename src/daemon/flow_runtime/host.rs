@@ -326,6 +326,7 @@ pub(super) fn call(
         owner: JobOwner::Flow(run),
         service: binding.provider.clone(),
         capability: capability.clone(),
+        purpose: None,
         timeout: invocation.timeout,
         persist: false,
         projector: crate::daemon::job_api::projector_for(&target),

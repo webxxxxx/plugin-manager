@@ -185,9 +185,17 @@ impl Daemon {
                 capability,
                 arguments,
                 timeout_ms,
+                purpose,
             } => {
                 let result = self
-                    .start_job(&service, &capability, arguments, timeout_ms, &caller.owner)
+                    .start_job(
+                        &service,
+                        &capability,
+                        arguments,
+                        timeout_ms,
+                        &caller.owner,
+                        purpose,
+                    )
                     .map(job_json);
                 reply.send_result(result);
             }
@@ -202,6 +210,7 @@ impl Daemon {
         mut arguments: Value,
         timeout_ms: Option<u64>,
         owner: &JobOwner,
+        purpose: Option<String>,
     ) -> Result<JobView, ProblemError> {
         // 插件不能经桥对自已提交作业，否则会排在自己进程上（与直接 svcd.call
         // 的自调用拒绝同一条规则）。
@@ -258,6 +267,7 @@ impl Daemon {
             owner: owner.clone(),
             service: service_id.to_string(),
             capability: capability.to_string(),
+            purpose,
             timeout: invocation.timeout,
             persist: true,
             projector: projector_for(&service),
@@ -341,6 +351,25 @@ mod tests {
             &json!({"service": "a", "capability": "b", "timeout_ms": 10})
         )
         .is_ok());
+        let purpose = parse_job_command(
+            "job_start",
+            &json!({"service": "a", "capability": "b", "purpose": "prefetch"}),
+        )
+        .expect("purpose");
+        assert!(matches!(
+            purpose,
+            JobCommand::Start {
+                purpose: Some(ref purpose),
+                ..
+            } if purpose == "prefetch"
+        ));
+        for bad in [json!(1), json!(true), json!("  ")] {
+            assert!(parse_job_command(
+                "job_start",
+                &json!({"service": "a", "capability": "b", "purpose": bad})
+            )
+            .is_err());
+        }
         assert!(parse_job_command("job_wait", &json!({"id": "x", "wait_ms": 0})).is_ok());
         assert!(parse_job_command("job_wait", &json!({"id": "x", "wait_ms": -1})).is_err());
         assert!(parse_job_command("job_wait", &json!({})).is_err());

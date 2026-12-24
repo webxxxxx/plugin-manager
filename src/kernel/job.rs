@@ -138,6 +138,10 @@ pub struct JobView {
     pub state: JobState,
     pub service: String,
     pub capability: String,
+    /// 内部作业标记：带用途说明的作业只对 operator 列表可见，owner 仍可按
+    /// id 查询/等待/取消；普通作业不带此字段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     pub owner: JobOwner,
     /// 这次调用的执行预算（毫秒，已按契约 `max_timeout` 夹取）。
     pub timeout_ms: u64,
@@ -155,6 +159,10 @@ pub struct JobView {
 impl JobView {
     pub fn is_terminal(&self) -> bool {
         self.state.is_terminal()
+    }
+
+    pub fn is_internal(&self) -> bool {
+        self.purpose.is_some()
     }
 }
 
@@ -204,6 +212,37 @@ mod tests {
         assert!(!plugin.can_access(&flow));
         assert!(!flow.can_access(&plugin));
         assert!(!flow.can_access(&operator));
+    }
+
+    #[test]
+    fn a_job_view_serializes_the_internal_purpose_only_when_present() {
+        let view = JobView {
+            id: "job-1".into(),
+            state: JobState::Running,
+            service: "mcp".into(),
+            capability: "tools".into(),
+            purpose: Some("prefetch".into()),
+            owner: JobOwner::Plugin("agent".into()),
+            timeout_ms: 30_000,
+            created_at_ms: 1,
+            started_at_ms: Some(1),
+            finished_at_ms: None,
+            result: None,
+            failure: None,
+        };
+        assert!(view.is_internal());
+        let value = serde_json::to_value(&view).expect("json");
+        assert_eq!(value["purpose"], "prefetch");
+        let round_trip: JobView = serde_json::from_value(value).expect("round trip");
+        assert_eq!(round_trip.purpose.as_deref(), Some("prefetch"));
+
+        let ordinary = JobView {
+            purpose: None,
+            ..view
+        };
+        assert!(!ordinary.is_internal());
+        let value = serde_json::to_value(&ordinary).expect("json");
+        assert!(value.get("purpose").is_none(), "{value}");
     }
 
     #[test]

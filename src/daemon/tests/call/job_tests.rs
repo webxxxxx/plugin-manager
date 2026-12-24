@@ -108,9 +108,17 @@ fn api_spec(owner: JobOwner) -> JobSpec {
         owner,
         service: "demo".into(),
         capability: "echo".into(),
+        purpose: None,
         timeout: Duration::from_secs(30),
         persist: false,
         projector: JobProjector::Builtin,
+    }
+}
+
+fn internal_api_spec(owner: JobOwner, purpose: &str) -> JobSpec {
+    JobSpec {
+        purpose: Some(purpose.into()),
+        ..api_spec(owner)
     }
 }
 
@@ -667,4 +675,83 @@ fn job_list_filters_by_state_and_service_and_bounds_the_page() {
         json!({"state": "stopping"}),
     ));
     assert_eq!(bad["error"]["code"], -32602, "{bad}");
+}
+
+#[test]
+fn internal_jobs_are_hidden_from_plugin_lists_but_operator_can_list_and_inspect() {
+    let mut daemon = jobs_daemon();
+    let started = bridge(
+        &mut daemon,
+        "alpha",
+        "job_start",
+        json!({
+            "service": "svc",
+            "capability": "version",
+            "arguments": {},
+            "purpose": "prefetch"
+        }),
+    );
+    let internal_id = started["result"]["id"]
+        .as_str()
+        .expect("internal job id")
+        .to_string();
+    assert_eq!(started["result"]["purpose"], "prefetch", "{started}");
+
+    let hidden = bridge(&mut daemon, "alpha", "job_list", json!({}));
+    assert_eq!(hidden["result"]["jobs"], json!([]), "{hidden}");
+    let own = bridge(&mut daemon, "alpha", "job_get", json!({"id": internal_id}));
+    assert_eq!(own["result"]["purpose"], "prefetch", "{own}");
+
+    let operator = response(&send(&mut daemon, "svcd.job_list", json!({})));
+    let jobs = operator["result"]["jobs"].as_array().expect("jobs");
+    assert!(
+        jobs.iter().any(|job| job["id"] == internal_id),
+        "{operator}"
+    );
+    let inspected = response(&send(
+        &mut daemon,
+        "svcd.job_get",
+        json!({"id": internal_id}),
+    ));
+    assert_eq!(inspected["result"]["purpose"], "prefetch", "{inspected}");
+
+    let ordinary = bridge(
+        &mut daemon,
+        "alpha",
+        "job_start",
+        json!({"service": "svc", "capability": "version", "arguments": {}}),
+    );
+    let ordinary_id = ordinary["result"]["id"]
+        .as_str()
+        .expect("ordinary job id")
+        .to_string();
+    assert!(ordinary["result"].get("purpose").is_none(), "{ordinary}");
+    let visible = bridge(&mut daemon, "alpha", "job_list", json!({}));
+    let visible = visible["result"]["jobs"].as_array().expect("jobs");
+    assert!(
+        visible.iter().all(|job| job["id"] != internal_id)
+            && visible.iter().any(|job| job["id"] == ordinary_id),
+        "{visible:?}"
+    );
+}
+
+#[test]
+fn an_internal_job_owner_can_wait_and_cancel_by_id_through_the_bridge() {
+    let mut daemon = jobs_daemon();
+    let handle = daemon.jobs.start_api(internal_api_spec(
+        JobOwner::Plugin("alpha".into()),
+        "prefetch",
+    ));
+    let waited = bridge(
+        &mut daemon,
+        "alpha",
+        "job_wait",
+        json!({"id": handle.id, "wait_ms": 0}),
+    );
+    assert_eq!(waited["result"]["purpose"], "prefetch", "{waited}");
+    let cancelled = bridge(&mut daemon, "alpha", "job_cancel", json!({"id": handle.id}));
+    assert_eq!(cancelled["result"]["state"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["result"]["purpose"], "prefetch", "{cancelled}");
+    let list = bridge(&mut daemon, "alpha", "job_list", json!({}));
+    assert_eq!(list["result"]["jobs"], json!([]), "{list}");
 }

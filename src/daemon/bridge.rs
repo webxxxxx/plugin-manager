@@ -148,6 +148,7 @@ impl Daemon {
             owner: JobOwner::Plugin(plugin.clone()),
             service: service.clone(),
             capability: capability.clone(),
+            purpose: None,
             timeout: invocation.timeout,
             persist: false,
             projector: projector_for(&target),

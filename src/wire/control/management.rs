@@ -277,8 +277,8 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.job_start",
-        description: "Start a call job for one capability invocation; returns the job view (id/state). Optional timeout_ms is the execution budget.",
-        input_schema: r#"{"type":"object","properties":{"service":{"type":"string"},"capability":{"type":"string"},"arguments":{"type":"object"},"timeout_ms":{"type":"integer","minimum":1}},"required":["service","capability"]}"#,
+        description: "Start a call job for one capability invocation; returns the job view (id/state). Optional timeout_ms is the execution budget; optional purpose marks an internal job hidden from plugin/flow lists.",
+        input_schema: r#"{"type":"object","properties":{"service":{"type":"string"},"capability":{"type":"string"},"arguments":{"type":"object"},"timeout_ms":{"type":"integer","minimum":1},"purpose":{"type":"string"}},"required":["service","capability"]}"#,
         method: "svcd.job_start",
         tier: Endpoint::User,
         effect: ToolEffect::Write,
@@ -313,7 +313,7 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.job_list",
-        description: "List call jobs visible to the caller (optionally filtered by state/service and limited).",
+        description: "List call jobs visible to the caller (optionally filtered by state/service and limited). Operator lists include internal jobs; plugin/flow lists hide them unless fetched by id.",
         input_schema: r#"{"type":"object","properties":{"state":{"type":"string","enum":["running","completed","failed","cancelled","interrupted"]},"service":{"type":"string"},"limit":{"type":"integer","minimum":1}}}"#,
         method: "svcd.job_list",
         tier: Endpoint::User,

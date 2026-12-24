@@ -22,9 +22,17 @@ fn job_spec(owner: JobOwner, persist: bool) -> JobSpec {
         owner,
         service: "demo".into(),
         capability: "echo".into(),
+        purpose: None,
         timeout: Duration::from_secs(30),
         persist,
         projector: JobProjector::Builtin,
+    }
+}
+
+fn internal_job_spec(owner: JobOwner, persist: bool, purpose: &str) -> JobSpec {
+    JobSpec {
+        purpose: Some(purpose.into()),
+        ..job_spec(owner, persist)
     }
 }
 
@@ -348,6 +356,87 @@ fn slot_envelopes_project_to_the_capability_value() {
     let view = jobs.get(&JobOwner::Operator, &error.id).expect("job");
     assert_eq!(view.state, JobState::Failed);
     assert_eq!(view.failure.expect("failure").class, "implementation_error");
+}
+
+#[test]
+fn internal_jobs_are_hidden_from_owner_lists_but_visible_to_operator() {
+    let jobs = CallJobs::new(test_paths("internal-list"), Duration::from_secs(3600), 128);
+    let owner = JobOwner::Plugin("agent".into());
+    let internal = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+    let ordinary = jobs.start_api(job_spec(owner.clone(), true));
+    jobs.track(&internal.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
+    jobs.track(&ordinary.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
+
+    let owner_list = jobs.list(&owner, None, None, 10);
+    assert_eq!(owner_list.len(), 1);
+    assert_eq!(owner_list[0].id, ordinary.id);
+    assert!(owner_list[0].purpose.is_none());
+
+    let operator_list = jobs.list(&JobOwner::Operator, None, None, 10);
+    assert_eq!(operator_list.len(), 2);
+    assert!(operator_list.iter().any(|view| view.id == internal.id));
+    assert!(operator_list
+        .iter()
+        .any(|view| view.purpose.as_deref() == Some("prefetch")));
+
+    let flow_list = jobs.list(&JobOwner::Flow("run-1".into()), None, None, 10);
+    assert!(flow_list.is_empty());
+
+    let got = jobs.get(&owner, &internal.id).expect("owner by id");
+    assert!(got.is_internal());
+    assert_eq!(got.purpose.as_deref(), Some("prefetch"));
+    assert!(jobs
+        .get(&JobOwner::Plugin("other".into()), &internal.id)
+        .is_err());
+}
+
+#[test]
+fn an_internal_job_owner_can_wait_get_and_cancel_by_id() {
+    let jobs = CallJobs::new(test_paths("internal-id"), Duration::from_secs(3600), 128);
+    let owner = JobOwner::Plugin("agent".into());
+    let handle = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+    let (tx, rx) = mpsc::channel();
+    jobs.wait(
+        &owner,
+        &handle.id,
+        Some(0),
+        None,
+        Box::new(move |view| {
+            let _ = tx.send(view);
+        }),
+    )
+    .expect("wait by owner");
+    let waited = rx.recv_timeout(Duration::from_secs(1)).expect("view");
+    assert_eq!(waited.id, handle.id);
+    assert_eq!(waited.purpose.as_deref(), Some("prefetch"));
+
+    let cancelled = jobs.cancel(&owner, &handle.id).expect("cancel by owner");
+    assert_eq!(cancelled.state, JobState::Cancelled);
+    assert_eq!(cancelled.purpose.as_deref(), Some("prefetch"));
+    let after = jobs.get(&owner, &handle.id).expect("get by owner");
+    assert_eq!(after.state, JobState::Cancelled);
+}
+
+#[test]
+fn an_internal_job_round_trips_through_persistence() {
+    let paths = test_paths("internal-persist");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    let owner = JobOwner::Plugin("agent".into());
+    let completed = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+    jobs.track(&completed.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
+    let running = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+    drop(jobs);
+
+    let restarted = CallJobs::new(paths, Duration::from_secs(3600), 128);
+    restarted.load();
+    let loaded = restarted.get(&owner, &completed.id).expect("completed");
+    assert_eq!(loaded.state, JobState::Completed);
+    assert_eq!(loaded.purpose.as_deref(), Some("prefetch"));
+    assert!(restarted.list(&owner, None, None, 10).is_empty());
+    assert_eq!(restarted.list(&JobOwner::Operator, None, None, 10).len(), 2);
+    let interrupted = restarted.get(&owner, &running.id).expect("running");
+    assert_eq!(interrupted.state, JobState::Interrupted);
+    assert_eq!(interrupted.purpose.as_deref(), Some("prefetch"));
 }
 
 #[test]
