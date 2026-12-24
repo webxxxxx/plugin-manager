@@ -279,6 +279,10 @@ fn tools_call(
     if let Some(token) = progress_token {
         request["progressToken"] = token;
     }
+    // 可选的执行预算（ADR-0070）：旧调用不传时请求形状完全不变。
+    if let Some(timeout_ms) = params.get("timeout_ms") {
+        request["timeout_ms"] = timeout_ms.clone();
+    }
     let mut progress = progress;
     let response = channel::request_stream(
         config,

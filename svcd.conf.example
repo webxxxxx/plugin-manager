@@ -525,6 +525,13 @@ bind = 127.0.0.1:8787
 # budget of the invocation envelope, not the memory budget.
 # default_timeout = 30000
 # max_timeout = 300000
+# Call jobs (ADR-0070): jobs submitted through the `svcd.job_*` API keep their
+# record under `<data>/run/jobs` (or only in memory for plain synchronous
+# calls). Completed jobs are retained for `job_ttl_secs` (default 3600) and at
+# most `job_max_per_owner` (default 128) per owner; the oldest completed jobs
+# are evicted first. Running jobs are not counted against the per-owner cap.
+# job_ttl_secs = 3600
+# job_max_per_owner = 128
 # ws_max_message_bytes = 1048576
 # ws_inflight_bytes = 8388608
 # ws_inflight_requests = 16

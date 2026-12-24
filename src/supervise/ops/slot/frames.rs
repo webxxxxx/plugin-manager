@@ -371,12 +371,26 @@ impl Slot {
                 ))
             }
         };
+        let timeout_ms = match params.get("timeout_ms") {
+            None | Some(Value::Null) => None,
+            Some(value) => match value.as_u64() {
+                Some(ms) if ms > 0 => Some(ms),
+                _ => {
+                    return Err(error_frame(
+                        id,
+                        -32602,
+                        "svcd.call timeout_ms must be a positive integer",
+                    ))
+                }
+            },
+        };
         Ok(BridgeCall {
             plugin: self.id.clone(),
             request,
             service: service.to_string(),
             capability: capability.to_string(),
             arguments,
+            timeout_ms,
             reply: self.bridge_reply_tx.clone(),
         })
     }

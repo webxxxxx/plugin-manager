@@ -399,13 +399,18 @@ impl Daemon {
                     done: Some(call.done),
                     cancel: call.cancel,
                 });
-            self.handle(
+            let job_caller = call.owner.map(|owner| crate::daemon::job_api::JobCaller {
+                owner,
+                wait_budget_ms: call.wait_budget_ms,
+            });
+            self.handle_with_job_caller(
                 clock,
                 channel::PendingCall {
                     line: channel::request_line(call.method, call.params),
                     reply: channel::Reply::with_notify(tx, channel::Notify::from_fn(wake)),
                     endpoint,
                 },
+                job_caller,
             );
         }
         self.pump_control();
@@ -612,6 +617,8 @@ mod tests {
                     done_tx.send(outcome).ok();
                 }),
                 cancel: CancelToken::default(),
+                owner: None,
+                wait_budget_ms: None,
             }],
         );
         let failure = done_rx
@@ -650,6 +657,8 @@ mod tests {
                     done_tx.send(outcome).ok();
                 }),
                 cancel: CancelToken::default(),
+                owner: None,
+                wait_budget_ms: None,
             }],
         );
         let outcome = done_rx

@@ -54,6 +54,7 @@ fn a_progress_notification_reaches_the_event_sink() {
             deadline: u64::MAX,
             progress_token: Some("t1".into()),
             trace: None,
+            cancel: crate::kernel::contract::CancelToken::default(),
             client: None,
             events: Some(events),
             sink: Box::new(|_| {}),
@@ -130,6 +131,7 @@ fn a_timed_out_completion_sink_is_called() {
             deadline: 10,
             progress_token: None,
             trace: Some("7".into()),
+            cancel: crate::kernel::contract::CancelToken::default(),
             client: None,
             events: None,
             sink: Box::new(move |outcome| {
@@ -144,6 +146,47 @@ fn a_timed_out_completion_sink_is_called() {
         Err(failure) => assert_eq!(failure.class, Class::Timeout),
         Ok(reply) => panic!("a timed out call must fail, got {reply:?}"),
     }
+}
+
+#[test]
+fn a_cancelled_pending_call_answers_cancelled_and_drops_a_late_reply() {
+    let mut slot = slot();
+    slot.machine.state = State::Running;
+    let cancel = crate::kernel::contract::CancelToken::default();
+    let (tx, rx) = mpsc::channel();
+    slot.pending.insert(
+        11,
+        PendingCall {
+            capability: "echo".into(),
+            started_at_ms: 0,
+            deadline: u64::MAX,
+            progress_token: None,
+            trace: None,
+            cancel: cancel.clone(),
+            client: None,
+            events: None,
+            sink: Box::new(move |outcome| {
+                let _ = tx.send(outcome);
+            }),
+        },
+    );
+    cancel.cancel();
+    slot.expire_pending(0);
+    let failure = rx
+        .try_recv()
+        .expect("the cancelled call answers")
+        .expect_err("a cancelled call must not succeed");
+    assert_eq!(failure.class, Class::Cancelled);
+    assert!(slot.pending.is_empty());
+    // 迟到响应不属于任何在途调用：丢弃，不再调用一次 sink。
+    slot.complete_pending(
+        11,
+        serde_json::json!({"result": {"content": [{"type": "text", "text": "late"}]}})
+            .as_object()
+            .expect("message"),
+        0,
+    );
+    assert!(rx.try_recv().is_err(), "a late reply must be dropped");
 }
 
 #[test]
@@ -302,6 +345,7 @@ fn refused_calls_are_counted_by_their_real_class() {
                 deadline: u64::MAX,
                 progress_token: None,
                 trace: None,
+                cancel: crate::kernel::contract::CancelToken::default(),
                 client: None,
                 events: None,
                 sink: Box::new(|_| {}),

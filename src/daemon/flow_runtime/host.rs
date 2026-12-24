@@ -21,6 +21,7 @@ use crate::kernel::contract::{
     Caller, CancelToken, CapabilityName, EventKind, EventSink, Invocation, Reply, ReplySink,
 };
 use crate::kernel::failure::{Class, Failure, Rejection, RetryShape};
+use crate::kernel::job::JobOwner;
 use crate::supervise::ops::host::Supervisor;
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::wire::control::management;
@@ -42,6 +43,8 @@ pub(in crate::daemon) enum HostRequest {
 
 pub(in crate::daemon) struct CallRequest {
     pub flow: String,
+    /// flow run id：作业 owner 与 `svcd.job_*` 的 owner 隔离都按 run 算。
+    pub run: String,
     pub uses: String,
     pub binding: ResolvedBinding,
     pub input: Value,
@@ -205,11 +208,13 @@ pub(super) fn major_matches(uses: &str, contract_version: &str) -> bool {
 pub(super) fn call(
     host: &mut Supervisor,
     blocking: &BoundedPool<HostTask>,
+    jobs: &crate::daemon::jobs::CallJobs,
     control: &mut Vec<ControlCall>,
     request: CallRequest,
 ) {
     let CallRequest {
         flow,
+        run,
         uses,
         binding,
         input,
@@ -233,11 +238,18 @@ pub(super) fn call(
             };
             let _ = reply.send(message);
         });
+        let is_job = tool.name.starts_with("svcd.job_");
         control.push(ControlCall {
             method: tool.method,
             params: input,
             done,
             cancel: CancelToken::default(),
+            owner: is_job.then(|| JobOwner::Flow(run.clone())),
+            wait_budget_ms: if is_job {
+                deadline_ms.map(|deadline| deadline.saturating_sub(SystemClock.now_ms()).max(1))
+            } else {
+                None
+            },
         });
         return;
     }
@@ -284,7 +296,11 @@ pub(super) fn call(
     } else {
         None
     };
-    let invocation = Invocation::new(name, input, timeout).with_caller(Caller::Flow(flow));
+    let mut invocation = Invocation::new(name, input, timeout).with_caller(Caller::Flow(flow));
+    if let Err(rejection) = target.contract.prepare(&mut invocation) {
+        let _ = reply.send(CallMessage::Done(Err(rejection_error(rejection))));
+        return;
+    }
     // 插件 slot 的回复是 MCP tools/call 结果，不是能力值；launcher 已经回值。
     // 复合应用包的能力也在组件实例槽里执行，同样按 slot 回复投影。
     let slot_reply =
@@ -306,7 +322,18 @@ pub(super) fn call(
         };
         let _ = reply.send(message);
     });
-    match invoke::call(host, &target, invocation, None, events, done) {
+    let spec = crate::daemon::jobs::JobSpec {
+        owner: JobOwner::Flow(run),
+        service: binding.provider.clone(),
+        capability: capability.clone(),
+        timeout: invocation.timeout,
+        persist: false,
+        projector: crate::daemon::job_api::projector_for(&target),
+    };
+    let handle = jobs.start_sync(spec, done);
+    invocation.cancel = handle.cancel.clone();
+    let tracked = jobs.track(&handle.id);
+    match invoke::call(host, &target, invocation, None, events, tracked) {
         Outcome::Started => {}
         Outcome::ToolHook(hook) => {
             let launcher = crate::daemon::blocking::hook_lane_launcher(blocking.handle());
@@ -314,18 +341,32 @@ pub(super) fn call(
             crate::daemon::blocking::submit_to_hook_lane(&lane, hook.task);
         }
         Outcome::Disabled(failure) => {
-            let _ = immediate.send(CallMessage::Done(Err(failure_error(failure))));
+            jobs.track(&handle.id)(Err(failure));
         }
         Outcome::NoRuntime => {
-            let _ = immediate.send(CallMessage::Done(Err(CallError::transient(
-                Class::NotRunning.as_str(),
+            jobs.track(&handle.id)(Err(Failure::new(
+                Class::NotRunning,
+                crate::kernel::failure::Retry::After(Duration::from_secs(1)),
                 format!("service {:?} 没有 runtime", binding.provider),
-            ))));
+            )));
         }
         Outcome::BuiltinFailed(failure) | Outcome::SlotFailed(failure) => {
-            let _ = immediate.send(CallMessage::Done(Err(failure_error(failure))));
+            jobs.track(&handle.id)(Err(failure));
         }
         Outcome::Rejected(rejection) => {
+            let failure = match rejection.clone() {
+                Rejection::BadArguments { detail } => Failure::new(
+                    Class::FrameTooLarge,
+                    crate::kernel::failure::Retry::Never,
+                    detail,
+                ),
+                Rejection::UnknownCapability { capability } => Failure::new(
+                    Class::ImplementationError,
+                    crate::kernel::failure::Retry::Never,
+                    format!("unknown capability {capability}"),
+                ),
+            };
+            jobs.reject(&handle.id, failure);
             let _ = immediate.send(CallMessage::Done(Err(rejection_error(rejection))));
         }
     }
@@ -382,6 +423,7 @@ fn rejection_error(rejection: Rejection) -> CallError {
 pub(super) fn dispatch(
     host: &mut Supervisor,
     blocking: &BoundedPool<HostTask>,
+    jobs: &crate::daemon::jobs::CallJobs,
     request: HostRequest,
     control: &mut Vec<ControlCall>,
 ) {
@@ -393,7 +435,7 @@ pub(super) fn dispatch(
         } => {
             let _ = reply.send(resolve(host, &uses, &bindings));
         }
-        HostRequest::Call(request) => call(host, blocking, control, request),
+        HostRequest::Call(request) => call(host, blocking, jobs, control, request),
     }
 }
 
