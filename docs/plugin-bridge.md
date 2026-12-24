@@ -90,11 +90,14 @@ allowlist 配置；能调什么由「你是谁」决定。
   `Caller::Plugin(plugin)`。
 - core 服务不能当调用方：它是运维写的代码，没有票据，发 `svcd.call` 回
   `-32601`。
-- 桥只转发能力调用，不转发 `tools/call`、`svc.*` 或别的管理方法。宿主内置
-  `svcd` 只对桥开放 `job_start` / `job_wait` / `job_get` / `job_cancel` /
-  `job_list` 五个调用作业能力（ADR-0070）和只读的 `capability_catalog`
-  宿主能力目录查询（ADR-0071）；其它 `svcd.*` 管理工具走桥回 `-32601`。
-  经桥提交的作业 owner 是 `JobOwner::Plugin(plugin)`，插件只能看和操作自己的作业。
+- 桥只转发能力调用与宿主能力目录中的非生命周期 `svcd.*` 管理工具；不转发
+  `tools/call`、`svc.*` 或生命周期管理方法。宿主内置 `svcd` 对桥开放
+  `job_start` / `job_wait` / `job_get` / `job_cancel` / `job_list` 五个调用作业
+  能力（ADR-0070）、只读的 `capability_catalog` 宿主能力目录查询（ADR-0071），
+  以及 `agent.*`、`mcp.*`、`*.start`、`svcd` 生命周期操作之外的管理工具；
+  生命周期操作与未知 `svcd.*` 仍回 `-32601`。管理调用走与控制通道相同的分发，
+  调用方 owner 仍是 `JobOwner::Plugin(plugin)`；经桥提交的作业 owner 也是插件，
+  插件只能看和操作自己的作业。
   `job_start` 可选 `purpose`（非空字符串）标记内部作业；内部作业不出现在插件/flow 的
   `job_list` 里，operator 可见，owner 仍可按 id `job_get` / `job_wait` / `job_cancel`。
 - 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
@@ -130,6 +133,14 @@ Agent 的 `HostProvider` 经桥调用 `svcd.capability_catalog` 读取宿主能�
 注册变化会使版本推进；旧游标和新版本对不上时回 `-32602`，调用方应从第一页
 重新读取。该查询是插件内部接口，不进入 `tools/list`、MCP 工具投影、流程目标
 目录或模型工具搜索；外部 MCP 客户端看到的宿主工具面不变。
+
+## 宿主工具调用（ADR-0071）
+
+Agent 的 `HostProvider` 直接经同一个 `svcd.call` 调用宿主工具：插件/core 能力
+继续按 `service` / `capability` 路由；`svcd.*` 管理工具使用短名作为
+`capability`（例如 `{"service":"svcd","capability":"services"}`），桥先确认它在
+宿主能力目录的允许范围内，再走与控制通道相同的管理分发，响应仍按请求的原 `id`
+回写。生命周期操作不属于宿主工具目录，走桥仍回 `-32601`。
 
 ## 修订（2026-12-18，插件互调）
 

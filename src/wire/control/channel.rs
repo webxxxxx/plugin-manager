@@ -48,34 +48,61 @@ pub struct PendingCall {
 
 /// A response handle for one management request. The daemon sends the serialized
 /// response on the channel; the Unix server loop also gets a byte on a
-/// notifier pipe so it can wake immediately instead of polling.
+/// notifier pipe so it can wake immediately instead of polling. 插件桥转发的
+/// 管理调用用同一个回复接口，但把响应写回插件的 `svcd.call` 回复队列。
 #[derive(Clone)]
 pub struct Reply {
-    sender: Sender<String>,
-    notify: Option<Notify>,
+    target: ReplyTarget,
+}
+
+#[derive(Clone)]
+enum ReplyTarget {
+    Control {
+        sender: Sender<String>,
+        notify: Option<Notify>,
+    },
+    Bridge(SyncSender<String>),
 }
 
 impl Reply {
     #[allow(dead_code)]
     pub fn plain(sender: Sender<String>) -> Self {
         Reply {
-            sender,
-            notify: None,
+            target: ReplyTarget::Control {
+                sender,
+                notify: None,
+            },
         }
     }
 
     #[allow(dead_code)]
     pub fn with_notify(sender: Sender<String>, notify: Notify) -> Self {
         Reply {
-            sender,
-            notify: Some(notify),
+            target: ReplyTarget::Control {
+                sender,
+                notify: Some(notify),
+            },
+        }
+    }
+
+    /// 把管理调用的最终响应写回发起 `svcd.call` 的插件槽。
+    pub fn bridge(reply: SyncSender<String>) -> Self {
+        Reply {
+            target: ReplyTarget::Bridge(reply),
         }
     }
 
     pub fn send(&self, response: String) {
-        if self.sender.send(response).is_ok() {
-            if let Some(notify) = &self.notify {
-                notify.wake();
+        match &self.target {
+            ReplyTarget::Control { sender, notify } => {
+                if sender.send(response).is_ok() {
+                    if let Some(notify) = notify {
+                        notify.wake();
+                    }
+                }
+            }
+            ReplyTarget::Bridge(reply) => {
+                let _ = reply.try_send(response);
             }
         }
     }
