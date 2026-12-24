@@ -15,7 +15,6 @@ mod control;
 mod host;
 mod log;
 mod recovery;
-mod runs;
 mod waits;
 mod worker;
 
