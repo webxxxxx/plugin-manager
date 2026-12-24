@@ -76,6 +76,15 @@ impl PendingCalls {
             .collect()
     }
 
+    /// 已被调用方取消的调用。
+    pub(super) fn cancelled(&self) -> Vec<u64> {
+        self.calls
+            .iter()
+            .filter(|(_, call)| call.cancel.is_cancelled())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// Every pending call, for failing them all with one reason.
     pub(super) fn take_all(&mut self) -> BTreeMap<u64, PendingCall> {
         std::mem::take(&mut self.calls)
@@ -185,6 +194,13 @@ impl Slot {
                 detail: "timeout must be greater than zero".into(),
             }));
         }
+        if invocation.cancel.is_cancelled() {
+            return Err(CallError::Failed(Failure::new(
+                Class::Cancelled,
+                Retry::Never,
+                "the call was cancelled",
+            )));
+        }
         let timeout = match &self.contract {
             Some(contract) => invocation.timeout.min(contract.limits.max_timeout),
             None => invocation.timeout,
@@ -270,6 +286,7 @@ impl Slot {
                     .as_ref()
                     .map(|token| token.as_str().to_string()),
                 trace: invocation.trace,
+                cancel: invocation.cancel,
                 client,
                 events,
                 sink: sink.take().expect("call sink must be present"),
@@ -340,6 +357,19 @@ impl Slot {
     }
 
     pub(super) fn expire_pending(&mut self, now: u64) {
+        // 作业被显式取消/执行预算到期时，取消令牌置位：发通知并丢弃迟到结果。
+        let cancelled = self.pending.cancelled();
+        for id in cancelled {
+            self.write_notification(
+                "notifications/cancelled",
+                json!({ "requestId": id, "reason": "cancelled" }),
+            );
+            let Some(pending) = self.pending.remove(id) else {
+                continue;
+            };
+            let failure = Failure::new(Class::Cancelled, Retry::Never, "the call was cancelled");
+            self.finish_pending(pending, Err(failure), now);
+        }
         let expired = self.pending.expired(now);
         for id in expired {
             self.write_notification(
@@ -392,6 +422,8 @@ pub(super) struct PendingCall {
     /// The management request this call belongs to (`call=N`), when the caller
     /// named one: the timeout line points back at `svcd.log` with it.
     pub(super) trace: Option<String>,
+    /// 作业取消令牌（ADR-0070）：置位后槽发 `notifications/cancelled` 并丢弃迟到结果。
+    pub(super) cancel: CancelToken,
     /// Progress notifications go here while the call is in flight.
     pub(super) client: Option<crate::wire::control::channel::Reply>,
     /// The same progress notifications as typed events, for a caller that does

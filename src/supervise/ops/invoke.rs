@@ -50,6 +50,40 @@ pub(crate) enum Outcome {
     Rejected(Rejection),
 }
 
+/// 这个服务当前有没有可承载调用的载体（launcher、槽、工具型 hook 或插件）。
+///
+/// 与 [`call`] 的分支判定同一口径；装配点与 job API 不再各自拼一遍。
+pub(crate) fn can_call(host: &Supervisor, service: &Service) -> bool {
+    service.impl_ref.is_some()
+        || service.kind == Kind::Plugin
+        || service.is_tool_only()
+        || host.slots.contains_key(&service.id)
+}
+
+/// 派发前被内核拒绝：`Rejection` 没有失败类别，按各面既有的回复投影折回
+/// `Failure`，供作业表记录「未尝试」的终态。
+pub(crate) fn rejection_failure(rejection: Rejection) -> Failure {
+    match rejection {
+        Rejection::BadArguments { detail } => {
+            Failure::new(Class::FrameTooLarge, Retry::Never, detail)
+        }
+        Rejection::UnknownCapability { capability } => Failure::new(
+            Class::ImplementationError,
+            Retry::Never,
+            format!("unknown capability {capability}"),
+        ),
+    }
+}
+
+/// 没有可用载体时的 `NotRunning` 失败（延迟与类别与既有各面一致）。
+pub(crate) fn no_runtime_failure(detail: impl Into<String>) -> Failure {
+    Failure::new(
+        Class::NotRunning,
+        Retry::After(Duration::from_secs(1)),
+        detail,
+    )
+}
+
 /// `<id>.<capability>` 在严格一次性别名上的解析结果。
 pub(crate) enum ToolAlias<'a> {
     /// 不是严格别名；按普通能力名继续解析（找不到就是 unknown tool）。

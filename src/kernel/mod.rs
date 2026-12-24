@@ -20,6 +20,7 @@ pub mod category;
 pub mod contract;
 pub mod failure;
 pub mod hook;
+pub mod job;
 pub mod layout;
 pub mod peer;
 pub mod projection;

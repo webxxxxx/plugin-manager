@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::flow::run::{PauseReason, RunStatus, RunView};
 use crate::kernel::contract::{CancelToken, ReplySink};
+use crate::kernel::job::JobOwner;
 
 /// 一次等待控制队列的 `svcd.*` 步骤调用。
 pub(in crate::daemon) struct ControlCall {
@@ -20,6 +21,10 @@ pub(in crate::daemon) struct ControlCall {
     pub(in crate::daemon) params: Value,
     pub(in crate::daemon) done: ReplySink,
     pub(in crate::daemon) cancel: CancelToken,
+    /// `svcd.job_*` 步骤的 owner（flow run）；其它管理调用为 `None`。
+    pub(in crate::daemon) owner: Option<JobOwner>,
+    /// `svcd.job_wait` 的调用方等待预算（节点剩余 deadline，毫秒）。
+    pub(in crate::daemon) wait_budget_ms: Option<u64>,
 }
 
 /// 已交给 `Daemon::handle`、等待 JSON-RPC 回复行的控制调用。事件循环轮询

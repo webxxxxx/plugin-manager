@@ -177,6 +177,16 @@ sequenceDiagram
 
 daemon 只递交调用，不等待；slot 事件循环在完成/超时时调用 `done`，所以慢插件占 pending 表而不是线程。progress 走原客户端通道，最终结果走 `done`。flow step 没有控制通道：它把 `EventSink` 交给 `Wire::call`，事件按 `(step, attempt)` 记进 run 记录，结果仍是单值（#523）。
 
+所有能力调用都先进入调用作业（call job）内核（ADR-0070）：作业带 id、owner
+（插件 / flow run / 管理面操作者）、状态、等待预算、执行预算、取消令牌与结果
+或失败。同步的 `tools/call`、`svcd.call` 与 flow step 是「提交并等待」：等待
+窗口到期返回原 `Timeout` 并终止工作；通过 `svcd.job_*` 提交的作业等待窗口到期
+只返回 `running + job_id`，工作继续到执行预算到期或显式取消。三类载体统一：
+等待到期不终止工作，只有执行预算到期或显式取消才终止（slot 发
+`notifications/cancelled` 并丢弃迟到结果，hook 杀进程树，builtin 按自己的取消
+语义）。普通同步调用只在 daemon 内存留临时作业记录；只有 job API 提交的作业
+写 `<data>/run/jobs`，daemon 重启把运行中的标 `interrupted` 且不自动续跑。
+
 ## 5. 目录
 
 ```
@@ -188,6 +198,8 @@ src/
     assembly.rs               HTTP 面装配与 bind 解析
     driver.rs                 控制通道循环：drain / handle / dispatch
     tools.rs                  tools/list 快照、分页与 tools/call 投影
+    jobs.rs                   调用作业表（ADR-0070）：状态、等待者、TTL/容量与持久化
+    job_api.rs                svcd.job_* 能力：owner 隔离、执行预算、载体取消
     plugins.rs                install / uninstall / enable 的跨域编排
     shutdown.rs               多调用入口的 stop 客户端
     tests.rs                  装配点的行为测试（只在 cfg(test) 下编译）
@@ -198,6 +210,7 @@ src/
     registry.rs                 注册表：定义、能力索引、依赖与环检测
     invoke.rs                   一次调用：超时、重试、取消、预算
     failure.rs                  失败类别 + 可重试性 + 汇合聚合
+    job.rs                      调用作业的状态/owner/视图类型（ADR-0070）
     projection.rs               状态与运行面 → 各对外面的唯一来源（值投影；协议投影在面）
     script.rs                   脚本动作与重启策略的文本判定（manage 与 supervise 共用）
     layout.rs                   插件目录与 manifest 路径规则（manage 与 supervise 共用）

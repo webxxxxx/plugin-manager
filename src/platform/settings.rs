@@ -62,6 +62,11 @@ pub struct Settings {
     /// 调用统计的落盘周期（秒）；`0` 关闭统计且不产生 `stats.log`。默认 300。
     /// 见 ADR-0024。
     pub stats_interval_secs: Option<u64>,
+    /// 完成后的调用作业保留多久（秒，默认 3600）。见 ADR-0070。
+    pub job_ttl_secs: Option<u64>,
+    /// 每个 owner 最多保留多少条已完成的调用作业（默认 128，至少 1）。
+    /// 见 ADR-0070。
+    pub job_max_per_owner: Option<usize>,
     /// How often the supervisor compares the `services.d` fingerprint and
     /// reconciles. Milliseconds; `0` disables the periodic rescan. Default:
     /// 5000.
@@ -283,6 +288,16 @@ impl Settings {
     /// 也不为它安排定时器（ADR-0024）。
     pub fn stats_interval_secs(&self) -> u64 {
         self.stats_interval_secs.unwrap_or(300)
+    }
+
+    /// 完成后的调用作业保留时长（ADR-0070）：默认 1 小时。
+    pub fn job_ttl(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.job_ttl_secs.unwrap_or(60 * 60))
+    }
+
+    /// 每个 owner 最多保留的已完成调用作业数（ADR-0070）：默认 128。
+    pub fn job_max_per_owner(&self) -> usize {
+        self.job_max_per_owner.unwrap_or(128).max(1)
     }
 }
 

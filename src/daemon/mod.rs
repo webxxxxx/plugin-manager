@@ -51,6 +51,8 @@ mod flow_api;
 mod flow_runtime;
 #[cfg(feature = "flow")]
 mod flow_targets;
+mod job_api;
+mod jobs;
 mod pending;
 mod plugins;
 mod shutdown;
@@ -129,6 +131,9 @@ struct Daemon {
     pub(crate) blocking: blocking::BoundedPool<blocking::HostTask>,
     /// 异步命令的 pending 表（#554）：池完成结果在这里推进下一段。
     pub(crate) pending: pending::PendingCommands,
+    /// 调用作业表（ADR-0070）：所有能力调用先落到这里；job API 提交的作业
+    /// 落盘，同步调用只在内存。
+    pub(crate) jobs: jobs::CallJobs,
     /// 事件循环心跳与卡顿看门狗（#551）。
     pub(crate) watchdog: watchdog::Watchdog,
     /// 下一次允许发布控制台快照的 monotonic 毫秒；合并写入、不逐循环重建。
@@ -218,6 +223,12 @@ impl Daemon {
         );
         let pending = pending::PendingCommands::new(completion_rx);
         let watchdog = watchdog::Watchdog::new(config.settings.watchdog_enabled(workload));
+        let jobs = jobs::CallJobs::new(
+            config.paths.clone(),
+            config.settings.job_ttl(),
+            config.settings.job_max_per_owner(),
+        );
+        jobs.load();
         Daemon {
             config,
             host,
@@ -235,6 +246,7 @@ impl Daemon {
             control_waiters: Vec::new(),
             blocking,
             pending,
+            jobs,
             watchdog,
             next_console_at: 0,
         }

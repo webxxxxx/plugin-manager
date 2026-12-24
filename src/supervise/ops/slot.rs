@@ -7,7 +7,9 @@ use serde_json::{json, Value};
 
 #[cfg(test)]
 use crate::kernel::contract::ProgressToken;
-use crate::kernel::contract::{Contract, EventSink, Invocation, Reply, ReplySink, Settled};
+use crate::kernel::contract::{
+    CancelToken, Contract, EventSink, Invocation, Reply, ReplySink, Settled,
+};
 use crate::kernel::failure::{Class, Failure, Rejection, Retry};
 use crate::kernel::registry::{Exec, Hook, Lifecycle, Ready, Restart, State};
 use crate::platform::host::wake::Wake;
@@ -62,6 +64,8 @@ pub(crate) struct BridgeCall {
     pub(crate) service: String,
     pub(crate) capability: String,
     pub(crate) arguments: Value,
+    /// 可选的执行预算（ADR-0070）；已校验为正整数。
+    pub(crate) timeout_ms: Option<u64>,
     pub(crate) reply: mpsc::SyncSender<String>,
 }
 

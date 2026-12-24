@@ -337,6 +337,7 @@ impl CapabilityRouter for Bridge {
         let (reply, received) = std::sync::mpsc::channel();
         self.send(HostRequest::Call(CallRequest {
             flow: self.flow.clone(),
+            run: self.run.clone(),
             uses: uses.to_string(),
             binding: binding.clone(),
             input: input.clone(),

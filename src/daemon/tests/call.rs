@@ -113,3 +113,5 @@ fn a_successful_response_has_no_call_number() {
         .expect("reply");
     assert_eq!(line, r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#);
 }
+
+mod job_tests;

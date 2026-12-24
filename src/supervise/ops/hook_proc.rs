@@ -87,6 +87,9 @@ pub(crate) enum Unfinished {
 
 /// 等 `child` 退出；超时或取消就把整棵树杀掉再返回，钩子的子孙不许活过这次调用。
 ///
+/// `tree` 是宿主在 spawn 前建、spawn 后把子进程挂进去的树守卫；Unix 没有树
+/// 句柄（`None`），退回按进程组杀，Windows 由 job object 覆盖整棵树。
+///
 /// `poll` 在每次等待之间跑一次：钩子运行时监督循环还得照看插件 stdio，不能让一次
 /// 同步等待把管道卡住。
 pub(crate) fn wait(
@@ -95,6 +98,7 @@ pub(crate) fn wait(
     cancel: Option<&CancelToken>,
     poll: &mut dyn FnMut(),
     step: Duration,
+    tree: Option<&crate::platform::host::process::Tree>,
 ) -> Result<ExitStatus, Unfinished> {
     let deadline = Instant::now() + timeout;
     let outcome = loop {
@@ -113,8 +117,12 @@ pub(crate) fn wait(
         std::thread::sleep(step);
     };
     if outcome.is_err() {
-        // 钩子在自己的进程组里：停整棵树，别只停 leader。
-        crate::platform::host::process::kill_now(child);
+        // 钩子在自己的进程组/树守卫里：停整棵树，别只停 leader。
+        if let Some(tree) = tree {
+            tree.terminate();
+        } else {
+            crate::platform::host::process::kill_now(child);
+        }
         let _ = child.wait();
     }
     outcome
