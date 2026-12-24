@@ -176,7 +176,16 @@ fn the_host_capability_catalog_exposes_sources_and_stays_out_of_tool_projections
     let mut demo = live_plugin("demo", &["echo"]);
     demo.display_name = Some("演示插件".into());
     let (_sender, receiver) = mpsc::channel();
-    let mut daemon = Daemon::new(registry(vec![demo]), receiver, None);
+    let mut daemon = Daemon::new(
+        registry(vec![
+            demo,
+            plugin("stopped", &["echo"]),
+            live_plugin("agent", &["status"]),
+            live_plugin("mcp", &["tools"]),
+        ]),
+        receiver,
+        None,
+    );
     let before = daemon
         .tools_page(None, None, now())
         .expect("registry.tools before the query");
@@ -191,17 +200,27 @@ fn the_host_capability_catalog_exposes_sources_and_stays_out_of_tool_projections
         .find(|tool| tool["name"] == "demo.echo")
         .expect("demo.echo");
     assert_eq!(echo["plugin"], "demo");
-    assert_eq!(echo["pluginDisplay"], "演示插件");
+    assert_eq!(echo["pluginName"], "演示插件");
     assert_eq!(echo["annotations"]["readOnlyHint"], false);
     let management = tools
         .iter()
         .find(|tool| tool["name"] == "svcd.services")
         .expect("svcd.services");
     assert_eq!(management["plugin"], "svcd");
-    assert_eq!(management["pluginDisplay"], "svcd");
-    assert!(tools
-        .iter()
-        .all(|tool| tool["name"] != "svcd.capability_catalog"));
+    assert_eq!(management["pluginName"], "svcd");
+    for hidden in [
+        "stopped.start",
+        "agent.status",
+        "mcp.tools",
+        "svcd.start",
+        "svcd.shutdown",
+        "svcd.capability_catalog",
+    ] {
+        assert!(
+            tools.iter().all(|tool| tool["name"] != hidden),
+            "host catalog must not contain {hidden}"
+        );
+    }
 
     let page = daemon
         .tools_page(None, None, now())
@@ -242,8 +261,19 @@ fn the_host_capability_catalog_advances_with_registry_changes() {
 
     let mut extra = live_plugin("extra", &["ping"]);
     extra.display_name = Some("额外插件".into());
-    daemon.host.registry.insert(extra).expect("insert");
-    daemon.bump_catalog();
+    daemon
+        .finish_install(
+            crate::kernel::call::CallId::FIRST,
+            "extra",
+            "1.0.0",
+            false,
+            extra,
+            false,
+            false,
+            false,
+            &clock(),
+        )
+        .expect("the install path commits the plugin and bumps the catalog");
 
     let stale = catalog(&mut daemon, json!({"cursor": stale_cursor}));
     assert_eq!(stale["error"]["code"], -32602, "unexpected reply: {stale}");

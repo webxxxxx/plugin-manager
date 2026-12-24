@@ -19,6 +19,33 @@ use super::job_api::projector_for;
 use super::jobs::JobSpec;
 use super::Daemon;
 
+/// 宿主能力目录的静态排除规则，与 Agent 现有口径一致。文件/Web 能力是否被
+/// 原生工具替代取决于 Agent 的配置，留给 Agent 侧判断。
+fn host_catalog_tool_allowed(name: &str) -> bool {
+    if name.starts_with("agent.") || name.starts_with("mcp.") || name.ends_with(".start") {
+        return false;
+    }
+    if let Some(capability) = name.strip_prefix("svcd.") {
+        if matches!(
+            capability,
+            "start"
+                | "stop"
+                | "restart"
+                | "enable"
+                | "disable"
+                | "reload"
+                | "install"
+                | "uninstall"
+                | "restart_daemon"
+                | "shutdown"
+                | "upgrade"
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
 impl Daemon {
     pub(super) fn tool_list(&self, now: Now) -> Vec<Value> {
         let mut tools = mcp_tools::tools(&self.host.registry, |id| self.host.is_live(id, now));
@@ -73,11 +100,18 @@ impl Daemon {
                     .map(|display| (service.id.clone(), display.clone()))
             })
             .collect();
-        let page = {
-            let tools = self.tool_list_cached(now);
-            catalog::page(tools, version, cursor, limit)
-                .map_err(|error| ProblemError::new(Problem::Invalid, error.to_string()))?
-        };
+        let tools: Vec<Value> = self
+            .tool_list_cached(now)
+            .iter()
+            .filter(|tool| {
+                tool.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(host_catalog_tool_allowed)
+            })
+            .cloned()
+            .collect();
+        let page = catalog::page(&tools, version, cursor, limit)
+            .map_err(|error| ProblemError::new(Problem::Invalid, error.to_string()))?;
         let tools: Vec<Value> = page
             .tools
             .into_iter()
@@ -92,7 +126,7 @@ impl Daemon {
                         .cloned()
                         .unwrap_or_else(|| plugin.clone());
                     tool["plugin"] = json!(plugin);
-                    tool["pluginDisplay"] = json!(display);
+                    tool["pluginName"] = json!(display);
                 }
                 tool
             })
