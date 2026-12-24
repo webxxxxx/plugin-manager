@@ -191,7 +191,7 @@ _Avoid_: 调用埋点、监控指标（那是外部采集器）、健康度
 _Avoid_: 无服务模式（那是 `--no-service`）
 
 **mcp**:
-multicall 二进制的 MCP 桥入口名；把 MCP 客户端接到常驻 svcd。
+multicall 二进制的 MCP 桥入口名；把 MCP 客户端接到常驻 svcd。与宿主托管的 `mcp` core 包不是同一件事，后者见「MCP 出站」。
 _Avoid_: MCP server、stdio server
 
 **multicall 二进制**:
@@ -207,8 +207,20 @@ _Avoid_: 文件缓存、附件
 _Avoid_: 接口、API、插件规范
 
 **调用（Invocation）**:
-一次「请某个服务做某件事」：目标能力、参数、超时、预算，以及它带来的结果或失败类别。大内容不进调用信封，只传引用。
+一次「请某个服务做某件事」：目标能力、参数、超时、预算，以及它带来的结果或失败类别。大内容不进调用信封，只传引用。一次调用在宿主内核里是一个调用作业（Call job）。
 _Avoid_: 请求、request（那是协议层的报文）
+
+**调用作业（Call job）**:
+宿主内核跟踪的一次能力调用执行：拥有 id、owner、状态、等待预算、执行预算、取消以及结果或失败。同步调用只是「提交并等待」一个调用作业；等待窗口返回 running 后它继续存在，直到完成、执行预算到期或显式取消。见 [ADR-0070](docs/adr/0070-call-jobs-and-wait-budget.md)。
+_Avoid_: 后台任务（Agent UI / `jobs` 工具文案里的展示叫法，不是领域术语）、任务、job
+
+**等待预算（Wait budget）**:
+调用方在一次调用上愿意等待的时间。到期时，没有 handle 的同步调用得到 Timeout 并终止工作；通过 job API 提交的调用得到 running 与 job id，工作继续执行。
+_Avoid_: 超时、执行预算
+
+**执行预算（Execution budget）**:
+一次调用最多被允许执行的时间；缺省取 `default_timeout`，按服务契约的 `max_timeout` 夹取。只有执行预算到期或显式取消才终止调用作业。
+_Avoid_: 超时（那是到点终止的失败，不是预算）、等待预算
 
 **调用号（CallId）**:
 svcd 收到一条管理请求时分配的进程内序号，从 1 起、重启归零。它出现在错误响应的 `error.data.call`、HTTP 失败的 `X-Request-Id` 头、MCP 失败结果的 `_meta["io.svcd/call"]`，以及这次请求写下的日志行（`call=7 ...`）里，用来把一次失败的安装或调用与日志对上。`Daemon` 每次 `tools/call` 也把它填进 `Invocation::trace`，所以槽的超时行与 hook 日志的起始行带同一个号。它不是幂等键，也不跨重启唯一：`svcd.log` 的 `starting` 行是归属边界。见 [ADR-0033](docs/adr/0033-a-call-number-names-one-request.md)。
@@ -576,8 +588,12 @@ _Avoid_: 设备型号、arch、ABI 版本号、白名单
 _Avoid_: refresh、rescan（作为用户命令时）
 
 **MCP 出站（outbound MCP）**:
-svcd 作为**客户端**调用外部 MCP server 的能力：`mcp.tools` 取工具清单、`mcp.call` 调用工具。契约里只有这两个能力，工具不注册成能力；工具目录在编辑期发现，加载期与校验期不联网（ADR-0049）。
+svcd 作为**客户端**调用外部 MCP server 的能力：`mcp.servers` 列配置、`mcp.tools` 取工具清单、`mcp.call` 调用工具。工具不注册成能力；工具目录在编辑期发现，加载期与校验期不联网（ADR-0050 取代 ADR-0049）。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
 _Avoid_: MCP 客户端插件、MCP 代理、聚合器
+
+**MCP 会话（MCP session）**:
+`mcp` core 作为客户端连接某个外部 MCP server 的长期会话状态（例如 HTTP 的 `Mcp-Session-Id` 与已打开的目标）；按 server 与鉴权指纹归属 mcp 组件。一次请求超时或取消不会丢弃它，只在传输/协议失效、组件停止或配置变更时重建。它不是 agent 的「会话（Session）」，也不是宿主作为 MCP server 的 Streamable HTTP 面。见 [ADR-0070](docs/adr/0070-call-jobs-and-wait-budget.md)。
+_Avoid_: 会话（单独的「会话」只指 agent 会话）、连接、上下文
 
 **flow 旁路配置（flow config）**:
 跟着一条 flow 走、不进 flow 定义的宿主侧状态，放在与定义同目录的 `<id>.config.json`（目前只有 `triggers_armed`）。它随 flow 存在，但**不属于 bundle**、不随分发走（ADR-0049）。

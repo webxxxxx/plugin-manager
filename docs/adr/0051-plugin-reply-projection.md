@@ -32,3 +32,9 @@ Accepted（2026-12-05）。决议 #612；投影收敛见 #620，MCP 出站按本
 - 投影实现现在有多份（flow、托盘、安装 job、自升级）；收敛到一处是 #620，行为不变。
 - #615 的 `mcp.call` 返回能力值（结构化内容），不是外部工具的 `content` 数组。
 - 拒绝的备选：把 `outputSchema` 定义成信封（字段端口对所有插件一样，且与 step 值错位）；或在清单里再加一个 `valueSchema`（两套 schema 让作者写两遍，收益不抵成本）。
+
+## 修订（2026-12-25，#1166）
+
+[ADR-0070](0070-call-jobs-and-wait-budget.md) 的 job 视图把 `result` 定义为同一条投影后的
+能力值（大值仍走 `$blob`），失败保留 `{class, retry, detail}`；同步调用的投影规则与
+`outputSchema` 语义不变。

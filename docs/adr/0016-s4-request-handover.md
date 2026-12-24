@@ -53,3 +53,10 @@ Accepted。细化 [ADR-0012](0012-protocol-is-server-plus-face.md)；切片见 #
 - 完成槽封住后迟到的完成只能记日志，不能写回一个已经结束的请求；这消除 use-after-response 的竞态。
 - `Blocking` 任务在派发前检查 cancellation token；#131 起 job 还带 `control_timeout_secs`（默认 30，clamp 1..300）deadline，控制往返以短轮询读并同时检查断开 token。卡死的 supervisor 让 worker 在 deadline 内返回 504（`timeout`），连接随之释放；503 仍只表示阻塞队列满。超时/取消的连接不回到连接池，迟到的回包不会污染下一次请求。Unix 用零超时 `poll`、Windows 用 `PeekNamedPipe` 在每次读之前判断是否有字节，所以半帧之后的 `fill_buf` 立即返回 `WouldBlock` 而不是阻塞到下一块数据；等待间隔由外层 20 ms 轮询承担，两种平台都能在轮询周期内观察断开。install/import 是不同的 seam：它们跑在 stream job 里，控制往返仍是 CLI 式无 deadline（安装 hook 可以合法超过 30 s），由 stream driver 的传输超时约束连接，不在本切片的 Blocking deadline 内。
 - #117 的 face 曾复用 `api.rs` 的 control-channel / 错误映射 / `require_plugin` helper；#131 把这些 helper 下沉到 `face/support.rs`，`api` 只保留组合根与 Windows 回退并从上方调用。face 不再 `use crate::api`，`arch-map.json` 把 `api` 记为 compose 层。
+
+## 修订（2026-12-25，#1166）
+
+[ADR-0070](0070-call-jobs-and-wait-budget.md) 的 `job_start` / `job_wait` / `job_get` /
+`job_cancel` / `job_list` 都是短控制往返；长工作由宿主调用作业承载，不再由单个 HTTP 请求
+占着等。`control_timeout_secs` 仍约束这些短往返，客户端传入的 `wait_ms` 不能超过自己的
+等待预算；Blocking 路由 deadline 与取消语义不变。

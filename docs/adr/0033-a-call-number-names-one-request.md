@@ -35,3 +35,9 @@ Accepted（2026-11-28）。落地 #343。
 - MCP `tools/call` 的失败在 `_meta["io.svcd/call"]` 带号（`isError` 结果）；JSON-RPC 错误沿用 `error.data.call`，modern 收尾改为合并 `_meta` 而不是替换（#347）。
 - 号同时填进 `Invocation::trace`，所以插件的超时行（`call=7 demo: tools/call #3 read timed out`）与 hook 日志的起始行也能带同一个号；插件帧里看不到它（#348）。
 - 号不持久化，所以它不能当幂等键，也不能用来轮询一个已经结束的安装。
+
+## 修订（2026-12-25，#1166）
+
+[ADR-0070](0070-call-jobs-and-wait-budget.md) 新增跨调用可查询的调用作业 id；
+它与本 ADR 的进程内 `CallId`（`call=N`）是两种 id：job id 持久、不透明、受 owner 隔离，
+不能拿 `CallId` 代替，也不能拿 job id 当一次管理请求的日志号。
