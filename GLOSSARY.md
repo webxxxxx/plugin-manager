@@ -588,12 +588,28 @@ _Avoid_: 设备型号、arch、ABI 版本号、白名单
 _Avoid_: refresh、rescan（作为用户命令时）
 
 **MCP 出站（outbound MCP）**:
-svcd 作为**客户端**调用外部 MCP server 的能力：`mcp.servers` 列配置、`mcp.tools` 取工具清单、`mcp.call` 调用工具。工具不注册成能力；工具目录在编辑期发现，加载期与校验期不联网（ADR-0050 取代 ADR-0049）。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
+svcd 作为**客户端**调用外部 MCP server 的能力：`mcp.servers` 列配置、`mcp.tools` 取工具清单、`mcp.call` 调用工具。工具不注册成能力；MCP 工具清单在编辑期发现，加载期与校验期不联网（ADR-0050 取代 ADR-0049）。见 [ADR-0050](docs/adr/0050-core-capabilities-are-host-managed-packages.md)。
 _Avoid_: MCP 客户端插件、MCP 代理、聚合器
 
 **MCP 会话（MCP session）**:
 `mcp` core 作为客户端连接某个外部 MCP server 的长期会话状态（例如 HTTP 的 `Mcp-Session-Id` 与已打开的目标）；按 server 与鉴权指纹归属 mcp 组件。一次请求超时或取消不会丢弃它，只在传输/协议失效、组件停止或配置变更时重建。它不是 agent 的「会话（Session）」，也不是宿主作为 MCP server 的 Streamable HTTP 面。见 [ADR-0070](docs/adr/0070-call-jobs-and-wait-budget.md)。
 _Avoid_: 会话（单独的「会话」只指 agent 会话）、连接、上下文
+
+**MCP 工具清单（MCP tool list）**:
+一个外部 MCP server 通过 `tools/list` 返回的原始工具元数据集合；是工具目录的外部来源，按 server 缓存，不按项目分配。
+_Avoid_: 工具目录、MCP 工具目录
+
+**工具目录（Agent tool catalog）**:
+Agent 在项目范围内维护的来源无关工具集合，是模型搜索、描述与调用按需工具的入口；条目来自宿主能力目录与外部 MCP 工具清单，顶层工具也在其中。内置工具不在此目录。见 [ADR-0071](docs/adr/0071-agent-tool-catalog-and-host-capabilities.md)。
+_Avoid_: 宿主工具目录、工具索引
+
+**宿主能力目录（Host capability catalog）**:
+宿主（svcd）自身服务能力面投影为工具后的元数据集合；是工具目录的宿主来源，不包含外部 MCP server 的工具清单。见 [ADR-0071](docs/adr/0071-agent-tool-catalog-and-host-capabilities.md)。
+_Avoid_: local 工具目录
+
+**顶层工具（Top-level tool）**:
+直接作为普通工具定义暴露在模型请求里、无需经过工具目录搜索即可调用的工具；没有进入顶层的工具只能经工具目录按需发现后调用。见 [ADR-0071](docs/adr/0071-agent-tool-catalog-and-host-capabilities.md)。
+_Avoid_: 常驻宿主工具（旧称）、直接工具
 
 **flow 旁路配置（flow config）**:
 跟着一条 flow 走、不进 flow 定义的宿主侧状态，放在与定义同目录的 `<id>.config.json`（目前只有 `triggers_armed`）。它随 flow 存在，但**不属于 bundle**、不随分发走（ADR-0049）。
