@@ -95,9 +95,10 @@ allowlist 配置；能调什么由「你是谁」决定。
   `job_start` / `job_wait` / `job_get` / `job_cancel` / `job_list` 五个调用作业
   能力（ADR-0070）、只读的 `capability_catalog` 宿主能力目录查询（ADR-0071），
   以及 `agent.*`、`mcp.*`、`*.start`、`svcd` 生命周期操作之外的管理工具；
-  生命周期操作与未知 `svcd.*` 仍回 `-32601`。管理调用走与控制通道相同的分发，
-  调用方 owner 仍是 `JobOwner::Plugin(plugin)`；经桥提交的作业 owner 也是插件，
-  插件只能看和操作自己的作业。
+  生命周期操作与未知 `svcd.*` 仍回 `-32601`。宿主能力目录查询与非生命周期
+  `svcd.*` 管理工具只对 `agent` 插件开放，其它插件调用回 `-32601`（`job_*` 仍对所有
+  插件开放）。管理调用走与控制通道相同的分发，调用方 owner 仍是
+  `JobOwner::Plugin(plugin)`；经桥提交的作业 owner 也是插件，插件只能看和操作自己的作业。
   `job_start` 可选 `purpose`（非空字符串）标记内部作业；内部作业不出现在插件/flow 的
   `job_list` 里，operator 可见，owner 仍可按 id `job_get` / `job_wait` / `job_cancel`。
 - 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
@@ -108,7 +109,8 @@ allowlist 配置；能调什么由「你是谁」决定。
 ## 宿主能力目录查询（ADR-0071）
 
 Agent 的 `HostProvider` 经桥调用 `svcd.capability_catalog` 读取宿主能力目录，
-不必再经 mcp core 的 `local` MCP server。请求参数只有可选的 `cursor` / `limit`：
+不必再经 mcp core 的 `local` MCP server；该查询只对 `agent` 插件开放。
+请求参数只有可选的 `cursor` / `limit`：
 
 ```json
 {"jsonrpc":"2.0","id":8,"method":"svcd.call",
@@ -138,9 +140,9 @@ Agent 的 `HostProvider` 经桥调用 `svcd.capability_catalog` 读取宿主能�
 
 Agent 的 `HostProvider` 直接经同一个 `svcd.call` 调用宿主工具：插件/core 能力
 继续按 `service` / `capability` 路由；`svcd.*` 管理工具使用短名作为
-`capability`（例如 `{"service":"svcd","capability":"services"}`），桥先确认它在
-宿主能力目录的允许范围内，再走与控制通道相同的管理分发，响应仍按请求的原 `id`
-回写。生命周期操作不属于宿主工具目录，走桥仍回 `-32601`。
+`capability`（例如 `{"service":"svcd","capability":"services"}`），只有 `agent`
+插件可用。桥先确认它在宿主能力目录的允许范围内，再走与控制通道相同的管理分发，
+响应仍按请求的原 `id` 回写。生命周期操作不属于宿主工具目录，走桥仍回 `-32601`。
 
 ## 修订（2026-12-18，插件互调）
 

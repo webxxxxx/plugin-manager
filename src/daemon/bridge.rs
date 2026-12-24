@@ -34,6 +34,8 @@ use super::Daemon;
 /// 结果超过这个字节数就离开帧、变成 `$blob`。预算取工具调用帧上限减去
 /// JSON-RPC 信封的余量，这样能放进这里的回复一定放得进槽写出的帧。
 const RESULT_MAX: usize = crate::wire::message::ipc::CALL_FRAME_MAX - 1024;
+/// 宿主能力目录查询与非生命周期管理工具只对 Agent 插件开放（ADR-0071）。
+const AGENT_TOOL_PLUGIN: &str = "agent";
 
 impl Daemon {
     /// 处理自上个 pump 以来槽排队的每一条 `svcd.call`。至少处理了一条时返回
@@ -217,6 +219,16 @@ impl Daemon {
                 }
             }
             "capability_catalog" => {
+                if plugin != AGENT_TOOL_PLUGIN {
+                    reply_error(
+                        reply,
+                        id,
+                        -32601,
+                        "the svcd.call bridge only exposes capability_catalog to the agent plugin",
+                        None,
+                    );
+                    return;
+                }
                 let (cursor, limit) = match parse_catalog_query(&arguments) {
                     Ok(query) => query,
                     Err(error) => {
@@ -236,26 +248,28 @@ impl Daemon {
             }
             _ => {
                 let method = format!("svcd.{capability}");
-                if let Some(tool) = management::named(&method) {
-                    if super::tools::host_catalog_tool_allowed(&method) {
-                        let line = json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "method": tool.method,
-                            "params": arguments,
-                        })
-                        .to_string();
-                        let incoming = PendingCall {
-                            line,
-                            reply: Reply::bridge(reply),
-                            endpoint: Endpoint::for_method(tool.method),
-                        };
-                        let caller = JobCaller {
-                            owner: JobOwner::Plugin(plugin),
-                            wait_budget_ms: timeout_ms,
-                        };
-                        self.handle_with_job_caller(clock, incoming, Some(caller));
-                        return;
+                if plugin == AGENT_TOOL_PLUGIN {
+                    if let Some(tool) = management::named(&method) {
+                        if super::tools::host_catalog_tool_allowed(&method) {
+                            let line = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "method": tool.method,
+                                "params": arguments,
+                            })
+                            .to_string();
+                            let incoming = PendingCall {
+                                line,
+                                reply: Reply::bridge(reply),
+                                endpoint: Endpoint::for_method(tool.method),
+                            };
+                            let caller = JobCaller {
+                                owner: JobOwner::Plugin(plugin),
+                                wait_budget_ms: timeout_ms,
+                            };
+                            self.handle_with_job_caller(clock, incoming, Some(caller));
+                            return;
+                        }
                     }
                 }
                 reply_error(

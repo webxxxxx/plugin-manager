@@ -5,7 +5,8 @@ use super::*;
 
 use crate::supervise::ops::slot::BridgeCall;
 
-fn call_with(
+fn call_as(
+    plugin: &str,
     service: &str,
     capability: &str,
     arguments: Value,
@@ -13,7 +14,7 @@ fn call_with(
     let (tx, rx) = mpsc::sync_channel(4);
     (
         BridgeCall {
-            plugin: "demo".into(),
+            plugin: plugin.into(),
             request: 7,
             service: service.into(),
             capability: capability.into(),
@@ -23,6 +24,14 @@ fn call_with(
         },
         rx,
     )
+}
+
+fn call_with(
+    service: &str,
+    capability: &str,
+    arguments: Value,
+) -> (BridgeCall, mpsc::Receiver<String>) {
+    call_as("demo", service, capability, arguments)
 }
 
 fn call(service: &str, capability: &str) -> (BridgeCall, mpsc::Receiver<String>) {
@@ -44,7 +53,7 @@ fn frame(rx: &mpsc::Receiver<String>) -> Value {
 }
 
 fn catalog(daemon: &mut Daemon, arguments: Value) -> Value {
-    let (request, rx) = call_with("svcd", "capability_catalog", arguments);
+    let (request, rx) = call_as("agent", "svcd", "capability_catalog", arguments);
     daemon.handle_bridge(&clock(), request);
     frame(&rx)
 }
@@ -326,6 +335,14 @@ fn the_host_capability_catalog_rejects_bad_queries_and_is_not_a_management_tool(
     let bad_cursor = catalog(&mut daemon, json!({"cursor": "not-a-cursor"}));
     assert_eq!(bad_cursor["error"]["code"], -32602);
 
+    let (request, rx) = call("svcd", "capability_catalog");
+    daemon.handle_bridge(&clock(), request);
+    assert_eq!(
+        frame(&rx)["error"]["code"],
+        -32601,
+        "only the agent plugin may read the host catalog"
+    );
+
     let (request, rx) = call("svcd", "start");
     daemon.handle_bridge(&clock(), request);
     assert_eq!(frame(&rx)["error"]["code"], -32601);
@@ -334,13 +351,21 @@ fn the_host_capability_catalog_rejects_bad_queries_and_is_not_a_management_tool(
 #[test]
 fn the_bridge_calls_non_lifecycle_management_tools_and_still_refuses_lifecycle() {
     let mut daemon = daemon();
-    let (request, rx) = call_with("svcd", "services", json!({}));
+    let (request, rx) = call_as("agent", "svcd", "services", json!({}));
     daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
     assert!(
         reply["result"]["services"].is_array(),
         "unexpected reply: {reply}"
+    );
+
+    let (request, rx) = call_with("svcd", "services", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    assert_eq!(
+        frame(&rx)["error"]["code"],
+        -32601,
+        "non-agent plugins cannot call management tools through the bridge"
     );
 
     for capability in [
@@ -351,7 +376,7 @@ fn the_bridge_calls_non_lifecycle_management_tools_and_still_refuses_lifecycle()
         "uninstall",
         "shutdown",
     ] {
-        let (request, rx) = call_with("svcd", capability, json!({}));
+        let (request, rx) = call_as("agent", "svcd", capability, json!({}));
         daemon.handle_bridge(&clock(), request);
         let reply = frame(&rx);
         assert_eq!(reply["error"]["code"], -32601, "{capability}: {reply}");
