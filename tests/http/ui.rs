@@ -300,7 +300,7 @@ fn serves_the_embedded_console() {
             && html.contains("function openRunStream")
             && html.contains("function handleRunFrame")
             && html.contains("function clearFlowRuns")
-            && html.contains("清空已结束的运行记录")
+            && html.contains("清空运行记录")
             && html.contains("Last-Event-ID")
             && html.contains("/events'")
             && !html.contains("EventSource")

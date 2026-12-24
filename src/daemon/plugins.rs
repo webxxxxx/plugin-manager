@@ -233,6 +233,10 @@ impl Daemon {
         if staged.manifest.kind == crate::kernel::registry::Kind::Core {
             return self.commit_routed_core(staged, install, call, clock);
         }
+        // 升级后不再声明的应用 flow 由安装事务删除；先走删除 flow 的同一套
+        // 清理，把它们的运行数据（含未结束的 run）清掉，清不掉就不落盘。
+        let id = staged.manifest.id().to_string();
+        self.clear_app_flows(&id, Some(&staged.manifest))?;
         let host_interpreter = plugin::prepare_staged(&staged, allow_hooks)?;
         let mut resolver = PreloadedComponents {
             packages: preloaded_components(&self.config.paths, &install.components)?,

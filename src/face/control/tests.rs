@@ -332,12 +332,15 @@ fn flow_v4_methods_parse() {
         FlowCommand::RunDefinition { id } if id == "r-1"
     ));
     assert!(matches!(
-        flow_command("flow.runs.clear", json!({"flow": "digest"})),
-        FlowCommand::RunsClear { flow: Some(flow) } if flow == "digest"
+        flow_command("flow.runs.clear", json!({"flow": "digest", "include_active": true})),
+        FlowCommand::RunsClear { flow: Some(flow), include_active: true } if flow == "digest"
     ));
     assert!(matches!(
         flow_command("flow.runs.clear", json!({})),
-        FlowCommand::RunsClear { flow: None }
+        FlowCommand::RunsClear {
+            flow: None,
+            include_active: false
+        }
     ));
 
     for (method, params, needle) in [
@@ -355,6 +358,11 @@ fn flow_v4_methods_parse() {
         ("flow.def.delete", json!({}), "requires id"),
         ("flow.def.validate", json!({}), "requires definition"),
         ("flow.def.arm", json!({"id": "digest"}), "requires armed"),
+        (
+            "flow.runs.clear",
+            json!({"include_active": "yes"}),
+            "include_active must be a boolean",
+        ),
         ("flow.runs.start", json!({}), "requires flow"),
         ("flow.runs.get", json!({}), "requires id"),
         (

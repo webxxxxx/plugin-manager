@@ -200,24 +200,27 @@ impl Daemon {
                 if !store.exists(&id).map_err(store_error)? {
                     return Err(store_error(StoreError::NotFound(id)));
                 }
-                let (active, finished) = self.flow.runs_of_flow(&id);
-                if !active.is_empty() {
+                // 先删运行数据再删定义：未结束的 run 也取消并清掉；只要还有
+                // 运行数据没清掉就保持定义不变，操作员可以重试，不会留下
+                // 「定义没了、journal 还在」的孤儿。
+                let report = self.flow.clear_runs(Some(&id), true);
+                if !report.skipped.is_empty() {
                     return Err(ProblemError::new(
-                        Problem::Conflict,
+                        Problem::Internal,
                         format!(
-                            "flow {id} 还有未结束的 run：{}；先取消或等它们结束后再删定义",
-                            active.join(", ")
+                            "flow {id} 的运行数据没有全部清掉：{}；稍后重试",
+                            report.skipped.join(", ")
                         ),
                     ));
                 }
-                // 先删运行数据再删定义：删 journal 失败时定义还在，操作员可以
-                // 重试；反过来会留下「定义没了、journal 还在」的孤儿。
-                let mut runs_deleted = 0usize;
-                for run in &finished {
-                    match self.flow.delete(run) {
-                        Ok(()) => runs_deleted += 1,
-                        Err(ControlError::UnknownRun(_)) => {}
-                        Err(error) => return Err(control_error(run, error)),
+                let runs_deleted = report.deleted.len();
+                let config_path = crate::flow::config::path(&self.config.paths.flows_dir, &id);
+                match std::fs::remove_file(&config_path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(Problem::Internal
+                            .error(format!("remove {}: {error}", config_path.display())))
                     }
                 }
                 store.delete(&id).map_err(store_error)?;
@@ -357,10 +360,11 @@ impl Daemon {
                 Ok(None) => Err(unknown_run(&id)),
                 Err(error) => Err(control_error(&id, error)),
             },
-            FlowCommand::RunsClear { flow } => {
-                serde_json::to_value(self.flow.clear_finished(flow.as_deref()))
-                    .map_err(|error| ProblemError::new(Problem::Internal, error.to_string()))
-            }
+            FlowCommand::RunsClear {
+                flow,
+                include_active,
+            } => serde_json::to_value(self.flow.clear_runs(flow.as_deref(), include_active))
+                .map_err(|error| ProblemError::new(Problem::Internal, error.to_string())),
             FlowCommand::DefArm { id, armed } => {
                 // 不存在的 flow 是 404，不是「写一份没人读的配置」。
                 self.flow_store().read(&id).map_err(store_error)?;

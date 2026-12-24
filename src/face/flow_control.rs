@@ -115,9 +115,11 @@ pub(crate) enum FlowCommand {
     RunDefinition {
         id: String,
     },
-    /// 清空已结束 run 的运行数据；`flow` 缺省表示全部 flow。
+    /// 清空 run 的运行数据；`flow` 缺省表示全部 flow。`include_active` 为真时
+    /// 未结束的 run 先取消再删，默认只删终态。
     RunsClear {
         flow: Option<String>,
+        include_active: bool,
     },
     /// 触发器开关：写 `<flows>/<id>.config.json` 并让调度器重扫。
     DefArm {
@@ -313,6 +315,12 @@ pub(crate) fn parse(
         })),
         "flow.runs.clear" => Ok(v4(FlowCommand::RunsClear {
             flow: optional_string(params, "flow"),
+            include_active: optional_bool(
+                rpc_id,
+                params,
+                "include_active",
+                "flow.runs.clear include_active must be a boolean",
+            )?,
         })),
         "flow.def.arm" => Ok(v4(FlowCommand::DefArm {
             id: required_string(id.clone(), params, "id", "flow.def.arm requires id")?,
@@ -345,6 +353,26 @@ fn recovery_action(id: Option<Value>, params: &Value) -> Result<RecoveryAction, 
 
 fn optional_string(params: &Value, key: &str) -> Option<String> {
     params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// 可选布尔：缺键按 `false`，给了就必须是布尔，避免字符串把开关读偏。
+#[allow(clippy::result_large_err)]
+fn optional_bool(
+    id: Option<Value>,
+    params: &Value,
+    key: &str,
+    message: &str,
+) -> Result<bool, rpc::Response> {
+    match params.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(rpc::err_data(
+            id,
+            -32602,
+            message,
+            Problem::Invalid.error_data(),
+        )),
+    }
 }
 
 /// 必填布尔；缺键或类型不对都是参数错误（`false` 本身是合法值）。

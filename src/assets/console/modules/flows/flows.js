@@ -915,19 +915,24 @@ function reportClearedRuns(reply) {
   const deleted = reply && Array.isArray(reply.deleted) ? reply.deleted : [];
   const skipped = reply && Array.isArray(reply.skipped) ? reply.skipped : [];
   toast('已清空 ' + deleted.length + ' 条运行记录', 'ok');
-  if (skipped.length) toast(skipped.length + ' 条运行中的未删除', 'info');
+  if (skipped.length) toast(skipped.length + ' 条运行记录未清空（未结束或删除失败）', 'info');
 }
 
-// 清空所有已结束的运行记录：DELETE /api/v1/runs 返回 {deleted, skipped}，
-// 运行中的被后端跳过，页面照实报告被跳过的条数。
+// 清空运行记录：DELETE /api/v1/runs 默认只删已结束的 run；确认框里勾选
+// 「同时清空未结束的运行」时带 include_active=true，由后端先取消再删除。
 function clearAllRuns() {
   confirmAction({
     title: '清空运行数据',
-    message: '删除所有已结束 run 的 journal、snapshot 与 blob；运行中的记录会跳过。',
-    confirmLabel: '清空数据'
-  }).then(function (ok) {
-    if (!ok) return;
-    return flowPost('/api/v1/runs', undefined, 'DELETE').then(function (reply) {
+    message: '删除已结束 run 的 journal、snapshot 与 blob。',
+    confirmLabel: '清空数据',
+    checkbox: {
+      label: '同时清空未结束的运行（运行中、暂停、排队）',
+      checked: false
+    }
+  }).then(function (choice) {
+    if (!choice || !choice.ok) return;
+    const url = '/api/v1/runs' + (choice.checked ? '?include_active=true' : '');
+    return flowPost(url, undefined, 'DELETE').then(function (reply) {
       reportClearedRuns(reply);
       refreshFlows();
     }).catch(function (error) {
@@ -937,16 +942,22 @@ function clearAllRuns() {
   });
 }
 
-// 按流清空已结束的运行记录：DELETE /api/v1/flows/{id}/runs 只处理这一条流，
-// 其它流的记录不动；运行中的 run 同样由后端跳过。
+// 按流清空运行记录：DELETE /api/v1/flows/{id}/runs 只处理这一条流，
+// 其它流的记录不动；未结束的 run 同样只有勾选后才清。
 function clearFlowRuns(flowId) {
   confirmAction({
     title: '清空这个流的运行数据？',
-    message: '删除 flow ' + flowId + ' 所有已结束 run 的 journal、snapshot 与 blob；运行中的记录会跳过。',
-    confirmLabel: '清空数据'
-  }).then(function (ok) {
-    if (!ok) return;
-    return flowPost('/api/v1/flows/' + encodeURIComponent(flowId) + '/runs', undefined, 'DELETE').then(function (reply) {
+    message: '删除 flow ' + flowId + ' 已结束 run 的 journal、snapshot 与 blob。',
+    confirmLabel: '清空数据',
+    checkbox: {
+      label: '同时清空未结束的运行（运行中、暂停、排队）',
+      checked: false
+    }
+  }).then(function (choice) {
+    if (!choice || !choice.ok) return;
+    const url = '/api/v1/flows/' + encodeURIComponent(flowId) + '/runs' +
+      (choice.checked ? '?include_active=true' : '');
+    return flowPost(url, undefined, 'DELETE').then(function (reply) {
       reportClearedRuns(reply);
       refreshFlows();
     }).catch(function (error) {
@@ -1187,7 +1198,7 @@ function closeFlowAdd() {
 function deleteFlow(flow) {
   confirmAction({
     title: '删除 flow 定义？',
-    message: flow.id + ' 的定义文件和该 flow 的全部运行记录（journal、snapshot、blob）会一起删除；有未结束的 run 时删除会被拒绝。',
+    message: flow.id + ' 的定义文件和该 flow 的全部运行记录（journal、snapshot、blob）会一起删除；未结束的 run 会先取消再删除。',
     confirmLabel: '删除',
     danger: true
   }).then(function (ok) {
@@ -1461,7 +1472,7 @@ function openRunHistory(flowId) {
   if (RUN_HISTORY) RUN_HISTORY.dialog.close();
   const dialog = openDialog({
     title: '运行记录 · ' + flowId,
-    hint: '按排队时间倒序，最多显示最近 ' + FLOW_RUN_LIMIT + ' 条；删除只移除记录，运行中的不能删。',
+    hint: '按排队时间倒序，最多显示最近 ' + FLOW_RUN_LIMIT + ' 条；清空时可勾选一并清空未结束的 run。',
     className: 'run-history-dialog',
     width: 'min(720px, 96vw)',
     onClose: function () {
@@ -1471,7 +1482,7 @@ function openRunHistory(flowId) {
   const box = flowEl('div', 'run-history');
   dialog.body.appendChild(box);
   const clear = button('清空', 'ghost', function () { clearFlowRuns(flowId); });
-  clear.title = '清空已结束的运行记录，运行中的不能删';
+  clear.title = '清空运行记录（默认只清已结束的；未结束的可勾选一并清空）';
   dialog.actions.appendChild(clear);
   dialog.actions.appendChild(button('关闭', 'ghost', function () { dialog.close(); }));
   RUN_HISTORY = { flow: flowId, dialog: dialog, box: box, runs: [], loading: false };

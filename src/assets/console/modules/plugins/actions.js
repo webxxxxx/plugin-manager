@@ -300,8 +300,8 @@ function askToUninstall(refusal, file, root, backup) {
   document.body.appendChild(modal);
 }
 
-// A small promise wrapper around the console's own confirmation dialog. The
-// caller awaits a boolean; Escape, the overlay and 取消 all resolve false.
+// 控制台自己的确认弹框：普通调用像确认框一样返回布尔值；带 `options.checkbox`
+// 时返回 `{ ok, checked }`，把勾选项一起带回去。Escape、遮罩和取消都算未确认。
 function confirmAction(options) {
   options = options || {};
   return new Promise(function (resolve) {
@@ -330,6 +330,19 @@ function confirmAction(options) {
     head.appendChild(mark);
     head.appendChild(text);
 
+    let checkbox = null;
+    const option = options.checkbox ? document.createElement('label') : null;
+    if (option) {
+      option.className = 'confirm-option';
+      checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = options.checkbox.checked === true;
+      const label = document.createElement('span');
+      label.textContent = options.checkbox.label || '';
+      option.appendChild(checkbox);
+      option.appendChild(label);
+    }
+
     const actions = document.createElement('div');
     actions.className = 'confirm-actions';
     const cancel = button(options.cancelLabel || '取消', 'ghost', function () { close(false); });
@@ -337,6 +350,7 @@ function confirmAction(options) {
     actions.appendChild(cancel);
     actions.appendChild(confirm);
     panel.appendChild(head);
+    if (option) panel.appendChild(option);
     panel.appendChild(actions);
     modal.appendChild(panel);
     document.body.appendChild(modal);
@@ -351,7 +365,7 @@ function confirmAction(options) {
     function close(value) {
       document.removeEventListener('keydown', onKey);
       modal.remove();
-      resolve(value);
+      resolve(checkbox ? { ok: value, checked: checkbox.checked } : value);
     }
     document.addEventListener('keydown', onKey);
     modal.onclick = function (event) { if (event.target === modal) close(false); };

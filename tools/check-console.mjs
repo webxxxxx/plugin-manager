@@ -5105,7 +5105,10 @@ const CHECKS = [
       }
       const clear = functionBody(page, "clearAllRuns");
       for (const needle of [
-        "flowPost('/api/v1/runs', undefined, 'DELETE')",
+        "confirmAction(",
+        "checkbox:",
+        "?include_active=true",
+        "flowPost(url, undefined, 'DELETE')",
         "reportClearedRuns(reply)",
         "refreshFlows()",
       ]) {
@@ -5115,15 +5118,15 @@ const CHECKS = [
       for (const needle of [
         "Array.isArray(reply.deleted)",
         "Array.isArray(reply.skipped)",
-        "运行中的未删除",
+        "运行记录未清空",
       ]) {
         if (!report.includes(needle)) throw new Error("清空数据反馈 lost " + needle);
       }
-      return "the 编排 toolbar keeps 日志 and 清空数据 (DELETE /api/v1/runs, deleted/skipped feedback)";
+      return "the 编排 toolbar keeps 日志 and 清空数据 (DELETE /api/v1/runs, 可选 include_active, deleted/skipped feedback)";
     },
     mutate(page) {
       return page.replace(
-        "flowPost('/api/v1/runs', undefined, 'DELETE')",
+        "flowPost(url, undefined, 'DELETE')",
         "flowPost('/api/v1/flows/clear', undefined, 'DELETE')",
       );
     },
@@ -5258,28 +5261,34 @@ const CHECKS = [
   {
     id: "flow-run-history-clears-one-flow",
     run(page) {
-      // 运行记录弹框恢复 v1 的「清空已结束的运行记录」：按流 DELETE，确认后
-      // 按 {deleted, skipped} 报告并刷新。
+      // 运行记录弹框按流清空：默认只清已结束的，勾选后带 include_active=true；
+      // 确认后按 {deleted, skipped} 报告并刷新。
       const open = functionBody(page, "openRunHistory");
-      for (const needle of ["button('清空'", "clearFlowRuns(flowId)", "清空已结束的运行记录，运行中的不能删"]) {
+      for (const needle of [
+        "button('清空'",
+        "clearFlowRuns(flowId)",
+        "清空运行记录（默认只清已结束的；未结束的可勾选一并清空）",
+      ]) {
         if (!open.includes(needle)) throw new Error("the run history dialog lost " + needle);
       }
       const clear = functionBody(page, "clearFlowRuns");
       for (const needle of [
         "confirmAction(",
+        "checkbox:",
         "encodeURIComponent(flowId) + '/runs'",
-        "undefined, 'DELETE'",
+        "?include_active=true",
+        "flowPost(url, undefined, 'DELETE')",
         "reportClearedRuns(reply)",
         "refreshFlows()",
       ]) {
         if (!clear.includes(needle)) throw new Error("per-flow run clear lost " + needle);
       }
-      return "the run history dialog clears one flow's finished runs through DELETE /api/v1/flows/{id}/runs and reports deleted/skipped";
+      return "the run history dialog clears one flow's runs through DELETE /api/v1/flows/{id}/runs (optional include_active) and reports deleted/skipped";
     },
     mutate(page) {
       return page.replace(
-        "encodeURIComponent(flowId) + '/runs', undefined, 'DELETE'",
-        "encodeURIComponent(flowId), undefined, 'DELETE'",
+        "encodeURIComponent(flowId) + '/runs'",
+        "encodeURIComponent(flowId)",
       );
     },
   },

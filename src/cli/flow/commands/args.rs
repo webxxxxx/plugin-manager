@@ -319,6 +319,7 @@ pub(super) fn parse_logs(args: &[String]) -> Result<Command, ()> {
 
 pub(super) fn parse_clear(args: &[String]) -> Result<Command, ()> {
     let mut flow = None;
+    let mut include_active = false;
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
@@ -326,12 +327,17 @@ pub(super) fn parse_clear(args: &[String]) -> Result<Command, ()> {
             flow = Some(non_empty(take_value(args, &mut index)?)?);
         } else if let Some(value) = arg.strip_prefix("--flow=") {
             flow = Some(non_empty(value)?);
+        } else if arg == "--include-active" {
+            include_active = true;
         } else {
             return Err(());
         }
         index += 1;
     }
-    Ok(Command::Clear { flow })
+    Ok(Command::Clear {
+        flow,
+        include_active,
+    })
 }
 
 pub(super) fn parse_validate(args: &[String]) -> Result<Command, ()> {

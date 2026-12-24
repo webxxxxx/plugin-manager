@@ -1122,6 +1122,145 @@ fn clearing_runs_deletes_terminal_ones_and_skips_active_ones() {
     );
 }
 
+/// `?include_active=true`：未结束的 run 先取消再删；默认（不带参数）保留它们。
+/// 按流与全局两个入口共用同一语义。
+#[test]
+fn clearing_runs_with_include_active_removes_unfinished_runs_too() {
+    let mut sandbox = Sandbox::new();
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    for id in ["gate", "other"] {
+        assert_eq!(
+            put_definition(&address, id, &human_flow(id), None).status,
+            200,
+            "put {id}"
+        );
+    }
+    let started = start_run(&address, "gate", json!({}));
+    let parked = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &parked, "paused");
+    let started = start_run(&address, "other", json!({}));
+    let other = started.body["run_id"].as_str().expect("run_id").to_string();
+    wait_for_run(&sandbox, &address, &other, "paused");
+
+    // 默认按流清空：paused 不在删除范围。
+    let default_clear = request(&address, "DELETE", "/api/v1/flows/gate/runs", "", b"");
+    assert_eq!(default_clear.status, 200, "{:?}", default_clear.body);
+    assert_eq!(
+        default_clear.body["deleted"],
+        json!([]),
+        "{:?}",
+        default_clear.body
+    );
+    assert_eq!(
+        default_clear.body["skipped"],
+        json!([parked]),
+        "{:?}",
+        default_clear.body
+    );
+
+    // 勾选后按流清空：取消并删掉本流的 paused run，别的流不动。
+    let per_flow = request(
+        &address,
+        "DELETE",
+        "/api/v1/flows/gate/runs?include_active=true",
+        "",
+        b"",
+    );
+    assert_eq!(per_flow.status, 200, "{:?}", per_flow.body);
+    assert_eq!(
+        per_flow.body["deleted"],
+        json!([parked]),
+        "{:?}",
+        per_flow.body
+    );
+    assert_eq!(per_flow.body["skipped"], json!([]), "{:?}", per_flow.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{parked}"), "", b"").status,
+        404
+    );
+    assert!(
+        !sandbox
+            .data
+            .join("run")
+            .join("flow")
+            .join(format!("{parked}.journal.meta"))
+            .exists(),
+        "paused run 的 journal 应删掉"
+    );
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{other}"), "", b"").status,
+        200,
+        "别的 flow 的 run 不受影响"
+    );
+
+    // 全局清空带 include_active：剩下的 paused run 也取消并删掉。
+    let cleared = request(
+        &address,
+        "DELETE",
+        "/api/v1/runs?include_active=true",
+        "",
+        b"",
+    );
+    assert_eq!(cleared.status, 200, "{:?}", cleared.body);
+    assert_eq!(
+        cleared.body["deleted"],
+        json!([other]),
+        "{:?}",
+        cleared.body
+    );
+    assert_eq!(cleared.body["skipped"], json!([]), "{:?}", cleared.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{other}"), "", b"").status,
+        404
+    );
+
+    // 取值只认 true/false/1/0，别的值直接 400。
+    let bad = request(
+        &address,
+        "DELETE",
+        "/api/v1/runs?include_active=yes",
+        "",
+        b"",
+    );
+    assert_eq!(bad.status, 400, "{:?}", bad.body);
+}
+
+/// 删除定义时正在等慢 provider 的 run 也能立刻取消并清掉：取消令牌让 worker
+/// 放弃等宿主回包，事件循环即使正停在删除请求里也不会卡成死锁。
+#[test]
+fn deleting_a_definition_cancels_a_run_waiting_on_a_slow_provider() {
+    let (sandbox, address) = daemon_with_web_event_plugin(0x52);
+    assert_eq!(
+        put_definition(&address, "manual", &slow_flow("manual"), None).status,
+        200
+    );
+    let started = start_run(&address, "manual", json!({"slow@1": {"provider": "demo"}}));
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        &format!("run {run} never dispatched the slow call"),
+        Duration::from_secs(20),
+        || {
+            *last.borrow_mut() = run_record(&address, &run);
+            last.borrow()["nodes"]["slow"]["state"] == "started"
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+
+    let deleted = request(&address, "DELETE", "/api/v1/flows/manual", "", b"");
+    assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["deleted"], json!(true), "{}", deleted.body);
+    assert_eq!(deleted.body["runs_deleted"], json!(1), "{}", deleted.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        404
+    );
+    assert_eq!(definition(&address, "manual").status, 404);
+}
+
 /// 运行输入：`flow.runs.input` 投影出起跑时的 input/params/绑定/trigger。
 #[test]
 fn a_run_input_is_projected_by_the_input_endpoint() {
@@ -1794,9 +1933,10 @@ fn a_missing_definition_does_not_delete_its_orphan_runs() {
     );
 }
 
-/// 有未结束的 run 时删除定义被拒绝：定义与 run 都不动；取消后再删成功。
+/// 删除定义连同该流的未结束 run 一起清：先取消暂停/运行中的 run，再删运行
+/// 数据、旁路配置与定义；不会再因为有未结束 run 而拒绝。
 #[test]
-fn deleting_a_definition_with_an_unfinished_run_is_refused() {
+fn deleting_a_definition_cancels_and_removes_unfinished_runs() {
     let mut sandbox = Sandbox::new();
     sandbox.start_daemon();
     let address = sandbox.wait_for_http();
@@ -1808,40 +1948,35 @@ fn deleting_a_definition_with_an_unfinished_run_is_refused() {
     assert_eq!(started.status, 202, "{}", started.body);
     let run = started.body["run_id"].as_str().expect("run_id").to_string();
     wait_for_run(&sandbox, &address, &run, "paused");
-
-    let refused = request(&address, "DELETE", "/api/v1/flows/gate", "", b"");
-    assert_eq!(refused.status, 409, "{}", refused.body);
-    assert_eq!(
-        refused.body["error"]["code"], "conflict",
-        "{}",
-        refused.body
-    );
-    let detail = refused.body["error"]["message"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{}", refused.body));
-    assert!(detail.contains(&run), "{detail}");
-    assert_eq!(definition(&address, "gate").status, 200);
-    assert_eq!(
-        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
-        200
-    );
-
-    let cancelled = request(
+    // 写一份旁路配置：删定义时一起清掉。
+    let armed = request(
         &address,
-        "POST",
-        &format!("/api/v1/runs/{run}/cancel?reason=test"),
+        "PUT",
+        "/api/v1/flows/gate/armed",
         "application/json",
-        b"{}",
+        b"{\"armed\":false}",
     );
-    assert_eq!(cancelled.status, 202, "{}", cancelled.body);
-    wait_for_run(&sandbox, &address, &run, "cancelled");
+    assert_eq!(armed.status, 200, "{:?}", armed.body);
+    let config = sandbox.data.join("flows").join("gate.config.json");
+    assert!(config.is_file(), "{config:?}");
 
     let deleted = request(&address, "DELETE", "/api/v1/flows/gate", "", b"");
     assert_eq!(deleted.status, 200, "{}", deleted.body);
+    assert_eq!(deleted.body["deleted"], json!(true), "{}", deleted.body);
     assert_eq!(deleted.body["runs_deleted"], json!(1), "{}", deleted.body);
     assert_eq!(
         request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
         404
     );
+    assert!(
+        !sandbox
+            .data
+            .join("run")
+            .join("flow")
+            .join(format!("{run}.journal.meta"))
+            .exists(),
+        "未结束 run 的 journal 应删掉"
+    );
+    assert!(!config.exists(), "flow 的旁路配置也应删掉");
     assert_eq!(definition(&address, "gate").status, 404);
 }

@@ -67,6 +67,11 @@ pub const RUNS_PAGE: usize = 50;
 /// 并跳过停机期间错过的触发。
 const TRIGGER_SCAN_MS: u64 = 30_000;
 
+/// 强制清空时等待未结束 run 退出线程的总时限。取消令牌让暂停的 run 立刻
+/// 收口；运行中的 run 在等宿主回包时也会被令牌唤醒。超过时限的留给重试，
+/// 不在这条控制路径上久等。
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
 // 仅测试的失败注入：`create_run` 在冻结快照之后、写 journal 之前失败。
 //
 // 用 thread-local 而不是环境变量：同进程并行跑的其他测试不受影响，
@@ -175,7 +180,7 @@ impl std::fmt::Display for StartError {
     }
 }
 
-/// `flow.runs.clear` 的结果：删掉了哪些、被跳过哪些（运行中/读不出来）。
+/// `flow.runs.clear` 的结果：删掉了哪些、被跳过哪些（未结束/读不出来/删不掉）。
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ClearReport {
     pub deleted: Vec<String>,
@@ -809,14 +814,16 @@ impl FlowRuntime {
         Ok(())
     }
 
-    /// 清空已结束 run 的运行数据：journal 与 `<run>.flow.json` 文档快照。
+    /// 清空 run 的运行数据：journal 与 `<run>.flow.json` 文档快照。
     ///
-    /// `running / queued / paused` 的 run 保留并计入 `skipped`——正在推进的
-    /// journal 删不得。`flow` 过滤只影响本流的 run，别的流既不删也不报。
+    /// 终态 run 直接删；`running / queued / paused` 的 run 默认保留并计入
+    /// `skipped`。`include_active` 为真时先取消这些 run 并等线程退出，再删
+    /// 数据。`flow` 过滤只影响本流的 run，别的流既不删也不报。
     /// 终态但文件删不掉的也计入 `skipped`，并留一条编排日志（Windows 上
     /// 句柄未释放是典型原因）。
-    pub fn clear_finished(&mut self, flow: Option<&str>) -> ClearReport {
+    pub fn clear_runs(&mut self, flow: Option<&str>, include_active: bool) -> ClearReport {
         let mut report = ClearReport::default();
+        let deadline = Instant::now() + STOP_GRACE;
         // 先取并集：刚结束但还没被 `reap` 的 run 仍在 `self.runs` 里。
         let mut runs: std::collections::BTreeSet<String> = self.runs.keys().cloned().collect();
         runs.extend(self.journal.list_runs());
@@ -833,8 +840,17 @@ impl FlowRuntime {
                 continue;
             }
             if !view.status.is_terminal() {
-                report.skipped.push(run);
-                continue;
+                if !include_active {
+                    report.skipped.push(run);
+                    continue;
+                }
+                if !self.stop_for_clear(&run, deadline) {
+                    let detail = format!("flow run {run}: 取消超时，运行数据未清空（可稍后重试）");
+                    record(Level::Warn, &detail);
+                    self.log.line(Level::Warn, &detail);
+                    report.skipped.push(run);
+                    continue;
+                }
             }
             // 终态 run 的线程可能还没被回收；先 join 再删文件，Windows 上才
             // 不会因为写端句柄未释放而删不掉。
@@ -864,6 +880,31 @@ impl FlowRuntime {
             }
         }
         report
+    }
+
+    /// 强制清空时取消一条未结束的 run，并等它的线程退出。
+    ///
+    /// 取消令牌会让 worker 在等宿主回包时立刻放弃等待（见 worker 的宿主桥），
+    /// 所以调用方即使占着事件循环，run 也能自行收口。超过总时限仍没退出
+    /// 的 run 返回 `false`，由调用方保留它的运行数据。
+    fn stop_for_clear(&mut self, run: &str, deadline: Instant) -> bool {
+        let Some(active) = self.runs.get(run) else {
+            // 没有推进线程的 run（子 run 或孤儿 journal）没有可等的线程。
+            return true;
+        };
+        active.pause.resume();
+        active.cancel.cancel();
+        let _ = active.commands.send(Command::Cancel {
+            reason: Some("清空运行数据".to_string()),
+        });
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return active.done.try_recv().is_ok();
+        }
+        match active.done.recv_timeout(remaining) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+        }
     }
 
     /// daemon 关停：能退出的线程等它退出；卡在 provider 调用上的线程无法中断，
