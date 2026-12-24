@@ -33,8 +33,12 @@ allowlist 配置；能调什么由「你是谁」决定。
 ```json
 {"jsonrpc":"2.0","id":7,"method":"svcd.call",
  "params":{"token":"<SVCD_PLUGIN_TOKEN>","service":"db","capability":"query",
-           "arguments":{"sql":"select 1"}}}
+           "arguments":{"sql":"select 1"},"timeout_ms":30000}}
 ```
+
+`timeout_ms` 可选，是这次调用的执行预算（毫秒）；缺省仍用宿主
+`default_timeout`，超过目标契约 `max_timeout` 按上限夹取；`0`、负数、非整数
+按 `-32602` 拒绝。旧调用不传时请求/结果形状完全不变（ADR-0070）。
 
 成功（宿主 → 插件，同一个 `id`）：
 
@@ -61,9 +65,14 @@ allowlist 配置；能调什么由「你是谁」决定。
 
 ## 预算
 
-- **超时**：单次调用用宿主默认调用超时，内核到点判 `timeout`，实现不得延长。
+- **执行预算**：单次调用用 `timeout_ms`（缺省宿主 `default_timeout`，按契约
+  `max_timeout` 夹取）作为作业执行预算；只有执行预算到期或显式取消才终止工作，
+  内核按实际终态判 `timeout` / `cancelled`，实现不得延长。
+- **等待预算**：`svcd.call` 是同步调用，等待窗口与执行预算相同，到期返回原
+  `Timeout` 形状并终止工作；需要等待窗口与执行预算分离时用 `svcd.job_*`。
 - **并发**：不新开背压路径。调用走的是目标服务自己的有界队列，满了就是
   `busy`；桥自己的入站队列（64）满了回 `-32000 busy`，不阻塞插件的进程。
+  调用作业的 `job_wait` 等待者表也有界（1024）；满了同样回 `-32000`，`error.data.failure=busy`。
 - **结果大小**：序列化后超过调用帧上限（1 MiB 减信封余量）的返回值落进 blob
   存储，帧里换成 `{"$blob":"<id>","size":N}`。读取方式与参数里的 `$blob` 一致
   （`docs/plugin-blob.md`）。
@@ -81,7 +90,11 @@ allowlist 配置；能调什么由「你是谁」决定。
   `Caller::Plugin(plugin)`。
 - core 服务不能当调用方：它是运维写的代码，没有票据，发 `svcd.call` 回
   `-32601`。
-- 桥只转发能力调用，不转发 `tools/call`、`svc.*` 或别的管理方法。
+- 桥只转发能力调用，不转发 `tools/call`、`svc.*` 或别的管理方法。宿主内置
+  `svcd` 只对桥开放 `job_start` / `job_wait` / `job_get` / `job_cancel` /
+  `job_list` 五个调用作业能力（ADR-0070）；其它 `svcd.*` 管理工具走桥回
+  `-32601`。经桥提交的作业 owner 是 `JobOwner::Plugin(plugin)`，插件只能看和
+  操作自己的作业。
 - 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
   `changelog` / `refresh` / `download` / `download_status` / `download_cancel`
   逐个转给 `store` core；控制台不走桥，走宿主的 `POST /api/v1/call`。

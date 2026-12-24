@@ -54,6 +54,7 @@ fn a_progress_notification_reaches_the_event_sink() {
             deadline: u64::MAX,
             progress_token: Some("t1".into()),
             trace: None,
+            cancel: crate::kernel::contract::CancelToken::default(),
             client: None,
             events: Some(events),
             sink: Box::new(|_| {}),
@@ -130,6 +131,7 @@ fn a_timed_out_completion_sink_is_called() {
             deadline: 10,
             progress_token: None,
             trace: Some("7".into()),
+            cancel: crate::kernel::contract::CancelToken::default(),
             client: None,
             events: None,
             sink: Box::new(move |outcome| {
@@ -144,6 +146,47 @@ fn a_timed_out_completion_sink_is_called() {
         Err(failure) => assert_eq!(failure.class, Class::Timeout),
         Ok(reply) => panic!("a timed out call must fail, got {reply:?}"),
     }
+}
+
+#[test]
+fn a_cancelled_pending_call_answers_cancelled_and_drops_a_late_reply() {
+    let mut slot = slot();
+    slot.machine.state = State::Running;
+    let cancel = crate::kernel::contract::CancelToken::default();
+    let (tx, rx) = mpsc::channel();
+    slot.pending.insert(
+        11,
+        PendingCall {
+            capability: "echo".into(),
+            started_at_ms: 0,
+            deadline: u64::MAX,
+            progress_token: None,
+            trace: None,
+            cancel: cancel.clone(),
+            client: None,
+            events: None,
+            sink: Box::new(move |outcome| {
+                let _ = tx.send(outcome);
+            }),
+        },
+    );
+    cancel.cancel();
+    slot.expire_pending(0);
+    let failure = rx
+        .try_recv()
+        .expect("the cancelled call answers")
+        .expect_err("a cancelled call must not succeed");
+    assert_eq!(failure.class, Class::Cancelled);
+    assert!(slot.pending.is_empty());
+    // 迟到响应不属于任何在途调用：丢弃，不再调用一次 sink。
+    slot.complete_pending(
+        11,
+        serde_json::json!({"result": {"content": [{"type": "text", "text": "late"}]}})
+            .as_object()
+            .expect("message"),
+        0,
+    );
+    assert!(rx.try_recv().is_err(), "a late reply must be dropped");
 }
 
 #[test]
@@ -189,6 +232,43 @@ fn a_timed_out_call_sends_a_cancellation_then_a_tool_error() {
         .expect("text")
         .contains("timed out"));
     assert!(slot.pending.is_empty());
+}
+
+/// 执行预算到期（槽自己的 deadline）计 `err.timeout`；显式取消令牌计
+/// `err.cancelled`。二者不能混成一个终态（ADR-0024）。
+#[test]
+fn an_expired_deadline_counts_timeout_and_an_explicit_cancel_counts_cancelled() {
+    let mut timeout_slot = slot();
+    timeout_slot.machine.state = State::Running;
+    let _ = queue(&mut timeout_slot, 1, 10);
+    timeout_slot.expire_pending(10);
+    let line = timeout_slot.stats_line(10);
+    assert!(line.contains("err.timeout=1"), "{line}");
+    assert!(!line.contains("err.cancelled"), "{line}");
+
+    let mut cancel_slot = slot();
+    cancel_slot.machine.state = State::Running;
+    cancel_slot.note_dispatched("echo", 0);
+    let cancel = crate::kernel::contract::CancelToken::default();
+    cancel_slot.pending.insert(
+        2,
+        PendingCall {
+            capability: "echo".into(),
+            started_at_ms: 0,
+            deadline: u64::MAX,
+            progress_token: None,
+            trace: None,
+            cancel: cancel.clone(),
+            client: None,
+            events: None,
+            sink: Box::new(|_| {}),
+        },
+    );
+    cancel.cancel();
+    cancel_slot.expire_pending(0);
+    let line = cancel_slot.stats_line(0);
+    assert!(line.contains("err.cancelled=1"), "{line}");
+    assert!(!line.contains("err.timeout"), "{line}");
 }
 
 /// 成功、超时、失败三条完成路径各记一次；在飞数在完成前后各读一次。
@@ -302,6 +382,7 @@ fn refused_calls_are_counted_by_their_real_class() {
                 deadline: u64::MAX,
                 progress_token: None,
                 trace: None,
+                cancel: crate::kernel::contract::CancelToken::default(),
                 client: None,
                 events: None,
                 sink: Box::new(|_| {}),

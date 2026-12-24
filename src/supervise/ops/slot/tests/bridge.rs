@@ -93,6 +93,36 @@ fn a_core_service_cannot_use_the_bridge() {
 }
 
 #[test]
+fn timeout_ms_must_be_a_positive_integer_and_is_carried() {
+    let (slot, _rx) = plugin_slot();
+    let token = slot.service_token.as_deref().expect("token").to_string();
+    let ok = json!({
+        "token": token,
+        "service": "svc",
+        "capability": "version",
+        "arguments": {},
+        "timeout_ms": 10
+    });
+    let call = slot
+        .bridge_request(7, json!(7), Some(&ok))
+        .expect("admitted");
+    assert_eq!(call.timeout_ms, Some(10));
+    for bad in [json!(0), json!(-1), json!(1.5), json!("10")] {
+        let params = json!({
+            "token": token,
+            "service": "svc",
+            "capability": "version",
+            "arguments": {},
+            "timeout_ms": bad
+        });
+        let refusal = slot
+            .bridge_request(8, json!(8), Some(&params))
+            .expect_err("refused");
+        assert!(refusal.contains("-32602"), "{bad}: {refusal}");
+    }
+}
+
+#[test]
 fn malformed_arguments_are_refused_before_the_queue() {
     let (slot, _rx) = plugin_slot();
     let token = slot.service_token.as_deref().expect("token").to_string();
@@ -120,6 +150,7 @@ fn a_full_queue_refuses_instead_of_growing() {
             service: "db".into(),
             capability: "query".into(),
             arguments: json!({}),
+            timeout_ms: None,
             reply: slot.bridge_reply_tx.clone(),
         };
         slot.bridge

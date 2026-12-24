@@ -6,12 +6,15 @@ use crate::face::mcp_tools;
 use crate::kernel::call::CallId;
 use crate::kernel::contract::{CapabilityName, Invocation, Reply, ReplySink};
 use crate::kernel::failure::{Failure, Problem, ProblemError};
+use crate::kernel::job::JobOwner;
 use crate::kernel::registry::Kind;
 use crate::platform::clock::{Clock, Now};
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::wire::message::rpc;
 
 use super::driver::status_json;
+use super::job_api::projector_for;
+use super::jobs::JobSpec;
 use super::Daemon;
 
 impl Daemon {
@@ -86,8 +89,12 @@ impl Daemon {
         tool: control::ToolCall,
         reply: crate::wire::control::channel::Reply,
     ) {
-        let name = tool.name;
-        let mut arguments = tool.arguments;
+        let control::ToolCall {
+            name,
+            mut arguments,
+            progress: progress_token,
+            timeout_ms,
+        } = tool;
 
         // Only a known plugin's <id>.start is the lifecycle tool. A capability
         // named "foo.start" falls through to the capability lookup below.
@@ -134,20 +141,16 @@ impl Daemon {
         // supervised process; a tool-only package (plugin or core) has no slot
         // either and is answered by one short-lived hook per call (#624/#919).
         // Everything else keeps the SlotWire path.
-        let builtin = service.impl_ref.clone();
+        let builtin = service.is_builtin();
         let known = service
             .contract
             .capability(&CapabilityName::new(capability))
             .is_some();
-        let callable = builtin.is_some()
-            || service.kind == Kind::Plugin
-            || service.is_tool_only()
-            || self.host.slots.contains_key(service_id);
-        if !known || !callable {
+        if !known || !invoke::can_call(&self.host, service) {
             send(&reply, unknown_tool(&id, &name, call));
             return;
         }
-        if builtin.is_some() && !self.host.is_live(service_id, clock.now()) {
+        if builtin && !self.host.is_live(service_id, clock.now()) {
             send(
                 &reply,
                 mcp_tools::tool_result(
@@ -174,26 +177,41 @@ impl Daemon {
             );
             return;
         }
-        let progress_token = tool.progress;
-        let mut invocation =
-            Invocation::new(capability, arguments, self.config.limits.default_timeout);
+        let progress_token = progress_token;
+        let timeout = timeout_ms
+            .map(std::time::Duration::from_millis)
+            .unwrap_or(self.config.limits.default_timeout);
+        let mut invocation = Invocation::new(capability, arguments, timeout);
         invocation.progress = progress_token;
         // The call number rides with the invocation so the slot and the hook
         // worker can name the request in their log lines (#348).
         invocation.trace = Some(call.to_string());
+        if let Err(rejection) = service.contract.prepare(&mut invocation) {
+            reply.send(rpc::to_line(&mcp_tools::project_rejection(
+                id, rejection, call,
+            )));
+            return;
+        }
 
         // The carrier is known before the call, so one sink can carry its
         // projection; the slot path also keeps the caller's progress channel.
-        let project = if service
-            .impl_ref
-            .as_ref()
-            .is_some_and(|reference| reference.tag == "builtin")
-        {
+        let project = if service.is_builtin() {
             mcp_tools::project_builtin_outcome
         } else {
             mcp_tools::project_slot_outcome
         };
-        let done = projected_done(reply.clone(), id.clone(), call, project);
+        let sync_done = projected_done(reply.clone(), id.clone(), call, project);
+        let spec = JobSpec {
+            owner: JobOwner::Operator,
+            service: service.id.as_str().to_string(),
+            capability: invocation.capability.as_str().to_string(),
+            timeout: invocation.timeout,
+            persist: false,
+            projector: projector_for(&service),
+        };
+        let handle = self.jobs.start_sync(spec, sync_done);
+        invocation.cancel = handle.cancel.clone();
+        let done = self.jobs.track(&handle.id);
         match invoke::call(
             &mut self.host,
             &service,
@@ -203,28 +221,25 @@ impl Daemon {
             done,
         ) {
             Outcome::Started => {}
-            Outcome::NoRuntime => send(
-                &reply,
-                mcp_tools::tool_result(
-                    id,
-                    format!("service {} has no runtime", service_id),
-                    true,
-                    call,
-                ),
-            ),
-            Outcome::BuiltinFailed(failure) => {
-                reply.send(mcp_tools::project_builtin_outcome(id, Err(failure), call))
+            Outcome::NoRuntime => {
+                self.jobs.track(&handle.id)(Err(invoke::no_runtime_failure(format!(
+                    "service {} has no runtime",
+                    service_id
+                ))));
             }
-            Outcome::SlotFailed(failure) => {
-                reply.send(mcp_tools::project_slot_outcome(id, Err(failure), call))
+            Outcome::BuiltinFailed(failure)
+            | Outcome::SlotFailed(failure)
+            | Outcome::Disabled(failure) => {
+                self.jobs.track(&handle.id)(Err(failure));
             }
             Outcome::ToolHook(hook) => self.submit_hook(&hook.id, hook.concurrent, hook.task),
-            Outcome::Disabled(failure) => {
-                reply.send(mcp_tools::project_slot_outcome(id, Err(failure), call))
+            Outcome::Rejected(rejection) => {
+                self.jobs
+                    .reject(&handle.id, invoke::rejection_failure(rejection.clone()));
+                reply.send(rpc::to_line(&mcp_tools::project_rejection(
+                    id, rejection, call,
+                )));
             }
-            Outcome::Rejected(rejection) => reply.send(rpc::to_line(
-                &mcp_tools::project_rejection(id, rejection, call),
-            )),
         }
     }
 }

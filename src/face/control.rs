@@ -16,7 +16,10 @@ use crate::manage::{Domain, Strategy};
 use crate::platform::log::Level;
 use crate::wire::message::rpc;
 
+mod jobs;
 mod log;
+pub use jobs::JobCommand;
+pub(crate) use jobs::{optional_timeout_ms, parse_job_command};
 pub(crate) use log::log_tail;
 #[cfg(test)]
 pub(crate) use log::DEFAULT_LOG_LINES;
@@ -122,6 +125,9 @@ pub enum Command {
     Bundle(Box<crate::manage::ops::bundle::Options>),
     /// Restart the daemon itself (user mode) or answer how to restart it.
     RestartDaemon,
+    /// 调用作业的五个能力（ADR-0070）：schema 与参数解析在 [`parse_job_command`]
+    /// 里，MCP 工具面、`svcd.call` 桥与 flow 的 `svcd.*` 目标共用同一份。
+    Job(JobCommand),
     ToolCall(ToolCall),
     /// v4 控制面（#726）：定义存储、run 起点与控制动作。装箱是因为
     /// `Command` 的其它分支都很小，v4 的参数表不该把整个枚举撑大。
@@ -174,6 +180,8 @@ pub struct ToolCall {
     pub name: String,
     pub arguments: Value,
     pub progress: Option<ProgressToken>,
+    /// 可选的执行预算（毫秒）；缺省走契约的 `default_timeout`（ADR-0070）。
+    pub timeout_ms: Option<u64>,
 }
 
 /// Parse one control request. Errors are complete JSON-RPC frames so the
@@ -304,6 +312,18 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 .to_string(),
         },
         "registry.call" | "tools/call" => Command::ToolCall(tool_call(id.clone(), params)?),
+        "svcd.job_start" | "svcd.job_wait" | "svcd.job_get" | "svcd.job_cancel"
+        | "svcd.job_list" => {
+            let command = parse_job_command(request.method.as_str(), params).map_err(|error| {
+                rpc::err_data(
+                    id.clone(),
+                    -32602,
+                    error.detail(),
+                    error.problem.error_data(),
+                )
+            })?;
+            Command::Job(command)
+        }
         _ => {
             return Err(rpc::err_data(
                 id,
@@ -625,10 +645,19 @@ fn tool_call(id: Option<Value>, params: &Value) -> Result<ToolCall, rpc::Respons
         Value::Number(token) => Some(ProgressToken::new(token.to_string())),
         _ => None,
     });
+    let timeout_ms = optional_timeout_ms(params).map_err(|error| {
+        rpc::err_data(
+            id.clone(),
+            -32602,
+            error.detail(),
+            error.problem.error_data(),
+        )
+    })?;
     Ok(ToolCall {
         name,
         arguments,
         progress,
+        timeout_ms,
     })
 }
 

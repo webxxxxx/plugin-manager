@@ -71,6 +71,7 @@ fn queue_at(slot: &mut Slot, id: u64, deadline: u64, started_at_ms: u64) -> Rece
             deadline,
             progress_token: None,
             trace: None,
+            cancel: crate::kernel::contract::CancelToken::default(),
             client: Some(crate::wire::control::channel::Reply::plain(tx.clone())),
             events: None,
             sink: test_reply_sink(

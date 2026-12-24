@@ -463,7 +463,13 @@ mod tests {
                         "node": "call",
                         "armed": true,
                         "bindings": {"svc.version@1": {"provider": "svc"}},
-                        "values": {}
+                        "values": {},
+                        // svcd.job_* 的必填/可选参数。
+                        "service": "demo",
+                        "capability": "version",
+                        "timeout_ms": 1000,
+                        "wait_ms": 1000,
+                        "limit": 10
                     })
                 },
             };

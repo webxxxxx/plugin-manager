@@ -14,6 +14,7 @@ fn call(service: &str, capability: &str) -> (BridgeCall, mpsc::Receiver<String>)
             service: service.into(),
             capability: capability.into(),
             arguments: json!({}),
+            timeout_ms: None,
             reply: tx,
         },
         rx,
@@ -135,6 +136,7 @@ fn a_full_reply_queue_drops_the_answer_without_blocking() {
         service: "svc".into(),
         capability: "version".into(),
         arguments: json!({}),
+        timeout_ms: None,
         reply: tx,
     };
     daemon.handle_bridge(request);

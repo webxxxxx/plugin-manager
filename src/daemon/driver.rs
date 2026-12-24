@@ -17,6 +17,7 @@ use crate::server::auth::lan::LanStatus;
 use crate::wire::control::channel;
 use crate::wire::message::rpc;
 
+use super::job_api::JobCaller;
 use super::{blocking, pending, watchdog, Daemon};
 
 mod dispatch;
@@ -69,10 +70,14 @@ impl Daemon {
             // 线程只在自己那边阻塞。
             #[cfg(feature = "flow")]
             {
-                let control = self.flow.pump(&mut self.host, &self.blocking);
+                let control = self.flow.pump(&mut self.host, &self.blocking, &self.jobs);
                 self.dispatch_control(clock, control);
                 self.flow.tick(&self.host);
             }
+            // 调用作业的执行预算、同步等待窗口、`job_wait` 截止与 TTL 清理。
+            // 放在 host.tick 之后：载体自己的超时先答复时，作业仍保留载体的
+            // 失败细节；没有答复的由这里补发 Timeout 并把取消令牌交给载体。
+            self.jobs.tick();
             #[cfg(feature = "http")]
             self.publish_console(now, clock);
             self.sync_catalog();
@@ -94,6 +99,10 @@ impl Daemon {
                     );
                 #[cfg(not(feature = "flow"))]
                 let wait = host_wait;
+                let wait = match self.jobs.next_wait() {
+                    Some(jobs_wait) => wait.min(jobs_wait),
+                    None => wait,
+                };
                 // 有控制台订阅者时，循环至少每 250ms 醒一次，让新订阅者拿到
                 // 首份快照、状态变化在合并窗口内发出；没有订阅者时按原定时器。
                 #[cfg(feature = "http")]
@@ -125,6 +134,8 @@ impl Daemon {
         }
         #[cfg(feature = "flow")]
         self.flow.shutdown();
+        // 运行中的作业先标 interrupted，再停载体：停止过程中的迟到结果一律丢弃。
+        self.jobs.shutdown();
         self.host.stop_all(clock);
         self.blocking.shutdown();
         self.drain_completions(clock);
@@ -147,6 +158,17 @@ impl Daemon {
     }
 
     pub(super) fn handle(&mut self, clock: &Clock, incoming: channel::PendingCall) {
+        self.handle_with_job_caller(clock, incoming, None);
+    }
+
+    /// `handle` 的内部版本：flow 注入的 `svcd.job_*` 调用带着 run owner 与节点
+    /// 剩余等待预算走同一条解析与分发路径。
+    pub(super) fn handle_with_job_caller(
+        &mut self,
+        clock: &Clock,
+        incoming: channel::PendingCall,
+        job_caller: Option<JobCaller>,
+    ) {
         let started = Instant::now();
         // One request, one number, allocated before anything can fail: a
         // malformed frame and an unauthorized method are still this call, and
@@ -221,6 +243,17 @@ impl Daemon {
             }
             control::Command::Reload => {
                 self.begin_reload(call, id, incoming.reply);
+                return;
+            }
+            control::Command::Job(job) => {
+                self.handle_job_command(
+                    clock,
+                    call,
+                    id,
+                    job,
+                    job_caller.unwrap_or_else(JobCaller::operator),
+                    incoming.reply,
+                );
                 return;
             }
             other => other,

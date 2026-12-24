@@ -181,6 +181,26 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
             "stats_interval_secs" => {
                 settings.stats_interval_secs = Some(parse_u64(value, "stats_interval_secs", index)?)
             }
+            "job_ttl_secs" => {
+                let seconds = parse_u64(value, "job_ttl_secs", index)?;
+                if seconds == 0 {
+                    return Err(format!(
+                        "line {}: job_ttl_secs must be greater than zero",
+                        index + 1
+                    ));
+                }
+                settings.job_ttl_secs = Some(seconds);
+            }
+            "job_max_per_owner" => {
+                let max = parse_usize(value, "job_max_per_owner", index)?;
+                if max == 0 {
+                    return Err(format!(
+                        "line {}: job_max_per_owner must be greater than zero",
+                        index + 1
+                    ));
+                }
+                settings.job_max_per_owner = Some(max);
+            }
             "rescan_interval_ms" => {
                 settings.rescan_interval_ms = Some(parse_u64(value, "rescan_interval_ms", index)?)
             }

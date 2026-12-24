@@ -379,10 +379,11 @@ impl FlowRuntime {
         &mut self,
         host: &mut Supervisor,
         blocking: &BoundedPool<HostTask>,
+        jobs: &crate::daemon::jobs::CallJobs,
     ) -> Vec<ControlCall> {
         let mut control = Vec::new();
         while let Ok(request) = self.requests.try_recv() {
-            host::dispatch(host, blocking, request, &mut control);
+            host::dispatch(host, blocking, jobs, request, &mut control);
         }
         control
     }
@@ -1080,6 +1081,8 @@ mod clear_tests;
 mod edge_tests;
 #[cfg(test)]
 mod fixed_bindings_tests;
+#[cfg(test)]
+mod job_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]

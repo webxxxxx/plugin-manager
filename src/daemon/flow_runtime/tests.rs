@@ -29,7 +29,8 @@ pub(super) struct Harness {
     wake: Arc<Wake>,
     pub(super) runtime: FlowRuntime,
     pub(super) host: Supervisor,
-    blocking: BoundedPool<HostTask>,
+    pub(super) blocking: BoundedPool<HostTask>,
+    pub(super) jobs: crate::daemon::jobs::CallJobs,
     answered: Vec<String>,
 }
 
@@ -62,6 +63,11 @@ impl Harness {
         let (completions, _done) = std::sync::mpsc::sync_channel(4);
         let blocking = blocking::pool(1, completions);
         let runtime = FlowRuntime::new(&config, wake.clone(), Arc::new(Hub::new()));
+        let jobs = crate::daemon::jobs::CallJobs::new(
+            config.paths.clone(),
+            config.settings.job_ttl(),
+            config.settings.job_max_per_owner(),
+        );
         Harness {
             _dir: dir,
             config,
@@ -69,6 +75,7 @@ impl Harness {
             runtime,
             host,
             blocking,
+            jobs,
             answered: Vec::new(),
         }
     }
@@ -104,7 +111,9 @@ impl Harness {
     pub(super) fn serve(&mut self, run: &str, until: impl Fn(&RunView) -> bool) -> RunView {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let calls = self.runtime.pump(&mut self.host, &self.blocking);
+            let calls = self
+                .runtime
+                .pump(&mut self.host, &self.blocking, &self.jobs);
             for call in calls {
                 self.answered.push(call.method.to_string());
                 (call.done)(Ok(Reply::Value(json!({"ok": true}))));
@@ -348,7 +357,9 @@ fn a_cancel_on_a_paused_run_terminates_it() {
 fn hold_first_call(harness: &mut Harness) -> crate::kernel::contract::ReplySink {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let mut calls = harness.runtime.pump(&mut harness.host, &harness.blocking);
+        let mut calls = harness
+            .runtime
+            .pump(&mut harness.host, &harness.blocking, &harness.jobs);
         if let Some(call) = calls.pop() {
             return call.done;
         }
@@ -851,7 +862,9 @@ fn a_manual_pause_survives_a_restart_and_still_continues() {
 fn wait_terminal(harness: &mut Harness, run: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let calls = harness.runtime.pump(&mut harness.host, &harness.blocking);
+        let calls = harness
+            .runtime
+            .pump(&mut harness.host, &harness.blocking, &harness.jobs);
         for call in calls {
             (call.done)(Ok(Reply::Value(json!({"ok": true}))));
         }
