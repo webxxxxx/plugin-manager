@@ -736,6 +736,29 @@ fn internal_jobs_are_hidden_from_plugin_lists_but_operator_can_list_and_inspect(
 }
 
 #[test]
+fn operator_can_wait_and_cancel_an_internal_job_by_id() {
+    let mut daemon = jobs_daemon();
+    let handle = daemon.jobs.start_api(internal_api_spec(
+        JobOwner::Plugin("alpha".into()),
+        "prefetch",
+    ));
+    let waited = response(&send(
+        &mut daemon,
+        "svcd.job_wait",
+        json!({"id": handle.id, "wait_ms": 0}),
+    ));
+    assert_eq!(waited["result"]["state"], "running", "{waited}");
+    assert_eq!(waited["result"]["purpose"], "prefetch", "{waited}");
+    let cancelled = response(&send(
+        &mut daemon,
+        "svcd.job_cancel",
+        json!({"id": handle.id}),
+    ));
+    assert_eq!(cancelled["result"]["state"], "cancelled", "{cancelled}");
+    assert_eq!(cancelled["result"]["purpose"], "prefetch", "{cancelled}");
+}
+
+#[test]
 fn an_internal_job_owner_can_wait_and_cancel_by_id_through_the_bridge() {
     let mut daemon = jobs_daemon();
     let handle = daemon.jobs.start_api(internal_api_spec(

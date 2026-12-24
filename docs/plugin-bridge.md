@@ -95,6 +95,8 @@ allowlist 配置；能调什么由「你是谁」决定。
   `job_list` 五个调用作业能力（ADR-0070）和只读的 `capability_catalog`
   宿主能力目录查询（ADR-0071）；其它 `svcd.*` 管理工具走桥回 `-32601`。
   经桥提交的作业 owner 是 `JobOwner::Plugin(plugin)`，插件只能看和操作自己的作业。
+  `job_start` 可选 `purpose`（非空字符串）标记内部作业；内部作业不出现在插件/flow 的
+  `job_list` 里，operator 可见，owner 仍可按 id `job_get` / `job_wait` / `job_cancel`。
 - 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
   `changelog` / `refresh` / `download` / `download_status` / `download_cancel`
   逐个转给 `store` core；控制台不走桥，走宿主的 `POST /api/v1/call`。
