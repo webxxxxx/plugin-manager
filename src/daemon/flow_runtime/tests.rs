@@ -25,7 +25,7 @@ use crate::wire::contract::rawhub::RawHub;
 
 pub(super) struct Harness {
     _dir: TempDir,
-    config: Arc<Config>,
+    pub(super) config: Arc<Config>,
     wake: Arc<Wake>,
     pub(super) runtime: FlowRuntime,
     pub(super) host: Supervisor,
@@ -1051,46 +1051,6 @@ fn clear_logs_truncates_flows_log_and_keeps_writing() {
         crate::platform::log::tail_log(&harness.config.paths.logs_dir, Some("flows"), 10, None)
             .expect("tail");
     assert!(text.contains(&format!("起 run {run}")), "{text}");
-    harness.runtime.shutdown();
-}
-
-/// 清空只删终态 run；running/queued/paused 保留并在 `skipped` 里报出来。
-#[test]
-fn clear_finished_deletes_terminal_runs_and_keeps_active_ones() {
-    let mut harness = Harness::new();
-    let done = harness.start(task_doc("hello", "services@0"), svcd("services@0"));
-    harness.terminal(&done);
-    let parked = harness.start(human_doc("gate"), json!({}));
-    harness.paused(&parked);
-
-    let report = harness.runtime.clear_finished(None);
-    assert_eq!(report.deleted, vec![done.clone()], "{report:?}");
-    assert_eq!(report.skipped, vec![parked.clone()], "{report:?}");
-    assert!(harness.runtime.view(&done).is_none());
-    assert_eq!(
-        harness.runtime.view(&parked).expect("parked").status,
-        RunStatus::Paused
-    );
-    assert!(
-        !harness
-            .config
-            .paths
-            .flow_runs_dir()
-            .join(format!("{done}.flow.json"))
-            .exists(),
-        "终态 run 的文档快照也要删掉"
-    );
-
-    // flow 过滤只动目标流：别的流的 run 既不删也不报。
-    let report = harness.runtime.clear_finished(Some("hello"));
-    assert!(
-        report.deleted.is_empty() && report.skipped.is_empty(),
-        "{report:?}"
-    );
-    assert_eq!(
-        harness.runtime.view(&parked).expect("parked").status,
-        RunStatus::Paused
-    );
     harness.runtime.shutdown();
 }
 

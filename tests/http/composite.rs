@@ -365,6 +365,71 @@ impl BundleFixture {
         out
     }
 
+    /// 应用 flow 带一个 human 节点：启动后停在 paused，供卸载/升级时验证
+    /// 未结束的 run 也被一起清掉。
+    fn bundle_app_with_human_flow(
+        &self,
+        sandbox: &Sandbox,
+        app: &str,
+        app_name: &str,
+        version: &str,
+        components: &[&Path],
+        flow_name: &str,
+    ) -> PathBuf {
+        self.bundle_app_full(
+            sandbox, app, app_name, version, components, flow_name, "1.0.0", false, true,
+        );
+        let dir = sandbox.root.join(format!("app-{app}-{version}"));
+        let flow = json!({
+            "ir": "flow/2.0",
+            "id": flow_name,
+            "version": "1.0.0",
+            "meta": {"title": "Greeting", "desc": "fixture human app flow"},
+            "contract": {"input": {"type": "object"}, "output": {"type": "object"}},
+            "interface": {},
+            "bindings": {},
+            "graph": {
+                "nodes": [{
+                    "id": "ask",
+                    "kind": "human",
+                    "form": {"schema": {
+                        "type": "object",
+                        "required": ["ok"],
+                        "additionalProperties": false,
+                        "properties": {"ok": {"type": "boolean"}}
+                    }}
+                }],
+                "edges": []
+            }
+        });
+        write_package_file(
+            &dir.join(format!("flows/{flow_name}.flow.json")),
+            &serde_json::to_vec_pretty(&flow).expect("flow"),
+        );
+        let out = sandbox.root.join(format!("{app}-{version}-fat.spk"));
+        let output = run_plugin(
+            sandbox,
+            &[
+                "bundle",
+                dir.to_str().expect("dir"),
+                "--key",
+                self.key_path.to_str().expect("key"),
+                "--key-id",
+                "test",
+                "--fat",
+                "-o",
+                out.to_str().expect("out"),
+            ],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "bundle {app}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        out
+    }
+
     fn install_store(&self, sandbox: &Sandbox, address: &str) {
         let feed = sandbox.root.join("store-feed");
         let log = sandbox.root.join("store-downloads.log");
@@ -1034,6 +1099,167 @@ fn a_fat_composite_package_installs_runs_configures_flows_and_uninstalls_cleanly
         .join("1.0.0")
         .exists());
     let _ = instance;
+}
+
+/// 卸载应用时它自带的 flow 也走「删除 flow」的清理：未结束的 run 先取消再
+/// 清掉，定义、journal、快照一起删除；清不掉的运行数据会阻止卸载。
+#[test]
+fn uninstalling_an_app_clears_its_unfinished_flow_runs() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "token");
+    let app_package = fixture.bundle_app_with_human_flow(
+        &sandbox,
+        "pauseapp",
+        "Pause App",
+        "1.0.0",
+        &[&component],
+        "greet",
+    );
+
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&app_package).expect("read app package"),
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+
+    let started = request(
+        &address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &serde_json::to_vec(&json!({"flow": "pauseapp.greet"})).expect("run body"),
+    );
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let last = RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        &format!("flow pauseapp.greet run {run} never paused"),
+        Duration::from_secs(10),
+        || {
+            let view = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
+            *last.borrow_mut() = view.body.clone();
+            view.status == 200 && view.body["status"] == "paused"
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+
+    let removed = request(
+        &address,
+        "DELETE",
+        "/api/v1/plugins/pauseapp?purge=true",
+        "",
+        b"",
+    );
+    assert_eq!(removed.status, 200, "{:?}", removed.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        404,
+        "卸载应用后未结束 run 的记录也应删除"
+    );
+    let runs_dir = sandbox.data.join("run").join("flow");
+    assert!(
+        !runs_dir.join(format!("{run}.journal.meta")).exists(),
+        "未结束 run 的 journal 应删除"
+    );
+    assert!(
+        !sandbox
+            .data
+            .join("flows")
+            .join("pauseapp.greet.json")
+            .exists(),
+        "应用的 flow 定义应删除"
+    );
+}
+
+/// 升级后不再声明的应用 flow 也走同一套删除逻辑：旧 flow 的未结束 run 先
+/// 取消再删，旧定义与运行数据一起清掉，新 flow 正常装进来。
+#[test]
+fn upgrading_an_app_clears_runs_of_flows_it_no_longer_declares() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "token");
+    let old_package = fixture.bundle_app_with_human_flow(
+        &sandbox,
+        "staleapp",
+        "Stale App",
+        "1.0.0",
+        &[&component],
+        "old",
+    );
+    let new_package = fixture.bundle_app_options(
+        &sandbox,
+        "staleapp",
+        "Stale App",
+        "2.0.0",
+        &[&component],
+        "new",
+        "1.0.0",
+        false,
+    );
+
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    let installed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&old_package).expect("read old package"),
+    );
+    assert_eq!(installed.status, 200, "{}", installed.body);
+    let started = request(
+        &address,
+        "POST",
+        "/api/v1/runs",
+        "application/json",
+        &serde_json::to_vec(&json!({"flow": "staleapp.old"})).expect("run body"),
+    );
+    assert_eq!(started.status, 202, "{}", started.body);
+    let run = started.body["run_id"].as_str().expect("run_id").to_string();
+    let last = RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        &format!("flow staleapp.old run {run} never paused"),
+        Duration::from_secs(10),
+        || {
+            let view = request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"");
+            *last.borrow_mut() = view.body.clone();
+            view.status == 200 && view.body["status"] == "paused"
+        },
+        || format!("last run: {}", last.borrow()),
+    );
+
+    let upgraded = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&new_package).expect("read new package"),
+    );
+    assert_eq!(upgraded.status, 200, "{}", upgraded.body);
+    assert_eq!(
+        request(&address, "GET", &format!("/api/v1/runs/{run}"), "", b"").status,
+        404,
+        "旧 flow 的未结束 run 应随升级清掉"
+    );
+    let flows = request(&address, "GET", "/api/v1/flows", "", b"");
+    assert!(
+        !flows.body.to_string().contains("staleapp.old"),
+        "{:?}",
+        flows.body
+    );
+    assert!(
+        flows.body.to_string().contains("staleapp.new"),
+        "{:?}",
+        flows.body
+    );
 }
 
 #[test]

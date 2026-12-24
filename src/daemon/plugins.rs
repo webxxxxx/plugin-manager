@@ -340,6 +340,10 @@ impl Daemon {
             Some(&staged.manifest.name),
         )?;
         let signature_verified = staged.signature_verified;
+        // 升级事务会删掉新版本不再声明的 flow 定义；定义消失后由下面按
+        // 删除 flow 的同一套逻辑清它们的运行数据（含未结束的 run）。
+        #[cfg(feature = "flow")]
+        let stale_flows = self.stale_app_flows(&id, &staged.manifest);
 
         // Read before the stop: a replace install has to put a running plugin
         // back on its feet once the files are swapped (#477).
@@ -367,6 +371,8 @@ impl Daemon {
                 self.config.settings.allow_insecure_install,
             )?
         };
+        #[cfg(feature = "flow")]
+        self.clear_flows_after_removal(&stale_flows);
         self.finish_install(
             call,
             &id,

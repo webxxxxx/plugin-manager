@@ -64,7 +64,7 @@ pub struct ComponentCatalog {
 pub(crate) use download::download_thin_components;
 pub(crate) use download::{ComponentDownloader, ComponentFetch};
 #[cfg(feature = "flow")]
-pub(crate) use flows::app_flow_owners;
+pub(crate) use flows::{app_flow_owners, manifest_flows};
 #[cfg(feature = "http")]
 pub(crate) use forms::{apply_component_form, read_component_form};
 pub(crate) use lifecycle::{

@@ -58,6 +58,9 @@ pub(super) struct InstallCommit {
     pub(super) was_running: bool,
     pub(super) still_running: bool,
     pub(super) signature_verified: bool,
+    /// 升级后不再声明、安装事务会删掉定义的 flow；安装成功后清它们的运行数据。
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
+    pub(super) stale_flows: Vec<String>,
 }
 
 /// install 的 pending 状态。
@@ -79,6 +82,9 @@ pub(super) struct PendingUninstall {
     pub(super) purge: bool,
     pub(super) force: bool,
     pub(super) phase: UninstallPhase,
+    /// 这次卸载会删掉定义的应用 flow；卸载成功后清它们的运行数据。
+    #[cfg_attr(not(feature = "flow"), allow(dead_code))]
+    pub(super) flows: Vec<String>,
 }
 
 /// restart 的两段。

@@ -95,6 +95,7 @@ enum Command {
     LogsClear,
     Clear {
         flow: Option<String>,
+        include_active: bool,
     },
     Validate {
         path: String,
@@ -152,7 +153,10 @@ pub fn run(args: Vec<String>) -> i32 {
         } => recover(&config, &run, &node, &action, output, note),
         Command::Logs { lines, level } => logs(&config, lines, level),
         Command::LogsClear => logs_clear(&config),
-        Command::Clear { flow } => clear(&config, flow.as_deref()),
+        Command::Clear {
+            flow,
+            include_active,
+        } => clear(&config, flow.as_deref(), include_active),
         Command::Validate { path, json } => validate(&config, &path, json),
     }
 }
@@ -476,8 +480,8 @@ fn logs_clear(config: &Config) -> i32 {
     }
 }
 
-fn clear(config: &Config, flow: Option<&str>) -> i32 {
-    let mut params = json!({});
+fn clear(config: &Config, flow: Option<&str>, include_active: bool) -> i32 {
+    let mut params = json!({ "include_active": include_active });
     if let Some(flow) = flow {
         params["flow"] = json!(flow);
     }
@@ -589,7 +593,8 @@ fn usage() {
          \x20 recover <run> <node> --action retry|fail|success [--output JSON] [--note TEXT]\n\
          \x20 logs [--lines N] [--level L]     查看 flows.log\n\
          \x20 logs clear                       清空 flows.log\n\
-         \x20 clear [--flow ID]                清空已结束 run 的运行数据\n\
+         \x20 clear [--flow ID] [--include-active]
+                                             清空 run 的运行数据（默认只清已结束）\n\
          \n\
          详见 docs/flow-semantics.md"
     );
@@ -770,12 +775,23 @@ mod tests {
         );
         assert_eq!(
             parse(&args(&["clear"])).expect("clear"),
-            Command::Clear { flow: None }
+            Command::Clear {
+                flow: None,
+                include_active: false
+            }
         );
         assert_eq!(
             parse(&args(&["clear", "--flow", "digest"])).expect("clear one flow"),
             Command::Clear {
-                flow: Some("digest".into())
+                flow: Some("digest".into()),
+                include_active: false
+            }
+        );
+        assert_eq!(
+            parse(&args(&["clear", "--include-active"])).expect("clear active"),
+            Command::Clear {
+                flow: None,
+                include_active: true
             }
         );
         assert_eq!(

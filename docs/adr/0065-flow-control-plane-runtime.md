@@ -185,31 +185,40 @@ source 固定 `flows`。`daemon/blocking.rs` 的 `LogBase::Flow` tail 与
 
 ### 10. 清空运行数据
 
-`flow.runs.clear`（`{flow?}`）落到 `FlowRuntime::clear_finished`：删除**终态**
-run 的 journal、`<run>.flow.json` 文档快照与 `<run>.parent` 旁注（三者都算
+`flow.runs.clear`（`{flow?, include_active?}`）落到 `FlowRuntime::clear_runs`：
+删除 run 的 journal、`<run>.flow.json` 文档快照与 `<run>.parent` 旁注（三者都算
 `JournalStore` 的归属，单条 `delete` 同一条路径），返回 `{deleted, skipped}`。
-`running / queued / paused` 的 run 保留并计入 `skipped`——正在推进的 journal
-删不得；终态但文件删不掉（Windows 上句柄未释放是典型原因）的也计入
+默认只删**终态** run；`running / queued / paused` 的 run 保留并计入 `skipped`。
+`include_active = true` 时这些未结束的 run 先取消——取消令牌会让 worker 在等
+宿主回包时立即放弃等待，再等线程退出后删除；总时限内没停下来的 run 仍计入
+`skipped`。终态但文件删不掉（Windows 上句柄未释放是典型原因）的也计入
 `skipped` 并写一条 `flows.log`。终态但线程还没被 `reap` 回收的 run 先 join
 再删，和单条 `delete` 同一条顺序。
 
 HTTP 两个入口共用这个方法：`DELETE /api/v1/runs`（全部 flow）与
-`DELETE /api/v1/flows/{id}/runs`（按流）。按流清空只处理那条流，别的流既不
-删也不报。
+`DELETE /api/v1/flows/{id}/runs`（按流）；`?include_active=true` 对应清理未结束
+run 的选项，缺省 false。按流清空只处理那条流，别的流既不删也不报。
 
 ### 10.1 删除定义时的运行数据
 
 `DELETE /api/v1/flows/{id}` 把该定义的运行数据一起收口：先 `FlowStore::exists`
 （只 stat 文件）确认定义存在（不存在 404，不碰同 id 的孤儿 run；损坏的定义
-也能删），再 `FlowRuntime::runs_of_flow`
-分拣（读不出的 journal 无法归因，跳过并记一条 warn）；有任一未终态 run 时
-409，detail 列 run id，定义与运行数据都不动。否则逐条 `FlowRuntime::delete`
-删除终态 run（journal、`<run>.flow.json` 快照、
-`<run>.parent` 旁注、blobs），再删定义，返回 `{deleted, runs_deleted}`。
-删 journal 失败会中止删定义，避免「定义没了、journal 还在」的半状态。
+也能删），再 `FlowRuntime::clear_runs(Some(id), true)` 删除**全部** run
+（journal、`<run>.flow.json` 快照、`<run>.parent` 旁注、blobs），未结束的 run
+先取消再删。只要有运行数据进入 `skipped`（读不出、删不掉或超时没停下来）就
+中止删定义，定义与剩余运行数据都保留，操作员可以重试；避免「定义没了、
+journal 还在」的半状态。运行数据清完后删掉 `<id>.config.json` 旁路配置与定义
+本身，返回 `{deleted, runs_deleted}`。
+
+应用卸载和升级时不再声明的 flow 也走同一份运行数据清理：定义文件由安装事务
+（`cleanup_uninstalled` / `AppFlowInstall::commit`）删除，卸载或升级成功后
+daemon 再对应用自有的这些 flow 执行 `clear_runs(Some(id), true)`，把 run
+（含未结束的）清掉；卸载或升级失败时运行数据不动。定义已经消失后才清运行
+数据，不会再有新 run 插进清理窗口；清不掉的 run 记 warn，可稍后用清空数据
+（`include_active=true`）重试。
 
 直接删除定义文件（daemon 离线或外部操作）不经过这条 API，仍按 pinned doc
-恢复；API 的 409 只保护「通过控制面删定义且还有活动 run」这一种输入。
+恢复；`clear_runs` 只保护经过控制面或应用生命周期清理的 flow。
 
 ### 11. 触发器开关（armed）
 
@@ -260,7 +269,7 @@ v4 采用同构做法，journal 回到「事件信封」而不是「数据容器
   节点就能超过 1 MiB。视图构造时按 256 KiB 总预算保留节点 preview，超出的节点
   只留 `blob`/`bytes`（`preview = None`），保证整份视图装得下 1 MiB 帧。
 - **归属**：blob 属于 run 目录；`flow.runs.delete`、`flow.runs.clear` 与
-  `clear_finished` 删除 journal/起跑快照时连同 `blobs/` 一起删，不做跨 run GC；
+  `clear_runs` 删除 journal/起跑快照时连同 `blobs/` 一起删，不做跨 run GC；
   run 内的输出保留/prune 见 §14。删除顺序是**先 blobs 后
   journal**：blob 删失败就中止并保留 journal（run 仍可读），反之会留下没有
   journal 的孤儿目录；daemon 启动时清扫没有 journal 文件的孤儿 run 目录

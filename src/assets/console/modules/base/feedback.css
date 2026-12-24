@@ -29,6 +29,9 @@
 .confirm-mark.neutral { background:var(--brand-soft); color:var(--brand); }
 .confirm-head h2 { margin:0 0 6px; font-size:16px; letter-spacing:-.01em; }
 .confirm-message { margin:0; color:var(--muted); font-size:13px; line-height:1.65; overflow-wrap:anywhere; }
+.confirm-option { display:flex; align-items:flex-start; gap:8px; margin-top:14px; color:#26303c; font-size:13px; line-height:1.55; cursor:pointer; }
+.confirm-option input { flex:none; margin:2px 0 0; accent-color:var(--brand); }
+.confirm-option span { min-width:0; overflow-wrap:anywhere; }
 .confirm-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }
 /* The plugin UI does not leave the console: it opens in a window with its own
    close and full-screen controls, above the list. */

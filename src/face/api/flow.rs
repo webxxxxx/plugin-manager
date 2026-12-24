@@ -338,14 +338,15 @@ impl ApiFace {
         )
     }
 
-    /// `DELETE /api/v1/flows/{id}/runs`：清空这条 flow 已结束 run 的运行数据；
-    /// 运行中的 run 保留并在 `skipped` 里返回。
+    /// `DELETE /api/v1/flows/{id}/runs`：清空这条 flow 的运行数据；默认只删
+    /// 已结束的 run，`?include_active=true` 时未结束的 run 也先取消再删。
     pub(super) fn flow_runs_clear_flow(&self, call: &ApiCall<'_>) -> Response {
+        let include_active = support::query_bool(call.query(), "include_active").unwrap_or(false);
         flow_rpc(
             self,
             call,
             "flow.runs.clear",
-            json!({ "flow": call.param("id") }),
+            json!({ "flow": call.param("id"), "include_active": include_active }),
         )
     }
 
@@ -507,10 +508,16 @@ impl ApiFace {
         }
     }
 
-    /// `DELETE /api/v1/runs`：清空全部已结束 run 的运行数据；运行中的 run
-    /// 保留并在 `skipped` 里返回。
+    /// `DELETE /api/v1/runs`：清空全部 run 的运行数据；默认只删已结束的 run，
+    /// `?include_active=true` 时未结束的 run 也先取消再删。
     pub(super) fn flow_runs_clear(&self, call: &ApiCall<'_>) -> Response {
-        flow_rpc(self, call, "flow.runs.clear", json!({}))
+        let include_active = support::query_bool(call.query(), "include_active").unwrap_or(false);
+        flow_rpc(
+            self,
+            call,
+            "flow.runs.clear",
+            json!({ "include_active": include_active }),
+        )
     }
 
     /// `DELETE /api/v1/runs/{id}`：删一条已结束 run 的 journal；运行中的拒绝。

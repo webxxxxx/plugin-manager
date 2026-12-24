@@ -6,7 +6,7 @@
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -113,6 +113,7 @@ fn run(mut spec: RunSpec) {
         wake: spec.wake.clone(),
         flow: spec.flow.clone(),
         run: spec.run_id.clone(),
+        cancel: spec.cancel.clone(),
     };
     let mut env = Drive::new(&mut clock, &mut cache);
     env.catalog = Some(&spec.catalog);
@@ -124,8 +125,24 @@ fn run(mut spec: RunSpec) {
     let mut view = match engine::drive(&mut log, &spec.doc, &spec.plan, &mut bridge, &mut env) {
         Ok(view) => Some(view),
         Err(error) => {
-            fail(&mut log, error, SystemClock.now_ms());
-            None
+            if spec.cancel.is_cancelled() {
+                // 取消优先：等待宿主回包时被取消令牌打断，run 直接落 cancelled，
+                // 不把这次中断记成一个业务失败。
+                match engine::cancel(
+                    &mut log,
+                    Some("run 已取消".to_string()),
+                    SystemClock.now_ms(),
+                ) {
+                    Ok(view) => Some(view),
+                    Err(error) => {
+                        fail(&mut log, error, SystemClock.now_ms());
+                        None
+                    }
+                }
+            } else {
+                fail(&mut log, error, SystemClock.now_ms());
+                None
+            }
         }
     };
     while let Some(current) = view {
@@ -287,6 +304,10 @@ struct Bridge {
     wake: Arc<Wake>,
     flow: String,
     run: String,
+    /// 与 daemon 共享的取消令牌。等待宿主回包时也要看它：否则事件循环
+    /// 正忙（例如正在等这条 run 退出）时，worker 会一直等一个已经没人
+    /// 派发的回包，取消与清空就卡成死锁。
+    cancel: engine::Cancel,
 }
 
 impl Bridge {
@@ -304,6 +325,17 @@ impl Bridge {
 
 /// resolve 是 run 起点的一次读：宿主几分钟不答说明进程已经不对了。
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 等宿主回包时的轮询粒度：期间检查一次取消令牌，取消不用等 provider 返回。
+const WAIT_SLICE: Duration = Duration::from_millis(20);
+
+impl Bridge {
+    fn cancelled(&self) -> CallError {
+        CallError::never(
+            "cancelled",
+            format!("run {} 已取消，停止等待宿主回包", self.run),
+        )
+    }
+}
 
 impl CapabilityRouter for Bridge {
     fn resolve(
@@ -318,12 +350,31 @@ impl CapabilityRouter for Bridge {
             reply,
         })
         .map_err(|error| error.error)?;
-        match received.recv_timeout(RESOLVE_TIMEOUT) {
-            Ok(result) => result,
-            Err(_) => Err(crate::flow::run::RunError {
-                class: "host_unavailable".to_string(),
-                detail: format!("run {} 的绑定解析没有回答", self.run),
-            }),
+        let deadline = Instant::now() + RESOLVE_TIMEOUT;
+        loop {
+            if self.cancel.is_cancelled() {
+                return Err(crate::flow::run::RunError {
+                    class: "cancelled".to_string(),
+                    detail: format!("run {} 已取消，停止等待绑定解析", self.run),
+                });
+            }
+            let remain = deadline.saturating_duration_since(Instant::now());
+            if remain.is_zero() {
+                return Err(crate::flow::run::RunError {
+                    class: "host_unavailable".to_string(),
+                    detail: format!("run {} 的绑定解析没有回答", self.run),
+                });
+            }
+            match received.recv_timeout(remain.min(WAIT_SLICE)) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(crate::flow::run::RunError {
+                        class: "host_unavailable".to_string(),
+                        detail: format!("run {} 的绑定解析没有回答", self.run),
+                    })
+                }
+            }
         }
     }
 
@@ -345,36 +396,38 @@ impl CapabilityRouter for Bridge {
             reply,
         }))?;
         loop {
-            let message = match ctx.deadline_ms {
+            if self.cancel.is_cancelled() {
+                return Err(self.cancelled());
+            }
+            let wait = match ctx.deadline_ms {
                 Some(deadline) => {
-                    let remain =
-                        Duration::from_millis(deadline.saturating_sub(SystemClock.now_ms()))
-                            .max(Duration::from_millis(1));
-                    match received.recv_timeout(remain) {
-                        Ok(message) => message,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            return Err(CallError::transient(
-                                "timeout",
-                                format!("provider 超过节点 deadline（{deadline}ms）没有返回"),
-                            ))
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            return Err(CallError::never(
-                                "host_unavailable",
-                                format!("run {} 的宿主调用通道断了", self.run),
-                            ))
-                        }
-                    }
+                    Duration::from_millis(deadline.saturating_sub(SystemClock.now_ms()))
+                        .max(Duration::from_millis(1))
+                        .min(WAIT_SLICE)
                 }
-                None => match received.recv() {
-                    Ok(message) => message,
-                    Err(_) => {
-                        return Err(CallError::never(
-                            "host_unavailable",
-                            format!("run {} 的宿主调用通道断了", self.run),
-                        ))
+                None => WAIT_SLICE,
+            };
+            let message = match received.recv_timeout(wait) {
+                Ok(message) => message,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if ctx
+                        .deadline_ms
+                        .is_some_and(|deadline| SystemClock.now_ms() >= deadline)
+                    {
+                        let deadline = ctx.deadline_ms.unwrap_or_default();
+                        return Err(CallError::transient(
+                            "timeout",
+                            format!("provider 超过节点 deadline（{deadline}ms）没有返回"),
+                        ));
                     }
-                },
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(CallError::never(
+                        "host_unavailable",
+                        format!("run {} 的宿主调用通道断了", self.run),
+                    ))
+                }
             };
             match message {
                 CallMessage::Stream(chunk) => {

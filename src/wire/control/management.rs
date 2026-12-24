@@ -355,7 +355,7 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_def_delete",
-        description: "删除一份 flow/2.0 定义及其终态 run 的 journal/快照/blob；有未结束的 run 时拒绝删除。",
+        description: "删除一份 flow/2.0 定义及其全部 run 的 journal/快照/blob；未结束的 run 会先取消再删除。",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
         method: "flow.def.delete",
         tier: Endpoint::Admin,
@@ -562,8 +562,8 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_runs_clear",
-        description: "删除一条 flow（省略 flow 时全部 flow）已结束 run 的运行数据；运行中的保留。",
-        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"}}}"#,
+        description: "删除一条 flow（省略 flow 时全部 flow）run 的运行数据；include_active 为 true 时未结束的 run 也先取消再删除，默认只删已结束的。",
+        input_schema: r#"{"type":"object","properties":{"flow":{"type":"string"},"include_active":{"type":"boolean"}}}"#,
         method: "flow.runs.clear",
         tier: Endpoint::Admin,
         effect: ToolEffect::Write,
