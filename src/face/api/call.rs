@@ -38,15 +38,11 @@ impl ApiFace {
             Some(arguments) if arguments.is_object() => arguments.clone(),
             Some(_) => return error_response(400, "invalid", "arguments must be an object"),
         };
-        let mut request = json!({ "name": name, "arguments": arguments });
-        if let Some(timeout_ms) = body.get("timeout_ms") {
-            request["timeout_ms"] = timeout_ms.clone();
-        }
 
         let response = match support::rpc_response(
             self.config.paths.control_dir(),
             "registry.call",
-            request,
+            json!({ "name": name, "arguments": arguments }),
             call.budget(),
         ) {
             Ok(response) => response,

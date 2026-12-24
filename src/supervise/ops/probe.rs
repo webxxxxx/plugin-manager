@@ -153,10 +153,14 @@ fn run_status_hook(
         .stdin(Stdio::null())
         .stdout(Stdio::from(file))
         .stderr(Stdio::null());
+    let tree = crate::platform::host::process::Tree::new();
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return format!("spawn failed: {}", error),
     };
+    if let Some(tree) = &tree {
+        tree.assign(&child);
+    }
     let _ = crate::platform::host::process::adopt(&child);
     let outcome = hook_proc::wait(
         &mut child,
@@ -164,6 +168,7 @@ fn run_status_hook(
         None,
         poll,
         Duration::from_millis(50),
+        tree.as_ref(),
     );
     let (text, _) = output.read(8 * 1024);
     match outcome {

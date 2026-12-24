@@ -132,7 +132,7 @@ fn waiters_are_released_by_completion_and_by_their_own_deadline() {
 }
 
 #[test]
-fn execution_budget_expiry_marks_failed_and_cancels_the_carrier() {
+fn execution_budget_expiry_is_timeout_not_explicit_cancel() {
     let jobs = CallJobs::new(test_paths("budget"), Duration::from_secs(3600), 128);
     let mut spec = job_spec(JobOwner::Operator, false);
     spec.timeout = Duration::from_millis(10);
@@ -143,7 +143,10 @@ fn execution_budget_expiry_marks_failed_and_cancels_the_carrier() {
     let view = jobs.get(&JobOwner::Operator, &handle.id).expect("job");
     assert_eq!(view.state, JobState::Failed);
     assert_eq!(view.failure.expect("failure").class, "timeout");
-    assert!(handle.cancel.is_cancelled());
+    assert!(
+        !handle.cancel.is_cancelled(),
+        "执行预算到期不是显式取消：载体由自己的超时路径结束并记 Timeout"
+    );
     // Late result is discarded.
     jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"late": true}))));
     let view = jobs.get(&JobOwner::Operator, &handle.id).expect("job");
@@ -211,7 +214,34 @@ fn ttl_and_per_owner_capacity_bound_retained_jobs() {
 }
 
 #[test]
-fn a_full_waiter_table_refuses_new_waits() {
+fn sync_temp_jobs_never_evict_persisted_jobs() {
+    let paths = test_paths("sync-retention");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 2);
+    let persistent = jobs.start_api(job_spec(JobOwner::Plugin("a".into()), true));
+    jobs.track(&persistent.id)(Ok(Reply::Value(serde_json::json!({"keep": true}))));
+
+    // 远超每 owner 上限的同步临时作业；它们不占持久作业的保留额度。
+    for _ in 0..10 {
+        let (tx, rx) = mpsc::channel::<Result<Reply, Failure>>();
+        let sink: ReplySink = Box::new(move |outcome| {
+            let _ = tx.send(outcome);
+        });
+        let handle = jobs.start_sync(job_spec(JobOwner::Plugin("a".into()), false), sink);
+        jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"temp": true}))));
+        rx.recv_timeout(Duration::from_secs(1))
+            .expect("sync answer")
+            .expect("sync ok");
+    }
+
+    let view = jobs
+        .get(&JobOwner::Plugin("a".into()), &persistent.id)
+        .expect("the persisted job survives sync churn");
+    assert_eq!(view.state, JobState::Completed);
+    assert!(job_file(&paths, &persistent.id).exists());
+}
+
+#[test]
+fn a_full_waiter_table_refuses_with_busy() {
     let jobs = CallJobs::new(test_paths("bounded"), Duration::from_secs(3600), 128);
     let handle = jobs.start_api(job_spec(JobOwner::Operator, false));
     for _ in 0..MAX_JOB_WAITERS {
@@ -234,11 +264,11 @@ fn a_full_waiter_table_refuses_new_waits() {
             Box::new(|_| {}),
         )
         .expect_err("full");
-    assert_eq!(error.problem, Problem::Conflict);
+    assert!(matches!(error, WaitError::Busy));
 }
 
 #[test]
-fn a_sync_job_expires_with_timeout_and_stops_the_work() {
+fn a_sync_job_expires_with_timeout_without_cancelling_the_carrier() {
     let jobs = CallJobs::new(test_paths("sync-expire"), Duration::from_secs(3600), 128);
     let (tx, rx) = mpsc::channel::<Result<Reply, Failure>>();
     let sink: ReplySink = Box::new(move |outcome| {
@@ -252,7 +282,10 @@ fn a_sync_job_expires_with_timeout_and_stops_the_work() {
     let outcome = rx.recv_timeout(Duration::from_secs(1)).expect("timeout");
     let failure = outcome.expect_err("timeout failure");
     assert_eq!(failure.class, Class::Timeout);
-    assert!(handle.cancel.is_cancelled());
+    assert!(
+        !handle.cancel.is_cancelled(),
+        "同步等待窗口到期走 Timeout，不是显式取消令牌"
+    );
     let view = jobs.get(&JobOwner::Operator, &handle.id).expect("job");
     assert_eq!(view.state, JobState::Failed);
 }

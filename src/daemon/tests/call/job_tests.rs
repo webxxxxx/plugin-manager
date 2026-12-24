@@ -1,5 +1,4 @@
-//! 调用作业的宿主侧集成：`svcd.job_*` 能力、等待预算与执行预算、所有权、
-//! 载体取消与迟到结果（ADR-0070）。
+//! 调用作业的宿主侧集成（ADR-0070）：`svcd.job_*`、等待/执行预算、所有权、载体取消与迟到结果。
 
 use super::*;
 
@@ -8,7 +7,7 @@ use crate::kernel::job::{JobOwner, JobState};
 use crate::kernel::registry::{Hook, Modes};
 use crate::supervise::ops::slot::BridgeCall;
 
-fn builtin_daemon() -> Daemon {
+fn jobs_daemon() -> Daemon {
     let (_sender, receiver) = mpsc::channel();
     Daemon::new(
         Registry::with_builtin(&crate::platform::limits::test_default()),
@@ -114,7 +113,7 @@ fn api_spec(owner: JobOwner) -> JobSpec {
 
 #[test]
 fn job_start_returns_the_value_and_clamps_the_execution_budget() {
-    let mut daemon = builtin_daemon();
+    let mut daemon = jobs_daemon();
     let started = response(&send(
         &mut daemon,
         "svcd.job_start",
@@ -161,7 +160,7 @@ fn job_start_returns_the_value_and_clamps_the_execution_budget() {
 
 #[test]
 fn job_start_reports_invalid_targets_and_arguments_as_errors() {
-    let mut daemon = builtin_daemon();
+    let mut daemon = jobs_daemon();
     let missing = response(&send(
         &mut daemon,
         "svcd.job_start",
@@ -317,7 +316,7 @@ fn a_sync_timeout_terminates_while_a_job_keeps_running_past_its_wait_window() {
 
 #[test]
 fn the_bridge_exposes_only_job_capabilities_and_isolates_plugin_owners() {
-    let mut daemon = builtin_daemon();
+    let mut daemon = jobs_daemon();
     let started = bridge(
         &mut daemon,
         "alpha",
@@ -341,6 +340,300 @@ fn the_bridge_exposes_only_job_capabilities_and_isolates_plugin_owners() {
         let denied = bridge(&mut daemon, "alpha", capability, json!({}));
         assert_eq!(denied["error"]["code"], -32601, "{capability}: {denied}");
     }
+}
+
+fn wait_for_file(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if path.exists() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// 一个会派生子孙进程的工具型包：脚本先写 `started`，再起一个延迟写
+/// `marker` 的子进程，然后自己长睡。宿主没杀整棵树时，子进程会留下 marker。
+fn tree_tool(root: &Path, id: &str, marker: &Path, started: &Path, capability: &str) -> Service {
+    #[cfg(unix)]
+    let hook = {
+        use crate::kernel::registry::Interpreter;
+        let path = root.join(format!("{id}.sh"));
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nprintf x > '{}'\n(sleep 0.5; printf alive > '{}') &\nsleep 30\n",
+                started.display(),
+                marker.display()
+            ),
+        )
+        .expect("hook script");
+        Hook {
+            path: path.to_string_lossy().to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            timeout_ms: 5_000,
+            interpreter: Some(Interpreter {
+                path: "/bin/sh".into(),
+                args: Vec::new(),
+            }),
+        }
+    };
+    #[cfg(not(unix))]
+    let hook = {
+        let path = root.join(format!("{id}.cmd"));
+        std::fs::write(
+            &path,
+            format!(
+                "@echo off\r\necho x> \"{}\"\r\nstart \"\" /b powershell -NoProfile -Command \"Start-Sleep -Milliseconds 500; Set-Content -Path '{}' -Value alive\"\r\nping -n 30 127.0.0.1 >nul\r\n",
+                started.display(),
+                marker.display()
+            ),
+        )
+        .expect("hook script");
+        Hook {
+            path: path.to_string_lossy().to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            timeout_ms: 5_000,
+            interpreter: None,
+        }
+    };
+    let mut service = plugin(id, &[capability]);
+    let mut exec = crate::kernel::fixtures::test_exec();
+    exec.modes = Modes {
+        service: false,
+        tool: true,
+        concurrent: true,
+    };
+    service.exec = Some(exec);
+    service.install_dir = Some(root.to_string_lossy().to_string());
+    service.capability_hooks = [(capability.to_string(), hook)].into_iter().collect();
+    service
+}
+
+#[test]
+fn job_cancel_and_execution_timeout_kill_the_hook_process_tree() {
+    let root = temp_root("hook-tree");
+    let timeout_marker = root.join("timeout.marker");
+    let timeout_started = root.join("timeout.started");
+    let cancel_marker = root.join("cancel.marker");
+    let cancel_started = root.join("cancel.started");
+    let timeout_service = tree_tool(
+        &root,
+        "tree_timeout",
+        &timeout_marker,
+        &timeout_started,
+        "wait",
+    );
+    let cancel_service = tree_tool(
+        &root,
+        "tree_cancel",
+        &cancel_marker,
+        &cancel_started,
+        "wait",
+    );
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(
+        registry(vec![timeout_service, cancel_service]),
+        receiver,
+        None,
+    );
+
+    // 执行预算到期：载体自己的超时杀整棵树，job 记 Timeout。
+    let timed = response(&send(
+        &mut daemon,
+        "svcd.job_start",
+        json!({"service": "tree_timeout", "capability": "wait", "arguments": {}, "timeout_ms": 120}),
+    ));
+    let timed_id = timed["result"]["id"].as_str().expect("job id").to_string();
+    wait_for_file(&timeout_started);
+    let timed = response(&send(
+        &mut daemon,
+        "svcd.job_wait",
+        json!({"id": timed_id, "wait_ms": 5_000}),
+    ));
+    assert_eq!(timed["result"]["state"], "failed", "{timed}");
+    assert_eq!(timed["result"]["failure"]["class"], "timeout", "{timed}");
+
+    // 显式取消：同样是杀整棵树，job 记 Cancelled。
+    let cancelled = response(&send(
+        &mut daemon,
+        "svcd.job_start",
+        json!({"service": "tree_cancel", "capability": "wait", "arguments": {}, "timeout_ms": 5_000}),
+    ));
+    let cancel_id = cancelled["result"]["id"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+    wait_for_file(&cancel_started);
+    let cancelled = response(&send(
+        &mut daemon,
+        "svcd.job_cancel",
+        json!({"id": cancel_id}),
+    ));
+    assert_eq!(cancelled["result"]["state"], "cancelled", "{cancelled}");
+
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        !timeout_marker.exists(),
+        "a timed-out hook's descendant must not outlive the call"
+    );
+    assert!(
+        !cancel_marker.exists(),
+        "a cancelled hook's descendant must not outlive the call"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_execution_budget_timeout_and_an_explicit_cancel_have_distinct_job_states() {
+    let root = temp_root("budget-state");
+    let service = slow_tool(&root);
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry(vec![service]), receiver, None);
+
+    let timed = response(&send(
+        &mut daemon,
+        "svcd.job_start",
+        json!({"service": "tool", "capability": "wait", "arguments": {}, "timeout_ms": 40}),
+    ));
+    let timed_id = timed["result"]["id"].as_str().expect("job id").to_string();
+    let timed = response(&send(
+        &mut daemon,
+        "svcd.job_wait",
+        json!({"id": timed_id, "wait_ms": 5_000}),
+    ));
+    assert_eq!(timed["result"]["state"], "failed", "{timed}");
+    assert_eq!(timed["result"]["failure"]["class"], "timeout", "{timed}");
+
+    let cancelled = response(&send(
+        &mut daemon,
+        "svcd.job_start",
+        json!({"service": "tool", "capability": "wait", "arguments": {}, "timeout_ms": 5_000}),
+    ));
+    let cancel_id = cancelled["result"]["id"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+    let cancelled = response(&send(
+        &mut daemon,
+        "svcd.job_cancel",
+        json!({"id": cancel_id}),
+    ));
+    assert_eq!(cancelled["result"]["state"], "cancelled", "{cancelled}");
+    assert_eq!(
+        cancelled["result"]["failure"]["class"], "cancelled",
+        "{cancelled}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_bridge_rejects_a_plugins_job_for_itself() {
+    let mut daemon = jobs_daemon();
+    let denied = bridge(
+        &mut daemon,
+        "alpha",
+        "job_start",
+        json!({"service": "alpha", "capability": "echo", "arguments": {}}),
+    );
+    assert_eq!(denied["error"]["code"], -32602, "{denied}");
+    let list = bridge(&mut daemon, "alpha", "job_list", json!({}));
+    assert_eq!(list["result"]["jobs"], json!([]), "{list}");
+}
+
+#[test]
+fn a_full_job_wait_table_answers_busy_through_the_bridge() {
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(Registry::new(), receiver, None);
+    let handle = daemon
+        .jobs
+        .start_api(api_spec(JobOwner::Plugin("alpha".into())));
+    for _ in 0..crate::daemon::jobs::MAX_JOB_WAITERS {
+        daemon
+            .jobs
+            .wait(
+                &JobOwner::Plugin("alpha".into()),
+                &handle.id,
+                Some(60_000),
+                None,
+                Box::new(|_| {}),
+            )
+            .expect("room");
+    }
+    let busy = bridge(
+        &mut daemon,
+        "alpha",
+        "job_wait",
+        json!({"id": handle.id, "wait_ms": 100}),
+    );
+    assert_eq!(busy["error"]["code"], -32000, "{busy}");
+    assert_eq!(busy["error"]["data"]["failure"], "busy", "{busy}");
+}
+
+fn builtin_sleeper() -> (std::path::PathBuf, Vec<String>) {
+    #[cfg(windows)]
+    {
+        (
+            std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+            vec!["/C".to_string(), "ping -n 6 127.0.0.1 >nul".to_string()],
+        )
+    }
+    #[cfg(unix)]
+    {
+        (
+            std::path::PathBuf::from("/bin/sh"),
+            vec!["-c".to_string(), "sleep 5".to_string()],
+        )
+    }
+}
+
+#[test]
+fn a_builtin_call_is_cancelled_through_the_job_api() {
+    let mut daemon = jobs_daemon();
+    let (program, args) = builtin_sleeper();
+    if let Some(service) = daemon.host.registry.get_mut("script") {
+        if let Some(spec) = service.impl_ref.as_mut() {
+            let mut roots = spec
+                .binding
+                .get("roots")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            roots.push(json!(program
+                .parent()
+                .expect("program parent")
+                .to_string_lossy()));
+            spec.binding["roots"] = Value::Array(roots);
+        }
+    }
+    let started = response(&send(
+        &mut daemon,
+        "svcd.job_start",
+        json!({
+            "service": "script",
+            "capability": "run",
+            "arguments": {"program": program.to_string_lossy(), "args": args},
+            "timeout_ms": 5_000
+        }),
+    ));
+    let id = started["result"]["id"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+    assert_eq!(started["result"]["state"], "running", "{started}");
+    std::thread::sleep(Duration::from_millis(100));
+    let cancelled = response(&send(&mut daemon, "svcd.job_cancel", json!({"id": id})));
+    assert_eq!(cancelled["result"]["state"], "cancelled", "{cancelled}");
+    let after = response(&send(&mut daemon, "svcd.job_get", json!({"id": id})));
+    assert_eq!(after["result"]["state"], "cancelled", "{after}");
+    assert!(after["result"].get("result").is_none(), "{after}");
 }
 
 #[test]

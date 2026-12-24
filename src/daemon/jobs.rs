@@ -83,8 +83,8 @@ pub(crate) struct JobHandle {
 }
 
 struct JobRecord {
+    /// owner 以 `view.owner` 为唯一来源；持久化记录也直接序列化同一个字段。
     view: JobView,
-    owner: JobOwner,
     persisted: bool,
     projector: JobProjector,
     cancel: CancelToken,
@@ -93,6 +93,13 @@ struct JobRecord {
     wait_deadline: Option<Instant>,
     /// 同步调用方原本的完成 sink；作业在载体答复前到期/被取消时由这里补发。
     sync_sink: Option<ReplySink>,
+}
+
+/// `job_wait` 注册失败：未知/不可见作业，或等待表已满（队列满 → Busy）。
+#[derive(Debug)]
+pub(crate) enum WaitError {
+    Unknown(String),
+    Busy,
 }
 
 struct Waiter {
@@ -211,7 +218,7 @@ impl CallJobs {
             state: JobState::Running,
             service: spec.service,
             capability: spec.capability,
-            owner: spec.owner.key(),
+            owner: spec.owner,
             timeout_ms,
             created_at_ms: created_ms,
             started_at_ms: Some(created_ms),
@@ -222,7 +229,6 @@ impl CallJobs {
         let cancel = CancelToken::default();
         let record = JobRecord {
             view: view.clone(),
-            owner: spec.owner,
             persisted: spec.persist,
             projector: spec.projector,
             cancel: cancel.clone(),
@@ -316,7 +322,7 @@ impl CallJobs {
                 }
             }
             let view = record.view.clone();
-            let owner = record.owner.clone();
+            let owner = record.view.owner.clone();
             let persisted = record.persisted;
             let ready = take_waiters(&mut table, id);
             for waiter in ready {
@@ -330,6 +336,7 @@ impl CallJobs {
                 &owner,
                 self.inner.max_per_owner,
                 &self.inner.paths,
+                persisted,
             );
         }
         for (callback, view) in callbacks {
@@ -366,12 +373,15 @@ impl CallJobs {
                 if record.view.state != JobState::Running {
                     continue;
                 }
-                record.cancel.cancel();
+                // 执行预算到期是 Timeout 终态，不是显式取消：不置取消令牌，
+                // 让载体自己的超时路径完成（slot 写超时行、计 err.timeout、
+                // 发 reason=timeout 的 notifications/cancelled 并降级；hook
+                // 杀进程树后回 Timeout）；只有显式 job_cancel 才置取消令牌。
                 record.view.state = JobState::Failed;
                 record.view.finished_at_ms = Some(now_ms);
                 record.view.failure = Some(JobFailure::from_failure(&failure));
                 let view = record.view.clone();
-                let owner = record.owner.clone();
+                let owner = record.view.owner.clone();
                 let persisted = record.persisted;
                 if let Some(sink) = record.sync_sink.take() {
                     sync.push((sink, failure));
@@ -387,6 +397,7 @@ impl CallJobs {
                     &owner,
                     self.inner.max_per_owner,
                     &self.inner.paths,
+                    persisted,
                 );
             }
             let mut remaining = Vec::new();
@@ -448,7 +459,7 @@ impl CallJobs {
 
     fn visible<'a>(table: &'a Table, caller: &JobOwner, id: &str) -> Option<&'a JobRecord> {
         let record = table.jobs.get(id)?;
-        caller.can_access(&record.owner).then_some(record)
+        caller.can_access(&record.view.owner).then_some(record)
     }
 
     pub(crate) fn get(&self, caller: &JobOwner, id: &str) -> Result<JobView, ProblemError> {
@@ -469,7 +480,7 @@ impl CallJobs {
         let mut jobs: Vec<&JobRecord> = table
             .jobs
             .values()
-            .filter(|record| caller.can_access(&record.owner))
+            .filter(|record| caller.can_access(&record.view.owner))
             .filter(|record| state.is_none_or(|state| record.view.state == state))
             .filter(|record| service.is_none_or(|service| record.view.service == service))
             .collect();
@@ -498,7 +509,7 @@ impl CallJobs {
                 if record.view.is_terminal() {
                     return Ok(record.view.clone());
                 }
-                record.owner.clone()
+                record.view.owner.clone()
             };
             let failure = cancelled_failure();
             let record = table
@@ -525,6 +536,7 @@ impl CallJobs {
                 &owner,
                 self.inner.max_per_owner,
                 &self.inner.paths,
+                persisted,
             );
             view
         };
@@ -547,7 +559,7 @@ impl CallJobs {
         wait_ms: Option<u64>,
         caller_budget_ms: Option<u64>,
         callback: Box<dyn FnOnce(JobView) + Send>,
-    ) -> Result<(), ProblemError> {
+    ) -> Result<(), WaitError> {
         let requested = wait_ms.unwrap_or(MAX_WAIT_MS).min(MAX_WAIT_MS);
         let wait_ms = caller_budget_ms
             .map(|budget| requested.min(budget))
@@ -555,7 +567,8 @@ impl CallJobs {
         {
             let mut table = lock(&self.inner.table);
             let view = {
-                let record = Self::visible(&table, caller, id).ok_or_else(|| unknown_job(id))?;
+                let record = Self::visible(&table, caller, id)
+                    .ok_or_else(|| WaitError::Unknown(id.to_string()))?;
                 (record.view.is_terminal() || wait_ms == 0).then(|| record.view.clone())
             };
             if let Some(view) = view {
@@ -564,7 +577,7 @@ impl CallJobs {
                 return Ok(());
             }
             if table.waiters.len() >= MAX_JOB_WAITERS {
-                return Err(Problem::Conflict.error("too many job waits are in flight; retry"));
+                return Err(WaitError::Busy);
             }
             let deadline = Instant::now() + Duration::from_millis(wait_ms);
             let job_id = id.to_string();
@@ -648,6 +661,6 @@ fn take_waiters(table: &mut Table, job_id: &str) -> Vec<Waiter> {
     ready
 }
 
-fn duration_ms(duration: Duration) -> u64 {
+pub(crate) fn duration_ms(duration: Duration) -> u64 {
     duration.as_millis().min(u128::from(u64::MAX)) as u64
 }

@@ -1,6 +1,7 @@
 //! `svcd.job_*` 能力面（ADR-0070）：控制通道 / MCP 管理工具、`svcd.call` 桥
-//! 与 flow 的 `svcd.*` 目标共用的作业操作。
+//! 与 flow 的 `svcd.*` 目标共用的作业操作与回复投影。
 
+use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -8,16 +9,14 @@ use serde_json::{json, Value};
 use crate::face::control::JobCommand;
 use crate::kernel::call::CallId;
 use crate::kernel::contract::{Caller, CapabilityName, Invocation};
-use crate::kernel::failure::{Class, Failure, Problem, ProblemError, Retry};
+use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::job::{JobOwner, JobView};
-use crate::kernel::registry::Kind;
-use crate::platform::clock::Clock;
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::wire::control::channel;
 use crate::wire::message::rpc;
 
 use super::driver::{problem_response, stamp_call};
-use super::jobs::{JobProjector, JobSpec, MAX_WAIT_MS};
+use super::jobs::{duration_ms, JobProjector, JobSpec, WaitError, MAX_WAIT_MS};
 use super::Daemon;
 
 /// 一次作业操作的上下文：谁在调用、调用方自己的等待预算（毫秒）。
@@ -37,51 +36,135 @@ impl JobCaller {
     }
 }
 
+/// 作业命令的回复通道：控制通道的 JSON-RPC 回复与 `svcd.call` 的帧回复共用
+/// 同一套状态/投影与错误码规则（未知作业 `-32602`；等待表满 `-32000 busy`）。
+#[derive(Clone)]
+pub(crate) enum JobReplyTarget {
+    Control {
+        call: CallId,
+        id: Option<Value>,
+        reply: channel::Reply,
+    },
+    Bridge {
+        request: u64,
+        reply: SyncSender<String>,
+    },
+}
+
+impl JobReplyTarget {
+    fn send_line(&self, line: String) {
+        match self {
+            JobReplyTarget::Control { reply, .. } => reply.send(line),
+            JobReplyTarget::Bridge { reply, .. } => {
+                if reply.try_send(line).is_err() {
+                    warn!("svcd.call reply dropped: the slot is gone");
+                }
+            }
+        }
+    }
+
+    fn send_value(&self, value: Value) {
+        match self {
+            JobReplyTarget::Control { call, id, reply } => {
+                let response = rpc::ok(id.clone(), value);
+                reply.send(rpc::to_line(&stamp_call(response, *call)));
+            }
+            JobReplyTarget::Bridge { request, .. } => {
+                self.send_line(rpc::to_line(&rpc::ok(Some(json!(request)), value)));
+            }
+        }
+    }
+
+    fn send_error(&self, error: ProblemError) {
+        match self {
+            JobReplyTarget::Control { call, id, reply } => {
+                let response = problem_response(id.clone(), -32602, error);
+                reply.send(rpc::to_line(&stamp_call(response, *call)));
+            }
+            JobReplyTarget::Bridge { request, .. } => {
+                self.send_line(rpc::to_line(&rpc::err(
+                    Some(json!(request)),
+                    -32602,
+                    error.detail(),
+                )));
+            }
+        }
+    }
+
+    fn send_busy(&self, detail: &str) {
+        match self {
+            JobReplyTarget::Control { call, id, reply } => {
+                let response =
+                    rpc::err_data(id.clone(), -32000, detail, json!({ "class": "busy" }));
+                reply.send(rpc::to_line(&stamp_call(response, *call)));
+            }
+            JobReplyTarget::Bridge { request, .. } => {
+                self.send_line(rpc::to_line(&rpc::err_data(
+                    Some(json!(request)),
+                    -32000,
+                    detail,
+                    json!({ "failure": "busy" }),
+                )));
+            }
+        }
+    }
+
+    fn send_result(&self, result: Result<Value, ProblemError>) {
+        match result {
+            Ok(value) => self.send_value(value),
+            Err(error) => self.send_error(error),
+        }
+    }
+}
+
 impl Daemon {
-    /// 控制通道 / flow 注入的 job 命令入口。`job_wait` 在这里登记等待者后
-    /// 立即返回；最终回复由等待者或完成回调发送，不阻塞事件循环。
-    #[allow(clippy::too_many_arguments)]
+    /// 控制通道 / flow 注入的 job 命令入口。五个分支都交给
+    /// [`Daemon::dispatch_job_command`]，与 `svcd.call` 桥用同一份实现。
     pub(super) fn handle_job_command(
         &mut self,
-        _clock: &Clock,
+        _clock: &crate::platform::clock::Clock,
         call: CallId,
         id: Option<Value>,
         command: JobCommand,
         caller: JobCaller,
         reply: channel::Reply,
     ) {
-        let budget = caller.wait_budget_ms.or_else(|| {
-            Some(
-                self.config
-                    .limits
-                    .control_timeout
-                    .as_millis()
-                    .min(u128::from(u64::MAX)) as u64,
-            )
-        });
+        let target = JobReplyTarget::Control { call, id, reply };
+        self.dispatch_job_command(command, &caller, &target);
+    }
+
+    /// 五个作业能力的唯一分发：`job_wait` 只是登记等待者，不阻塞事件循环。
+    pub(crate) fn dispatch_job_command(
+        &mut self,
+        command: JobCommand,
+        caller: &JobCaller,
+        reply: &JobReplyTarget,
+    ) {
         match command {
-            JobCommand::Wait { id: job, wait_ms } => {
-                let response_reply = reply.clone();
-                let response_id = id.clone();
-                let done = Box::new(move |view: JobView| {
-                    let response = rpc::ok(
-                        response_id.clone(),
-                        serde_json::to_value(&view).unwrap_or(Value::Null),
-                    );
-                    response_reply.send(rpc::to_line(&stamp_call(response, call)));
-                });
-                if let Err(error) = self.jobs.wait(&caller.owner, &job, wait_ms, budget, done) {
-                    let response = problem_response(id, -32602, error);
-                    reply.send(rpc::to_line(&stamp_call(response, call)));
+            JobCommand::Wait { id, wait_ms } => {
+                let budget = self.job_wait_budget(caller.wait_budget_ms);
+                let target = reply.clone();
+                let done = Box::new(move |view: JobView| target.send_value(job_json(view)));
+                match self
+                    .jobs
+                    .wait(&caller.owner, &id, wait_ms, Some(budget), done)
+                {
+                    Ok(()) => {}
+                    Err(WaitError::Unknown(id)) => {
+                        reply.send_error(Problem::Invalid.error(format!("unknown job {id}")));
+                    }
+                    Err(WaitError::Busy) => {
+                        reply.send_busy("busy: too many job waits are in flight; retry");
+                    }
                 }
             }
-            JobCommand::Get { id: job } => {
-                let result = self.jobs.get(&caller.owner, &job).map(job_json);
-                send_job_result(reply, call, id, result);
+            JobCommand::Get { id } => {
+                let result = self.jobs.get(&caller.owner, &id).map(job_json);
+                reply.send_result(result);
             }
-            JobCommand::Cancel { id: job } => {
-                let result = self.jobs.cancel(&caller.owner, &job).map(job_json);
-                send_job_result(reply, call, id, result);
+            JobCommand::Cancel { id } => {
+                let result = self.jobs.cancel(&caller.owner, &id).map(job_json);
+                reply.send_result(result);
             }
             JobCommand::List {
                 state,
@@ -95,7 +178,7 @@ impl Daemon {
                     limit.unwrap_or(100),
                 );
                 let jobs: Vec<Value> = jobs.into_iter().map(job_json).collect();
-                send_job_result(reply, call, id, Ok(json!({ "jobs": jobs })));
+                reply.send_value(json!({ "jobs": jobs }));
             }
             JobCommand::Start {
                 service,
@@ -106,7 +189,7 @@ impl Daemon {
                 let result = self
                     .start_job(&service, &capability, arguments, timeout_ms, &caller.owner)
                     .map(job_json);
-                send_job_result(reply, call, id, result);
+                reply.send_result(result);
             }
         }
     }
@@ -120,24 +203,27 @@ impl Daemon {
         timeout_ms: Option<u64>,
         owner: &JobOwner,
     ) -> Result<JobView, ProblemError> {
+        // 插件不能经桥对自已提交作业，否则会排在自己进程上（与直接 svcd.call
+        // 的自调用拒绝同一条规则）。
+        if let JobOwner::Plugin(plugin) = owner {
+            if plugin == service_id {
+                return Err(Problem::Invalid
+                    .error("a plugin cannot call its own capabilities through svcd.call"));
+            }
+        }
         let Some(service) = self.host.service(service_id).cloned() else {
             return Err(Problem::Invalid.error(format!("unknown service {service_id}")));
         };
-        let known = service
+        if service
             .contract
             .capability(&CapabilityName::new(capability))
-            .is_some();
-        if !known {
+            .is_none()
+        {
             return Err(
                 Problem::Invalid.error(format!("unknown capability {service_id}.{capability}"))
             );
         }
-        let builtin = service.impl_ref.is_some();
-        let callable = builtin
-            || service.kind == Kind::Plugin
-            || service.is_tool_only()
-            || self.host.slots.contains_key(service_id);
-        if !callable {
+        if !invoke::can_call(&self.host, &service) {
             return Err(Problem::Invalid.error(format!("service {service_id} has no runtime")));
         }
         if let Err(message) =
@@ -145,13 +231,12 @@ impl Daemon {
         {
             return Err(Problem::Invalid.error(format!("cannot resolve blob argument: {message}")));
         }
-        let mut timeout = timeout_ms
+        let timeout = timeout_ms
             .map(Duration::from_millis)
             .unwrap_or(self.config.limits.default_timeout);
         if timeout.is_zero() {
             return Err(Problem::Invalid.error("timeout must be greater than zero"));
         }
-        timeout = timeout.min(service.contract.limits.max_timeout);
         let mut invocation = Invocation::new(capability, arguments, timeout);
         invocation.caller = match owner {
             JobOwner::Plugin(id) => Some(Caller::Plugin(id.clone())),
@@ -169,14 +254,13 @@ impl Daemon {
                     crate::kernel::failure::Rejection::BadArguments { detail } => detail,
                 })
             })?;
-        let projector = projector_for(&service);
         let spec = JobSpec {
             owner: owner.clone(),
             service: service_id.to_string(),
             capability: capability.to_string(),
             timeout: invocation.timeout,
             persist: true,
-            projector,
+            projector: projector_for(&service),
         };
         let handle = self.jobs.start_api(spec);
         invocation.cancel = handle.cancel.clone();
@@ -184,33 +268,18 @@ impl Daemon {
         match invoke::call(&mut self.host, &service, invocation, None, None, done) {
             Outcome::Started => {}
             Outcome::ToolHook(hook) => self.submit_hook(&hook.id, hook.concurrent, hook.task),
-            Outcome::BuiltinFailed(failure) | Outcome::SlotFailed(failure) => {
-                self.jobs.track(&handle.id)(Err(failure));
-            }
-            Outcome::Disabled(failure) => {
+            Outcome::BuiltinFailed(failure)
+            | Outcome::SlotFailed(failure)
+            | Outcome::Disabled(failure) => {
                 self.jobs.track(&handle.id)(Err(failure));
             }
             Outcome::NoRuntime => {
-                self.jobs.track(&handle.id)(Err(Failure::new(
-                    Class::NotRunning,
-                    Retry::After(Duration::from_secs(1)),
-                    format!("service {service_id} has no runtime"),
-                )));
+                self.jobs.track(&handle.id)(Err(invoke::no_runtime_failure(format!(
+                    "service {service_id} has no runtime"
+                ))));
             }
             Outcome::Rejected(rejection) => {
-                let failure = match rejection {
-                    crate::kernel::failure::Rejection::BadArguments { detail } => {
-                        Failure::new(Class::FrameTooLarge, Retry::Never, detail)
-                    }
-                    crate::kernel::failure::Rejection::UnknownCapability { capability } => {
-                        Failure::new(
-                            Class::ImplementationError,
-                            Retry::Never,
-                            format!("unknown capability {capability}"),
-                        )
-                    }
-                };
-                self.jobs.track(&handle.id)(Err(failure));
+                self.jobs.track(&handle.id)(Err(invoke::rejection_failure(rejection)));
             }
         }
         self.jobs.get(owner, &handle.id)
@@ -220,13 +289,7 @@ impl Daemon {
     /// 的 `control_timeout`。
     pub(crate) fn job_wait_budget(&self, override_ms: Option<u64>) -> u64 {
         override_ms
-            .unwrap_or_else(|| {
-                self.config
-                    .limits
-                    .control_timeout
-                    .as_millis()
-                    .min(u128::from(u64::MAX)) as u64
-            })
+            .unwrap_or_else(|| duration_ms(self.config.limits.control_timeout))
             .min(MAX_WAIT_MS)
     }
 }
@@ -234,11 +297,7 @@ impl Daemon {
 /// 载体投影：内置实现直接回能力值；其余（slot、工具型包、复合应用）回 MCP
 /// tools/call 信封，作业视图要的是能力值。
 pub(crate) fn projector_for(service: &crate::kernel::registry::Service) -> JobProjector {
-    if service
-        .impl_ref
-        .as_ref()
-        .is_some_and(|reference| reference.tag == "builtin")
-    {
+    if service.is_builtin() {
         JobProjector::Builtin
     } else {
         JobProjector::Slot
@@ -247,19 +306,6 @@ pub(crate) fn projector_for(service: &crate::kernel::registry::Service) -> JobPr
 
 pub(crate) fn job_json(view: JobView) -> Value {
     serde_json::to_value(view).unwrap_or(Value::Null)
-}
-
-fn send_job_result(
-    reply: channel::Reply,
-    call: CallId,
-    id: Option<Value>,
-    result: Result<Value, ProblemError>,
-) {
-    let response = match result {
-        Ok(value) => rpc::ok(id, value),
-        Err(error) => problem_response(id, -32602, error),
-    };
-    reply.send(rpc::to_line(&stamp_call(response, call)));
 }
 
 #[cfg(test)]

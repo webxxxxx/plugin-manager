@@ -298,9 +298,13 @@ pub(super) fn run(call: &HookCall) -> Result<Value, Failure> {
         .stdin(Stdio::piped())
         .stdout(Stdio::from(out_file))
         .stderr(Stdio::from(err_file));
+    let tree = crate::platform::host::process::Tree::new();
     let mut child = command
         .spawn()
         .map_err(|error| implementation(format!("cannot start the hook: {error}")))?;
+    if let Some(tree) = &tree {
+        tree.assign(&child);
+    }
     let _ = crate::platform::host::process::adopt(&child);
     // The arguments go in as one JSON object and then stdin closes: a hook that
     // reads to EOF must not wait for a caller who will never write again.
@@ -313,7 +317,11 @@ pub(super) fn run(call: &HookCall) -> Result<Value, Failure> {
             // has them (#349). Any other write error is real: kill the child so
             // it cannot linger, and answer with it.
             if error.kind() != std::io::ErrorKind::BrokenPipe {
-                crate::platform::host::process::kill_now(&mut child);
+                if let Some(tree) = &tree {
+                    tree.terminate();
+                } else {
+                    crate::platform::host::process::kill_now(&mut child);
+                }
                 let _ = child.wait();
                 return Err(implementation(format!(
                     "cannot send the arguments to the hook: {error}"
@@ -329,6 +337,7 @@ pub(super) fn run(call: &HookCall) -> Result<Value, Failure> {
         Some(&call.cancel),
         &mut || {},
         Duration::from_millis(20),
+        tree.as_ref(),
     );
     let (output, overflow) = out.read(call.max_result);
     let (stderr, _) = err.read(8 * 1024);

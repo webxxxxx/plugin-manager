@@ -23,15 +23,9 @@ pub enum JobState {
 }
 
 impl JobState {
+    /// 从稳定的 snake_case 名字反查状态（serde 的线格式是唯一来源）。
     pub fn parse(name: &str) -> Option<JobState> {
-        match name {
-            "running" => Some(JobState::Running),
-            "completed" => Some(JobState::Completed),
-            "failed" => Some(JobState::Failed),
-            "cancelled" => Some(JobState::Cancelled),
-            "interrupted" => Some(JobState::Interrupted),
-            _ => None,
-        }
+        serde_json::from_value(serde_json::Value::String(name.to_string())).ok()
     }
 
     pub fn is_terminal(self) -> bool {
@@ -82,6 +76,26 @@ impl JobOwner {
     }
 }
 
+impl Serialize for JobOwner {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.key())
+    }
+}
+
+impl<'de> Deserialize<'de> for JobOwner {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let text = String::deserialize(deserializer)?;
+        JobOwner::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown job owner {text:?}")))
+    }
+}
+
 /// 作业失败视图：保留内核的 `{ class, retry, detail }`，不改写成工具错误文本。
 ///
 /// `retry` 沿用内核的三档语义：`"never"` / `"now"` / `{"after_ms": N}`。
@@ -124,7 +138,7 @@ pub struct JobView {
     pub state: JobState,
     pub service: String,
     pub capability: String,
-    pub owner: String,
+    pub owner: JobOwner,
     /// 这次调用的执行预算（毫秒，已按契约 `max_timeout` 夹取）。
     pub timeout_ms: u64,
     pub created_at_ms: u64,

@@ -1,14 +1,11 @@
-//! Inbound `svcd.call`: a plugin asking the host for a shared capability (#618).
+//! 入站 `svcd.call`：插件向宿主请求共享能力（#618）。
 //!
-//! The slot has already proven the caller's token (it holds the one it issued
-//! at spawn), so this module only routes: look the target up, run it through the
-//! same invocation path as every other caller, and answer on the plugin's own
-//! pipe.
+//! 槽已证明调用方的服务票据，所以本模块只做路由：查目标、走与其他调用方
+//! 相同的调用路径，再在插件自己的管道上回复。
 //!
-//! Budgets: one execution timeout (`timeout_ms` optional, default
-//! `default_timeout`, clamped to the contract ceiling), the slot's own queue
-//! for concurrency, and a result over [`RESULT_MAX`] becomes a `$blob` instead
-//! of an oversized frame.
+//! 预算：执行预算取 `timeout_ms`（可选，缺省 `default_timeout`，由契约
+//! `max_timeout` 夹取），并发背压沿用目标服务自己的有界队列，超过 [`RESULT_MAX`]
+//! 的结果落成 `$blob`，不塞进超长帧。
 //!
 //! 宿主内置 `svcd` 只向插件开放 `job_*` 五个调用作业能力（ADR-0070）；其它
 //! 管理工具不允许经桥调用，插件始终以 `JobOwner::Plugin` 作为 owner。
@@ -17,27 +14,26 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::face::control::{parse_job_command, JobCommand};
+use crate::face::control::parse_job_command;
 use crate::kernel::contract::{Caller, CapabilityName, Invocation, ReplySink};
-use crate::kernel::failure::{Class, Failure, Retry};
+use crate::kernel::failure::Failure;
 use crate::kernel::job::JobOwner;
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::supervise::ops::slot::BridgeCall;
+use crate::wire::control::management;
 use crate::wire::message::rpc;
 
-use super::job_api::{job_json, projector_for};
+use super::job_api::{projector_for, JobCaller, JobReplyTarget};
 use super::jobs::JobSpec;
 use super::Daemon;
 
-/// A result above this many bytes leaves the frame and becomes a `$blob`. The
-/// budget is the tool-call frame limit minus room for the JSON-RPC envelope, so
-/// a result that fits here always fits the frame the slot writes.
+/// 结果超过这个字节数就离开帧、变成 `$blob`。预算取工具调用帧上限减去
+/// JSON-RPC 信封的余量，这样能放进这里的回复一定放得进槽写出的帧。
 const RESULT_MAX: usize = crate::wire::message::ipc::CALL_FRAME_MAX - 1024;
 
 impl Daemon {
-    /// Serve every `svcd.call` a slot queued since the last pump. Returns true
-    /// when at least one call was handled, so the caller can flush the answers
-    /// back into the slots before the loop sleeps.
+    /// 处理自上个 pump 以来槽排队的每一条 `svcd.call`。至少处理了一条时返回
+    /// true，调用方可以在循环睡眠前把回复刷回槽。
     pub(super) fn drain_bridge(&mut self) -> bool {
         let mut handled = false;
         while let Some(call) = self.host.next_bridge_call() {
@@ -58,9 +54,7 @@ impl Daemon {
             reply,
         } = call;
         let id = json!(request);
-        // A plugin has no reason to reach itself through the bridge, and the
-        // call would queue behind the very process that is waiting for the
-        // answer.
+        // 插件没有理由经桥调用自己，而且调用会排在自己等待答复的进程后面。
         if service == plugin {
             reply_error(
                 reply,
@@ -71,7 +65,7 @@ impl Daemon {
             );
             return;
         }
-        if service == crate::wire::control::management::SERVICE {
+        if service == management::SERVICE {
             self.handle_svcd_bridge(plugin, request, capability, arguments, timeout_ms, reply);
             return;
         }
@@ -107,13 +101,11 @@ impl Daemon {
             );
             return;
         }
-        let requested = timeout_ms
+        let timeout = timeout_ms
             .map(Duration::from_millis)
             .unwrap_or(self.config.limits.default_timeout);
-        let timeout = requested.min(target.contract.limits.max_timeout);
         let mut invocation = Invocation::new(capability.clone(), arguments, timeout);
-        // The builtin carrier picks its default data root from the caller; a
-        // bridge call is always a plugin asking, never a flow.
+        // 内置载体的默认数据根按调用方选；经桥的调用永远是插件，不是 flow。
         invocation.caller = Some(Caller::Plugin(plugin.clone()));
         if let Err(rejection) = target.contract.prepare(&mut invocation) {
             warn!(
@@ -162,20 +154,15 @@ impl Daemon {
         match invoke::call(&mut self.host, &target, invocation, None, None, tracked) {
             Outcome::Started => {}
             Outcome::ToolHook(hook) => self.submit_hook(&hook.id, hook.concurrent, hook.task),
-            Outcome::BuiltinFailed(failure) | Outcome::SlotFailed(failure) => {
-                self.jobs.track(&handle.id)(Err(failure));
-            }
-            Outcome::Disabled(failure) => {
+            Outcome::BuiltinFailed(failure)
+            | Outcome::SlotFailed(failure)
+            | Outcome::Disabled(failure) => {
                 self.jobs.track(&handle.id)(Err(failure));
             }
             Outcome::NoRuntime => {
                 self.jobs.reject(
                     &handle.id,
-                    Failure::new(
-                        Class::NotRunning,
-                        Retry::After(Duration::from_secs(1)),
-                        format!("service {} has no runtime", service),
-                    ),
+                    invoke::no_runtime_failure(format!("service {} has no runtime", service)),
                 );
                 reply_error(
                     reply,
@@ -186,19 +173,8 @@ impl Daemon {
                 );
             }
             Outcome::Rejected(rejection) => {
-                let failure = match rejection.clone() {
-                    crate::kernel::failure::Rejection::BadArguments { detail } => {
-                        Failure::new(Class::FrameTooLarge, Retry::Never, detail)
-                    }
-                    crate::kernel::failure::Rejection::UnknownCapability { capability } => {
-                        Failure::new(
-                            Class::ImplementationError,
-                            Retry::Never,
-                            format!("unknown capability {capability}"),
-                        )
-                    }
-                };
-                self.jobs.reject(&handle.id, failure);
+                self.jobs
+                    .reject(&handle.id, invoke::rejection_failure(rejection.clone()));
                 reply_error(
                     reply,
                     id,
@@ -210,8 +186,8 @@ impl Daemon {
         }
     }
 
-    /// The `svcd.call` bridge keeps the management surface closed except for
-    /// the five call-job capabilities; everything else is an unknown capability.
+    /// `svcd.call` 桥对管理面只开放五个调用作业能力，其它 `svcd.*` 一律按
+    /// 未知能力拒绝；五个分支的回复与错误码由共享分发处理。
     fn handle_svcd_bridge(
         &mut self,
         plugin: String,
@@ -245,69 +221,16 @@ impl Daemon {
                 return;
             }
         };
-        let owner = JobOwner::Plugin(plugin.clone());
-        match command {
-            JobCommand::Start {
-                service,
-                capability,
-                arguments,
-                timeout_ms: job_timeout,
-            } => {
-                let result = self
-                    .start_job(&service, &capability, arguments, job_timeout, &owner)
-                    .map(job_json);
-                send_bridge_result(reply, request, result);
-            }
-            JobCommand::Wait { id: job, wait_ms } => {
-                let budget = self.job_wait_budget(timeout_ms);
-                let reply_for_wait = reply.clone();
-                let plugin_for_wait = plugin.clone();
-                let done = Box::new(move |view| {
-                    let frame = rpc::to_line(&rpc::ok(Some(json!(request)), job_json(view)));
-                    send_reply(&reply_for_wait, frame, &plugin_for_wait);
-                });
-                if let Err(error) = self.jobs.wait(&owner, &job, wait_ms, Some(budget), done) {
-                    reply_error(reply, id, -32602, error.detail(), None);
-                }
-            }
-            JobCommand::Get { id: job } => {
-                let result = self.jobs.get(&owner, &job).map(job_json);
-                send_bridge_result(reply, request, result);
-            }
-            JobCommand::Cancel { id: job } => {
-                let result = self.jobs.cancel(&owner, &job).map(job_json);
-                send_bridge_result(reply, request, result);
-            }
-            JobCommand::List {
-                state,
-                service,
-                limit,
-            } => {
-                let jobs = self
-                    .jobs
-                    .list(&owner, state, service.as_deref(), limit.unwrap_or(100));
-                let jobs: Vec<Value> = jobs.into_iter().map(job_json).collect();
-                send_bridge_result(reply, request, Ok(json!({ "jobs": jobs })));
-            }
-        }
+        let caller = JobCaller {
+            owner: JobOwner::Plugin(plugin),
+            wait_budget_ms: timeout_ms,
+        };
+        let target = JobReplyTarget::Bridge { request, reply };
+        self.dispatch_job_command(command, &caller, &target);
     }
 }
 
-fn send_bridge_result(
-    reply: std::sync::mpsc::SyncSender<String>,
-    request: u64,
-    result: Result<Value, crate::kernel::failure::ProblemError>,
-) {
-    let frame = match result {
-        Ok(value) => rpc::to_line(&rpc::ok(Some(json!(request)), value)),
-        Err(error) => error_frame(json!(request), -32602, error.detail(), None),
-    };
-    if reply.try_send(frame).is_err() {
-        warn!("svcd.call reply dropped: the slot is gone");
-    }
-}
-
-/// Move an oversized answer out of the frame. Everything else passes through.
+/// 把超长回答移出帧；其它原样通过。
 pub(super) fn fit_result(
     paths: &crate::platform::paths::Paths,
     value: Value,
@@ -358,9 +281,8 @@ fn reply_error(
 
 fn send_reply(reply: &std::sync::mpsc::SyncSender<String>, frame: String, plugin: &str) {
     if reply.try_send(frame).is_err() {
-        // The slot already timed out or exited; the plugin never sees this
-        // answer. The invocation itself still completed, so this is a log line,
-        // not a failed call.
+        // 槽已经超时或退出；插件看不到这条答复。调用本身已经结束，所以这是
+        // 日志行，不是调用失败。
         warn!("{}: svcd.call reply dropped: the slot is gone", plugin);
     }
 }

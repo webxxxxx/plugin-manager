@@ -5,7 +5,7 @@ use crate::face::control;
 use crate::face::mcp_tools;
 use crate::kernel::call::CallId;
 use crate::kernel::contract::{CapabilityName, Invocation, Reply, ReplySink};
-use crate::kernel::failure::{Class, Failure, Problem, ProblemError, Retry};
+use crate::kernel::failure::{Failure, Problem, ProblemError};
 use crate::kernel::job::JobOwner;
 use crate::kernel::registry::Kind;
 use crate::platform::clock::{Clock, Now};
@@ -141,20 +141,16 @@ impl Daemon {
         // supervised process; a tool-only package (plugin or core) has no slot
         // either and is answered by one short-lived hook per call (#624/#919).
         // Everything else keeps the SlotWire path.
-        let builtin = service.impl_ref.clone();
+        let builtin = service.is_builtin();
         let known = service
             .contract
             .capability(&CapabilityName::new(capability))
             .is_some();
-        let callable = builtin.is_some()
-            || service.kind == Kind::Plugin
-            || service.is_tool_only()
-            || self.host.slots.contains_key(service_id);
-        if !known || !callable {
+        if !known || !invoke::can_call(&self.host, service) {
             send(&reply, unknown_tool(&id, &name, call));
             return;
         }
-        if builtin.is_some() && !self.host.is_live(service_id, clock.now()) {
+        if builtin && !self.host.is_live(service_id, clock.now()) {
             send(
                 &reply,
                 mcp_tools::tool_result(
@@ -182,10 +178,9 @@ impl Daemon {
             return;
         }
         let progress_token = progress_token;
-        let requested = timeout_ms
+        let timeout = timeout_ms
             .map(std::time::Duration::from_millis)
             .unwrap_or(self.config.limits.default_timeout);
-        let timeout = requested.min(service.contract.limits.max_timeout);
         let mut invocation = Invocation::new(capability, arguments, timeout);
         invocation.progress = progress_token;
         // The call number rides with the invocation so the slot and the hook
@@ -200,11 +195,7 @@ impl Daemon {
 
         // The carrier is known before the call, so one sink can carry its
         // projection; the slot path also keeps the caller's progress channel.
-        let project = if service
-            .impl_ref
-            .as_ref()
-            .is_some_and(|reference| reference.tag == "builtin")
-        {
+        let project = if service.is_builtin() {
             mcp_tools::project_builtin_outcome
         } else {
             mcp_tools::project_slot_outcome
@@ -231,11 +222,10 @@ impl Daemon {
         ) {
             Outcome::Started => {}
             Outcome::NoRuntime => {
-                self.jobs.track(&handle.id)(Err(Failure::new(
-                    Class::NotRunning,
-                    Retry::After(std::time::Duration::from_secs(1)),
-                    format!("service {} has no runtime", service_id),
-                )));
+                self.jobs.track(&handle.id)(Err(invoke::no_runtime_failure(format!(
+                    "service {} has no runtime",
+                    service_id
+                ))));
             }
             Outcome::BuiltinFailed(failure)
             | Outcome::SlotFailed(failure)
@@ -244,19 +234,8 @@ impl Daemon {
             }
             Outcome::ToolHook(hook) => self.submit_hook(&hook.id, hook.concurrent, hook.task),
             Outcome::Rejected(rejection) => {
-                let failure = match rejection.clone() {
-                    crate::kernel::failure::Rejection::BadArguments { detail } => {
-                        Failure::new(Class::FrameTooLarge, Retry::Never, detail)
-                    }
-                    crate::kernel::failure::Rejection::UnknownCapability { capability } => {
-                        Failure::new(
-                            Class::ImplementationError,
-                            Retry::Never,
-                            format!("unknown capability {capability}"),
-                        )
-                    }
-                };
-                self.jobs.reject(&handle.id, failure);
+                self.jobs
+                    .reject(&handle.id, invoke::rejection_failure(rejection.clone()));
                 reply.send(rpc::to_line(&mcp_tools::project_rejection(
                     id, rejection, call,
                 )));

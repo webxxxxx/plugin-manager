@@ -234,6 +234,43 @@ fn a_timed_out_call_sends_a_cancellation_then_a_tool_error() {
     assert!(slot.pending.is_empty());
 }
 
+/// 执行预算到期（槽自己的 deadline）计 `err.timeout`；显式取消令牌计
+/// `err.cancelled`。二者不能混成一个终态（ADR-0024）。
+#[test]
+fn an_expired_deadline_counts_timeout_and_an_explicit_cancel_counts_cancelled() {
+    let mut timeout_slot = slot();
+    timeout_slot.machine.state = State::Running;
+    let _ = queue(&mut timeout_slot, 1, 10);
+    timeout_slot.expire_pending(10);
+    let line = timeout_slot.stats_line(10);
+    assert!(line.contains("err.timeout=1"), "{line}");
+    assert!(!line.contains("err.cancelled"), "{line}");
+
+    let mut cancel_slot = slot();
+    cancel_slot.machine.state = State::Running;
+    cancel_slot.note_dispatched("echo", 0);
+    let cancel = crate::kernel::contract::CancelToken::default();
+    cancel_slot.pending.insert(
+        2,
+        PendingCall {
+            capability: "echo".into(),
+            started_at_ms: 0,
+            deadline: u64::MAX,
+            progress_token: None,
+            trace: None,
+            cancel: cancel.clone(),
+            client: None,
+            events: None,
+            sink: Box::new(|_| {}),
+        },
+    );
+    cancel.cancel();
+    cancel_slot.expire_pending(0);
+    let line = cancel_slot.stats_line(0);
+    assert!(line.contains("err.cancelled=1"), "{line}");
+    assert!(!line.contains("err.timeout"), "{line}");
+}
+
 /// 成功、超时、失败三条完成路径各记一次；在飞数在完成前后各读一次。
 ///
 /// 平台中立：pending 表直接入队，不依赖真实子进程。

@@ -344,29 +344,16 @@ pub(super) fn call(
             jobs.track(&handle.id)(Err(failure));
         }
         Outcome::NoRuntime => {
-            jobs.track(&handle.id)(Err(Failure::new(
-                Class::NotRunning,
-                crate::kernel::failure::Retry::After(Duration::from_secs(1)),
-                format!("service {:?} 没有 runtime", binding.provider),
-            )));
+            jobs.track(&handle.id)(Err(invoke::no_runtime_failure(format!(
+                "service {:?} 没有 runtime",
+                binding.provider
+            ))));
         }
         Outcome::BuiltinFailed(failure) | Outcome::SlotFailed(failure) => {
             jobs.track(&handle.id)(Err(failure));
         }
         Outcome::Rejected(rejection) => {
-            let failure = match rejection.clone() {
-                Rejection::BadArguments { detail } => Failure::new(
-                    Class::FrameTooLarge,
-                    crate::kernel::failure::Retry::Never,
-                    detail,
-                ),
-                Rejection::UnknownCapability { capability } => Failure::new(
-                    Class::ImplementationError,
-                    crate::kernel::failure::Retry::Never,
-                    format!("unknown capability {capability}"),
-                ),
-            };
-            jobs.reject(&handle.id, failure);
+            jobs.reject(&handle.id, invoke::rejection_failure(rejection.clone()));
             let _ = immediate.send(CallMessage::Done(Err(rejection_error(rejection))));
         }
     }

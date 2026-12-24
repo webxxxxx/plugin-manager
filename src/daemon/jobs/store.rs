@@ -14,13 +14,14 @@ use crate::platform::paths::Paths;
 
 use super::{duration_ms, lock, wall_ms, CallJobs, JobProjector, JobRecord, Table};
 
-impl CallJobs {
-    fn jobs_dir(&self) -> PathBuf {
-        self.inner.paths.run_dir.join("jobs")
-    }
+/// 作业持久化目录的唯一拼法：`<data>/run/jobs`。
+fn jobs_dir(paths: &Paths) -> PathBuf {
+    paths.run_dir.join("jobs")
+}
 
+impl CallJobs {
     fn record_path(&self, id: &str) -> PathBuf {
-        self.jobs_dir().join(format!("{id}.json"))
+        jobs_dir(&self.inner.paths).join(format!("{id}.json"))
     }
 
     pub(super) fn write_record(&self, view: &JobView) {
@@ -52,10 +53,10 @@ impl CallJobs {
         }
     }
 
-    /// 启动时恢复持久化记录：运行中/stopping 的作业标 `interrupted`（不重跑），
-    /// 已完成的结果在 TTL 内继续可读，过期的与超出每 owner 上限的旧记录清掉。
+    /// 启动时恢复持久化记录：运行中的作业标 `interrupted`（不重跑），已完成
+    /// 的结果在 TTL 内继续可读，过期的与超出每 owner 上限的旧记录清掉。
     pub(crate) fn load(&self) {
-        let dir = self.jobs_dir();
+        let dir = jobs_dir(&self.inner.paths);
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -92,17 +93,10 @@ impl CallJobs {
                 );
                 continue;
             }
-            let Some(owner) = JobOwner::parse(&view.owner) else {
-                warn!(
-                    "call job {}: unknown owner {:?}; ignoring",
-                    view.id, view.owner
-                );
-                continue;
-            };
-            loaded.push((view, owner));
+            loaded.push(view);
         }
         let mut table = lock(&self.inner.table);
-        for (mut view, owner) in loaded {
+        for mut view in loaded {
             if view.state == JobState::Running {
                 view.state = JobState::Interrupted;
                 view.finished_at_ms = Some(now_ms);
@@ -112,7 +106,6 @@ impl CallJobs {
             }
             let record = JobRecord {
                 view,
-                owner,
                 persisted: true,
                 projector: JobProjector::Builtin,
                 cancel: CancelToken::default(),
@@ -150,18 +143,28 @@ pub(super) fn cleanup_expired(table: &mut Table, now_ms: u64, ttl: Duration, pat
     }
 }
 
-/// 每 owner 只保留最近的 `max` 条终态作业；旧的先删（运行中的不算）。
-pub(super) fn evict_owner(table: &mut Table, owner: &JobOwner, max: usize, paths: &Paths) {
-    let mut terminals: Vec<(u64, u64, String, bool)> = table
+/// 每 owner 的保留额度只在同一类作业内计算：持久化作业与同步临时作业各自
+/// 有界，互不淘汰；运行中的作业不计入。旧终态先删（文件一并清理）。
+pub(super) fn evict_owner(
+    table: &mut Table,
+    owner: &JobOwner,
+    max: usize,
+    paths: &Paths,
+    persisted: bool,
+) {
+    let mut terminals: Vec<(u64, u64, String)> = table
         .jobs
         .iter()
-        .filter(|(_, record)| record.owner == *owner && record.view.is_terminal())
+        .filter(|(_, record)| {
+            record.view.owner == *owner
+                && record.persisted == persisted
+                && record.view.is_terminal()
+        })
         .map(|(id, record)| {
             (
                 record.view.finished_at_ms.unwrap_or(0),
                 record.view.created_at_ms,
                 id.clone(),
-                record.persisted,
             )
         })
         .collect();
@@ -170,7 +173,7 @@ pub(super) fn evict_owner(table: &mut Table, owner: &JobOwner, max: usize, paths
     }
     terminals.sort();
     let remove = terminals.len() - max;
-    for (_, _, id, persisted) in terminals.into_iter().take(remove) {
+    for (_, _, id) in terminals.into_iter().take(remove) {
         table.jobs.remove(&id);
         if persisted {
             remove_record(paths, &id);
@@ -185,18 +188,18 @@ pub(super) fn evict_all_owners(table: &mut Table, max: usize, paths: &Paths) {
             .jobs
             .values()
             .filter_map(|record| {
-                seen.insert(record.owner.clone())
-                    .then(|| record.owner.clone())
+                seen.insert(record.view.owner.clone())
+                    .then(|| record.view.owner.clone())
             })
             .collect()
     };
     for owner in owners {
-        evict_owner(table, &owner, max, paths);
+        evict_owner(table, &owner, max, paths, true);
     }
 }
 
 fn remove_record(paths: &Paths, id: &str) {
-    let path = jobs_dir_in(paths).join(format!("{id}.json"));
+    let path = jobs_dir(paths).join(format!("{id}.json"));
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -209,12 +212,8 @@ fn remove_record(paths: &Paths, id: &str) {
     }
 }
 
-fn jobs_dir_in(paths: &Paths) -> PathBuf {
-    paths.run_dir.join("jobs")
-}
-
 /// 测试（以及诊断）只需要知道目录约定；不暴露给生产调用方。
 #[cfg(test)]
 pub(super) fn job_file(paths: &Paths, id: &str) -> PathBuf {
-    jobs_dir_in(paths).join(format!("{id}.json"))
+    jobs_dir(paths).join(format!("{id}.json"))
 }

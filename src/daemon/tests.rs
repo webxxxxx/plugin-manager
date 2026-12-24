@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc;
@@ -34,6 +35,7 @@ fn service_tools(daemon: &mut Daemon, now: Now) -> Vec<serde_json::Value> {
         })
         .collect()
 }
+
 fn capability(name: &str) -> KernelCapability {
     KernelCapability {
         name: CapabilityName::new(name),
@@ -1554,7 +1556,6 @@ fn a_raw_peer_that_dies_while_the_layer_is_still_starting_loses_the_channel() {
 }
 mod bridge;
 mod call;
-mod jobs;
 mod one_shot;
 mod plugins;
 mod reload;
