@@ -277,8 +277,8 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.job_start",
-        description: "Start a call job for one capability invocation; returns the job view (id/state). Optional timeout_ms is the execution budget.",
-        input_schema: r#"{"type":"object","properties":{"service":{"type":"string"},"capability":{"type":"string"},"arguments":{"type":"object"},"timeout_ms":{"type":"integer","minimum":1}},"required":["service","capability"]}"#,
+        description: "启动一次能力调用的调用作业，返回作业视图（id/state）。可选 timeout_ms 是执行预算；可选 purpose 标记内部作业，内部作业不出现在插件/flow 的列表中。",
+        input_schema: r#"{"type":"object","properties":{"service":{"type":"string"},"capability":{"type":"string"},"arguments":{"type":"object"},"timeout_ms":{"type":"integer","minimum":1},"purpose":{"type":"string","minLength":1}},"required":["service","capability"]}"#,
         method: "svcd.job_start",
         tier: Endpoint::User,
         effect: ToolEffect::Write,
@@ -313,7 +313,7 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.job_list",
-        description: "List call jobs visible to the caller (optionally filtered by state/service and limited).",
+        description: "列出调用方可见的调用作业（可按 state/service 过滤并限制条数）。operator 的列表包含内部作业；插件/flow 的列表隐藏内部作业，但 owner 仍可按 id 查询、等待或取消。",
         input_schema: r#"{"type":"object","properties":{"state":{"type":"string","enum":["running","completed","failed","cancelled","interrupted"]},"service":{"type":"string"},"limit":{"type":"integer","minimum":1}}}"#,
         method: "svcd.job_list",
         tier: Endpoint::User,

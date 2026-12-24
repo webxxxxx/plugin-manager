@@ -294,6 +294,7 @@ impl Daemon {
             owner: JobOwner::Operator,
             service: service.id.as_str().to_string(),
             capability: invocation.capability.as_str().to_string(),
+            purpose: None,
             timeout: invocation.timeout,
             persist: false,
             projector: projector_for(&service),

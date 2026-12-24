@@ -16,6 +16,7 @@ pub enum JobCommand {
         capability: String,
         arguments: Value,
         timeout_ms: Option<u64>,
+        purpose: Option<String>,
     },
     Wait {
         id: String,
@@ -50,11 +51,13 @@ pub(crate) fn parse_job_command(method: &str, params: &Value) -> Result<JobComma
                 }
             };
             let timeout_ms = job_optional_ms(params, "timeout_ms", false)?;
+            let purpose = job_optional_purpose(params)?;
             Ok(JobCommand::Start {
                 service,
                 capability,
                 arguments,
                 timeout_ms,
+                purpose,
             })
         }
         "job_wait" => {
@@ -130,6 +133,23 @@ fn job_optional_ms(
         return Err(Problem::Invalid.error(format!("{key} must be greater than zero")));
     }
     Ok(Some(ms))
+}
+
+/// 可选的内部用途标记：非空字符串表示这是内部作业；缺省/null 是普通作业。
+fn job_optional_purpose(params: &Value) -> Result<Option<String>, ProblemError> {
+    let Some(value) = params.get("purpose") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(purpose) = value.as_str() else {
+        return Err(Problem::Invalid.error("job_start purpose must be a string"));
+    };
+    if purpose.trim().is_empty() {
+        return Err(Problem::Invalid.error("job_start purpose must not be empty"));
+    }
+    Ok(Some(purpose.to_string()))
 }
 
 /// 可选的 `timeout_ms`（`tools/call` / `registry.call`）：零/负数/非整数拒绝。

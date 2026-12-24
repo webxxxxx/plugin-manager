@@ -69,6 +69,8 @@ pub(crate) struct JobSpec {
     pub owner: JobOwner,
     pub service: String,
     pub capability: String,
+    /// 内部用途标记；`None` 是普通作业。
+    pub purpose: Option<String>,
     /// 执行预算（已按契约 `max_timeout` 夹取）。
     pub timeout: Duration,
     /// 只有通过 job API 提交的作业落盘。
@@ -218,6 +220,7 @@ impl CallJobs {
             state: JobState::Running,
             service: spec.service,
             capability: spec.capability,
+            purpose: spec.purpose,
             owner: spec.owner,
             timeout_ms,
             created_at_ms: created_ms,
@@ -469,6 +472,8 @@ impl CallJobs {
             .ok_or_else(|| unknown_job(id))
     }
 
+    /// 列出调用方可见的作业。内部作业（带 `purpose`）只出现在 operator 的
+    /// 列表里；插件/flow 仍可按 id `get` / `wait` / `cancel` 自己的内部作业。
     pub(crate) fn list(
         &self,
         caller: &JobOwner,
@@ -477,10 +482,12 @@ impl CallJobs {
         limit: usize,
     ) -> Vec<JobView> {
         let table = lock(&self.inner.table);
+        let operator = matches!(caller, JobOwner::Operator);
         let mut jobs: Vec<&JobRecord> = table
             .jobs
             .values()
             .filter(|record| caller.can_access(&record.view.owner))
+            .filter(|record| operator || !record.view.is_internal())
             .filter(|record| state.is_none_or(|state| record.view.state == state))
             .filter(|record| service.is_none_or(|service| record.view.service == service))
             .collect();
