@@ -98,3 +98,10 @@ flow step 统一走 job 内核但保持同步语义：节点 deadline 作为执�
 - **只给 MCP 做专用 job**：外部 MCP 是当前触发点，但通用长调用/取消/等待能力需要落在宿主内核，不能让每个服务各造一套。
 - **把 mcp core 并入 Agent**：会让 flow、编辑器、宿主 `/api/v1/mcp/*` 依赖可卸载的 Agent 插件，破坏 core/plugin 边界与凭据隔离。
 - **用 flow journal 恢复通用 job**：journal 绑定 flow IR/run/node 与泄漏策略，且是重派发/人工裁决，不是恢复原调用。
+
+## 修订（2026-12-25，#1171）
+
+[ADR-0071](0071-agent-tool-catalog-and-host-capabilities.md) 接管「本轮不做」中
+「Agent host_tools 依赖 mcp 的 `local` 自调用桥」的后续，并补充调用作业的内部可见性：
+内部预取 job 对模型不可见、operator 仍可查询。ADR-0070 的调用作业内核、等待/执行预算、
+mcp 会话与同 server 串行语义不变。
