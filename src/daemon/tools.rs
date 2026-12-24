@@ -21,7 +21,7 @@ use super::Daemon;
 
 /// 宿主能力目录的静态排除规则，与 Agent 现有口径一致。文件/Web 能力是否被
 /// 原生工具替代取决于 Agent 的配置，留给 Agent 侧判断。
-fn host_catalog_tool_allowed(name: &str) -> bool {
+pub(super) fn host_catalog_tool_allowed(name: &str) -> bool {
     if name.starts_with("agent.") || name.starts_with("mcp.") || name.ends_with(".start") {
         return false;
     }

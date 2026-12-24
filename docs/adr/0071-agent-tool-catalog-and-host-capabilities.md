@@ -33,7 +33,7 @@ Accepted（2026-12-25）。实施跟踪 #1170。本文确定 Agent 如何发现�
 
 ### 3. 顶层工具与会话
 
-- **宿主工具**保留 `host_tool_loading`（`search` / `upfront` / `auto`）、`tool_groups`、`resident_host_tools`、`host_tool_projects` 的现行职责，且只作用于宿主来源。`auto` 的可用预算扣除已经强制顶层的工具（MCP 顶层勾选、顶层宿主工具、内置工具）；`upfront` 只前置宿主工具。
+- **宿主工具**保留 `host_tool_loading`（`search` / `upfront` / `auto`）、`tool_groups`、`resident_host_tools`、`host_tool_projects` 的现行职责；其中 `tool_groups` 按现行职责同时控制内置 `core`/`web` 与宿主工具组，但不作用于外部 MCP 工具，其余宿主加载设置只作用于宿主来源。`auto` 的可用预算扣除已经强制顶层的工具（MCP 顶层勾选、顶层宿主工具、内置工具）；`upfront` 只前置宿主工具。
 - **外部 MCP 工具**在每条 MCP 项目分配记录上增加布尔 `top_level`，默认 `false`，UI 标签「作为顶层工具」。勾上后，该记录经 `allow_tools`/`deny_tools` 过滤后的全部工具作为顶层工具；未勾仍可从工具目录搜索/描述/调用。字段是记录级的，一条记录选中的多个项目（或所有项目）共享该值。
 - 外部 MCP 工具**不受**宿主 `tool_groups` 或预设 `host_tools` 白名单过滤；只受项目分配、server `enabled`、`allow_tools`/`deny_tools`、`top_level` 和读写权限约束。
 - 顶层工具集合在会话首轮请求时固定，不在中途增删。勾选的顶层 server 若元数据在首轮尚未就绪或失败，本会话不等待、不把它加入顶层；后台刷新完成后它的工具可经工具目录按需发现，下一会话才会进入顶层。

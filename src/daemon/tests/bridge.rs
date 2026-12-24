@@ -5,7 +5,8 @@ use super::*;
 
 use crate::supervise::ops::slot::BridgeCall;
 
-fn call_with(
+fn call_as(
+    plugin: &str,
     service: &str,
     capability: &str,
     arguments: Value,
@@ -13,7 +14,7 @@ fn call_with(
     let (tx, rx) = mpsc::sync_channel(4);
     (
         BridgeCall {
-            plugin: "demo".into(),
+            plugin: plugin.into(),
             request: 7,
             service: service.into(),
             capability: capability.into(),
@@ -23,6 +24,14 @@ fn call_with(
         },
         rx,
     )
+}
+
+fn call_with(
+    service: &str,
+    capability: &str,
+    arguments: Value,
+) -> (BridgeCall, mpsc::Receiver<String>) {
+    call_as("demo", service, capability, arguments)
 }
 
 fn call(service: &str, capability: &str) -> (BridgeCall, mpsc::Receiver<String>) {
@@ -44,8 +53,8 @@ fn frame(rx: &mpsc::Receiver<String>) -> Value {
 }
 
 fn catalog(daemon: &mut Daemon, arguments: Value) -> Value {
-    let (request, rx) = call_with("svcd", "capability_catalog", arguments);
-    daemon.handle_bridge(now(), request);
+    let (request, rx) = call_as("agent", "svcd", "capability_catalog", arguments);
+    daemon.handle_bridge(&clock(), request);
     frame(&rx)
 }
 
@@ -63,7 +72,7 @@ fn live_plugin(id: &str, caps: &[&str]) -> Service {
 fn a_builtin_capability_answers_the_plugin_on_the_same_id() {
     let mut daemon = daemon();
     let (request, rx) = call("svc", "version");
-    daemon.handle_bridge(now(), request);
+    daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert_eq!(reply["id"], 7);
     assert!(
@@ -77,7 +86,7 @@ fn a_builtin_capability_answers_the_plugin_on_the_same_id() {
 fn an_unknown_service_is_refused_and_named() {
     let mut daemon = daemon();
     let (request, rx) = call("nope", "query");
-    daemon.handle_bridge(now(), request);
+    daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32001);
     assert!(reply["error"]["message"]
@@ -90,7 +99,7 @@ fn an_unknown_service_is_refused_and_named() {
 fn an_unknown_capability_is_refused_and_named() {
     let mut daemon = daemon();
     let (request, rx) = call("svc", "nope");
-    daemon.handle_bridge(now(), request);
+    daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32601);
     assert!(reply["error"]["message"]
@@ -103,7 +112,7 @@ fn an_unknown_capability_is_refused_and_named() {
 fn a_plugin_cannot_call_itself() {
     let mut daemon = daemon();
     let (request, rx) = call("demo", "query");
-    daemon.handle_bridge(now(), request);
+    daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32602);
 }
@@ -117,7 +126,7 @@ fn a_plugin_target_reaches_capability_validation() {
     let (_sender, receiver) = mpsc::channel();
     let mut daemon = Daemon::new(registry, receiver, None);
     let (request, rx) = call("sibling", "missing");
-    daemon.handle_bridge(now(), request);
+    daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32601);
     assert!(reply["error"]["message"]
@@ -144,7 +153,7 @@ fn a_target_without_a_runtime_is_refused() {
     let (_sender, receiver) = mpsc::channel();
     let mut daemon = Daemon::new(registry, receiver, None);
     let (request, rx) = call("ghost", "query");
-    daemon.handle_bridge(now(), request);
+    daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32001);
 }
@@ -163,7 +172,7 @@ fn a_full_reply_queue_drops_the_answer_without_blocking() {
         timeout_ms: None,
         reply: tx,
     };
-    daemon.handle_bridge(now(), request);
+    daemon.handle_bridge(&clock(), request);
     assert_eq!(rx.try_recv().expect("the pre-filled frame"), "first");
     assert!(
         rx.try_recv().is_err(),
@@ -326,9 +335,52 @@ fn the_host_capability_catalog_rejects_bad_queries_and_is_not_a_management_tool(
     let bad_cursor = catalog(&mut daemon, json!({"cursor": "not-a-cursor"}));
     assert_eq!(bad_cursor["error"]["code"], -32602);
 
-    let (request, rx) = call("svcd", "services");
-    daemon.handle_bridge(now(), request);
+    let (request, rx) = call("svcd", "capability_catalog");
+    daemon.handle_bridge(&clock(), request);
+    assert_eq!(
+        frame(&rx)["error"]["code"],
+        -32601,
+        "only the agent plugin may read the host catalog"
+    );
+
+    let (request, rx) = call("svcd", "start");
+    daemon.handle_bridge(&clock(), request);
     assert_eq!(frame(&rx)["error"]["code"], -32601);
+}
+
+#[test]
+fn the_bridge_calls_non_lifecycle_management_tools_and_still_refuses_lifecycle() {
+    let mut daemon = daemon();
+    let (request, rx) = call_as("agent", "svcd", "services", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
+    assert!(
+        reply["result"]["services"].is_array(),
+        "unexpected reply: {reply}"
+    );
+
+    let (request, rx) = call_with("svcd", "services", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    assert_eq!(
+        frame(&rx)["error"]["code"],
+        -32601,
+        "non-agent plugins cannot call management tools through the bridge"
+    );
+
+    for capability in [
+        "start",
+        "stop",
+        "restart",
+        "install",
+        "uninstall",
+        "shutdown",
+    ] {
+        let (request, rx) = call_as("agent", "svcd", capability, json!({}));
+        daemon.handle_bridge(&clock(), request);
+        let reply = frame(&rx);
+        assert_eq!(reply["error"]["code"], -32601, "{capability}: {reply}");
+    }
 }
 
 #[test]

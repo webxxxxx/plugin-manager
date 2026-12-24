@@ -7,9 +7,10 @@
 //! `max_timeout` 夹取），并发背压沿用目标服务自己的有界队列，超过 [`RESULT_MAX`]
 //! 的结果落成 `$blob`，不塞进超长帧。
 //!
-//! 宿主内置 `svcd` 向插件开放 `job_*` 五个调用作业能力（ADR-0070）与只读的
-//! `capability_catalog` 宿主能力目录查询（ADR-0071）；其它管理工具不允许经桥
-//! 调用，插件始终以 `JobOwner::Plugin` 作为 owner。
+//! 宿主内置 `svcd` 向插件开放 `job_*` 五个调用作业能力（ADR-0070）、只读的
+//! `capability_catalog` 宿主能力目录查询（ADR-0071），以及宿主能力目录中的
+//! 非生命周期 `svcd.*` 管理工具（供 Agent 的 HostProvider 直连宿主工具）。
+//! 生命周期操作仍不允许经桥调用，插件始终以 `JobOwner::Plugin` 作为 owner。
 
 use std::time::Duration;
 
@@ -19,9 +20,10 @@ use crate::face::control::parse_job_command;
 use crate::kernel::contract::{Caller, CapabilityName, Invocation, ReplySink};
 use crate::kernel::failure::{Failure, Problem, ProblemError};
 use crate::kernel::job::JobOwner;
-use crate::platform::clock::Now;
+use crate::platform::clock::Clock;
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::supervise::ops::slot::BridgeCall;
+use crate::wire::control::channel::{Endpoint, PendingCall, Reply};
 use crate::wire::control::management;
 use crate::wire::message::rpc;
 
@@ -32,20 +34,22 @@ use super::Daemon;
 /// 结果超过这个字节数就离开帧、变成 `$blob`。预算取工具调用帧上限减去
 /// JSON-RPC 信封的余量，这样能放进这里的回复一定放得进槽写出的帧。
 const RESULT_MAX: usize = crate::wire::message::ipc::CALL_FRAME_MAX - 1024;
+/// 宿主能力目录查询与非生命周期管理工具只对 Agent 插件开放（ADR-0071）。
+const AGENT_TOOL_PLUGIN: &str = "agent";
 
 impl Daemon {
     /// 处理自上个 pump 以来槽排队的每一条 `svcd.call`。至少处理了一条时返回
     /// true，调用方可以在循环睡眠前把回复刷回槽。
-    pub(super) fn drain_bridge(&mut self, now: Now) -> bool {
+    pub(super) fn drain_bridge(&mut self, clock: &Clock) -> bool {
         let mut handled = false;
         while let Some(call) = self.host.next_bridge_call() {
-            self.handle_bridge(now, call);
+            self.handle_bridge(clock, call);
             handled = true;
         }
         handled
     }
 
-    pub(super) fn handle_bridge(&mut self, now: Now, call: BridgeCall) {
+    pub(super) fn handle_bridge(&mut self, clock: &Clock, call: BridgeCall) {
         let BridgeCall {
             plugin,
             request,
@@ -69,7 +73,7 @@ impl Daemon {
         }
         if service == management::SERVICE {
             self.handle_svcd_bridge(
-                now, plugin, request, capability, arguments, timeout_ms, reply,
+                clock, plugin, request, capability, arguments, timeout_ms, reply,
             );
             return;
         }
@@ -191,11 +195,11 @@ impl Daemon {
         }
     }
 
-    /// `svcd.call` 桥对管理面只开放五个调用作业能力和只读的宿主能力目录查询，
-    /// 其它 `svcd.*` 一律按未知能力拒绝；作业分支的回复与错误码由共享分发处理。
+    /// `svcd.call` 桥对管理面开放五个调用作业能力、只读的宿主能力目录查询和
+    /// 非生命周期管理工具；其余 `svcd.*` 一律按未知能力拒绝。
     fn handle_svcd_bridge(
         &mut self,
-        now: Now,
+        clock: &Clock,
         plugin: String,
         request: u64,
         capability: String,
@@ -215,6 +219,16 @@ impl Daemon {
                 }
             }
             "capability_catalog" => {
+                if plugin != AGENT_TOOL_PLUGIN {
+                    reply_error(
+                        reply,
+                        id,
+                        -32601,
+                        "the svcd.call bridge only exposes capability_catalog to the agent plugin",
+                        None,
+                    );
+                    return;
+                }
                 let (cursor, limit) = match parse_catalog_query(&arguments) {
                     Ok(query) => query,
                     Err(error) => {
@@ -222,7 +236,7 @@ impl Daemon {
                         return;
                     }
                 };
-                let frame = match self.host_catalog_page(now, cursor.as_deref(), limit) {
+                let frame = match self.host_catalog_page(clock.now(), cursor.as_deref(), limit) {
                     Ok(value) => match fit_result(&self.config.paths, value) {
                         Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
                         Err(message) => error_frame(id, -32603, &message, None),
@@ -233,6 +247,31 @@ impl Daemon {
                 return;
             }
             _ => {
+                let method = format!("svcd.{capability}");
+                if plugin == AGENT_TOOL_PLUGIN {
+                    if let Some(tool) = management::named(&method) {
+                        if super::tools::host_catalog_tool_allowed(&method) {
+                            let line = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "method": tool.method,
+                                "params": arguments,
+                            })
+                            .to_string();
+                            let incoming = PendingCall {
+                                line,
+                                reply: Reply::bridge(reply),
+                                endpoint: Endpoint::for_method(tool.method),
+                            };
+                            let caller = JobCaller {
+                                owner: JobOwner::Plugin(plugin),
+                                wait_budget_ms: timeout_ms,
+                            };
+                            self.handle_with_job_caller(clock, incoming, Some(caller));
+                            return;
+                        }
+                    }
+                }
                 reply_error(
                     reply,
                     id,

@@ -26,7 +26,7 @@ fn response(receiver: &mpsc::Receiver<String>) -> Value {
 fn bridge(daemon: &mut Daemon, plugin: &str, capability: &str, arguments: Value) -> Value {
     let (tx, rx) = mpsc::sync_channel(4);
     daemon.handle_bridge(
-        now(),
+        &clock(),
         BridgeCall {
             plugin: plugin.to_string(),
             request: 7,
@@ -326,7 +326,7 @@ fn a_sync_timeout_terminates_while_a_job_keeps_running_past_its_wait_window() {
 }
 
 #[test]
-fn the_bridge_exposes_only_job_capabilities_and_isolates_plugin_owners() {
+fn the_bridge_isolates_plugin_owners_and_refuses_lifecycle_management() {
     let mut daemon = jobs_daemon();
     let started = bridge(
         &mut daemon,
@@ -347,7 +347,7 @@ fn the_bridge_exposes_only_job_capabilities_and_isolates_plugin_owners() {
     let other_list = bridge(&mut daemon, "beta", "job_list", json!({}));
     assert_eq!(other_list["result"]["jobs"], json!([]), "{other_list}");
 
-    for capability in ["services", "install", "config", "shutdown"] {
+    for capability in ["start", "stop", "install", "shutdown"] {
         let denied = bridge(&mut daemon, "alpha", capability, json!({}));
         assert_eq!(denied["error"]["code"], -32601, "{capability}: {denied}");
     }
