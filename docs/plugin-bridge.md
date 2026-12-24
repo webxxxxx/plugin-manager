@@ -59,7 +59,7 @@ allowlist 配置；能调什么由「你是谁」决定。
 |---|---|
 | `-32001` | 票据不对，或目标服务不存在 |
 | `-32601` | 目标能力不存在 |
-| `-32602` | 参数不是对象、缺少 `service` / `capability`，或插件调自己 |
+| `-32602` | 参数不是对象、缺少 `service` / `capability`、目录查询参数/游标非法，或插件调自己 |
 | `-32603` | 本宿主没有桥，或结果过大且 blob 落盘失败 |
 | `-32000` | 调用失败（`error.data.failure` 给类别），或队列已满（`failure=busy`） |
 
@@ -92,13 +92,42 @@ allowlist 配置；能调什么由「你是谁」决定。
   `-32601`。
 - 桥只转发能力调用，不转发 `tools/call`、`svc.*` 或别的管理方法。宿主内置
   `svcd` 只对桥开放 `job_start` / `job_wait` / `job_get` / `job_cancel` /
-  `job_list` 五个调用作业能力（ADR-0070）；其它 `svcd.*` 管理工具走桥回
-  `-32601`。经桥提交的作业 owner 是 `JobOwner::Plugin(plugin)`，插件只能看和
-  操作自己的作业。
+  `job_list` 五个调用作业能力（ADR-0070）和只读的 `capability_catalog`
+  宿主能力目录查询（ADR-0071）；其它 `svcd.*` 管理工具走桥回 `-32601`。
+  经桥提交的作业 owner 是 `JobOwner::Plugin(plugin)`，插件只能看和操作自己的作业。
 - 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
   `changelog` / `refresh` / `download` / `download_status` / `download_cancel`
   逐个转给 `store` core；控制台不走桥，走宿主的 `POST /api/v1/call`。
 - 插件发其它带 `id` 的请求仍是协议违规，槽会杀掉进程——这条老规则没变。
+
+## 宿主能力目录查询（ADR-0071）
+
+Agent 的 `HostProvider` 经桥调用 `svcd.capability_catalog` 读取宿主能力目录，
+不必再经 mcp core 的 `local` MCP server。请求参数只有可选的 `cursor` / `limit`：
+
+```json
+{"jsonrpc":"2.0","id":8,"method":"svcd.call",
+ "params":{"token":"<SVCD_PLUGIN_TOKEN>","service":"svcd",
+           "capability":"capability_catalog",
+           "arguments":{"limit":100}}}
+```
+
+结果与宿主 `registry.tools` 共用同一份目录快照、分页和版本号；每个工具条目在
+`name` / `description` / `inputSchema` / `annotations` 等原有字段之外，带来源
+服务 id `plugin` 与显示名 `pluginName`：
+
+```json
+{"jsonrpc":"2.0","id":8,"result":{
+  "version":42,
+  "tools":[{"name":"svc.version","plugin":"svc","pluginName":"svc","annotations":{"readOnlyHint":true}}],
+  "next":"<cursor>"}}
+```
+
+目录按 Agent 现有口径排除 `agent.*`、`mcp.*`、`*.start` 和 `svcd` 生命周期
+操作；文件/Web 能力是否被原生工具替代由 Agent 按自身配置判断。插件或能力
+注册变化会使版本推进；旧游标和新版本对不上时回 `-32602`，调用方应从第一页
+重新读取。该查询是插件内部接口，不进入 `tools/list`、MCP 工具投影、流程目标
+目录或模型工具搜索；外部 MCP 客户端看到的宿主工具面不变。
 
 ## 修订（2026-12-18，插件互调）
 

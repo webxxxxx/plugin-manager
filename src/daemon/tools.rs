@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use crate::face::catalog;
@@ -16,6 +18,33 @@ use super::driver::status_json;
 use super::job_api::projector_for;
 use super::jobs::JobSpec;
 use super::Daemon;
+
+/// 宿主能力目录的静态排除规则，与 Agent 现有口径一致。文件/Web 能力是否被
+/// 原生工具替代取决于 Agent 的配置，留给 Agent 侧判断。
+fn host_catalog_tool_allowed(name: &str) -> bool {
+    if name.starts_with("agent.") || name.starts_with("mcp.") || name.ends_with(".start") {
+        return false;
+    }
+    if let Some(capability) = name.strip_prefix("svcd.") {
+        if matches!(
+            capability,
+            "start"
+                | "stop"
+                | "restart"
+                | "enable"
+                | "disable"
+                | "reload"
+                | "install"
+                | "uninstall"
+                | "restart_daemon"
+                | "shutdown"
+                | "upgrade"
+        ) {
+            return false;
+        }
+    }
+    true
+}
 
 impl Daemon {
     pub(super) fn tool_list(&self, now: Now) -> Vec<Value> {
@@ -47,6 +76,66 @@ impl Daemon {
             self.catalog.store(tools);
         }
         self.catalog.cached()
+    }
+
+    /// 插件桥的只读宿主能力目录页。与 `registry.tools` 共用同一份版本化
+    /// 快照、分页和版本号；每个条目额外带来源插件（服务）id 与显示名。
+    /// 这个查询只给插件桥用，不进入 `tools/list`、管理工具表或流程目标目录。
+    pub(super) fn host_catalog_page(
+        &mut self,
+        now: Now,
+        cursor: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Value, ProblemError> {
+        self.sync_catalog();
+        let version = self.catalog.version();
+        let display_names: HashMap<String, String> = self
+            .host
+            .registry
+            .values()
+            .filter_map(|service| {
+                service
+                    .display_name
+                    .as_ref()
+                    .map(|display| (service.id.clone(), display.clone()))
+            })
+            .collect();
+        let tools: Vec<Value> = self
+            .tool_list_cached(now)
+            .iter()
+            .filter(|tool| {
+                tool.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(host_catalog_tool_allowed)
+            })
+            .cloned()
+            .collect();
+        let page = catalog::page(&tools, version, cursor, limit)
+            .map_err(|error| ProblemError::new(Problem::Invalid, error.to_string()))?;
+        let tools: Vec<Value> = page
+            .tools
+            .into_iter()
+            .map(|mut tool| {
+                if let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_string) {
+                    let plugin = name
+                        .split_once('.')
+                        .map(|(plugin, _)| plugin.to_string())
+                        .unwrap_or(name);
+                    let display = display_names
+                        .get(&plugin)
+                        .cloned()
+                        .unwrap_or_else(|| plugin.clone());
+                    tool["plugin"] = json!(plugin);
+                    tool["pluginName"] = json!(display);
+                }
+                tool
+            })
+            .collect();
+        let mut result = json!({ "version": version, "tools": tools });
+        if let Some(next) = page.next_cursor {
+            result["next"] = json!(next);
+        }
+        Ok(result)
     }
 
     pub(super) fn tools_page(
