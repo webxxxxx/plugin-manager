@@ -92,9 +92,36 @@ allowlist 配置；能调什么由「你是谁」决定。
   `-32601`。
 - 桥只转发能力调用，不转发 `tools/call`、`svc.*` 或别的管理方法。宿主内置
   `svcd` 只对桥开放 `job_start` / `job_wait` / `job_get` / `job_cancel` /
-  `job_list` 五个调用作业能力（ADR-0070）；其它 `svcd.*` 管理工具走桥回
-  `-32601`。经桥提交的作业 owner 是 `JobOwner::Plugin(plugin)`，插件只能看和
-  操作自己的作业。
+  `job_list` 五个调用作业能力（ADR-0070）和只读的 `capability_catalog`
+  宿主能力目录查询（ADR-0071）；其它 `svcd.*` 管理工具走桥回 `-32601`。
+  经桥提交的作业 owner 是 `JobOwner::Plugin(plugin)`，插件只能看和操作自己的作业。
+
+## 宿主能力目录查询（ADR-0071）
+
+Agent 的 `HostProvider` 经桥调用 `svcd.capability_catalog` 读取宿主能力目录，
+不必再经 mcp core 的 `local` MCP server。请求参数只有可选的 `cursor` / `limit`：
+
+```json
+{"jsonrpc":"2.0","id":8,"method":"svcd.call",
+ "params":{"token":"<SVCD_PLUGIN_TOKEN>","service":"svcd",
+           "capability":"capability_catalog",
+           "arguments":{"limit":100}}}
+```
+
+结果与宿主 `registry.tools` 共用同一份目录快照、分页和版本号；每个工具条目在
+`name` / `description` / `inputSchema` / `annotations` 等原有字段之外，带来源
+服务 id `plugin` 与显示名 `pluginDisplay`：
+
+```json
+{"jsonrpc":"2.0","id":8,"result":{
+  "version":42,
+  "tools":[{"name":"svc.version","plugin":"svc","pluginDisplay":"svc", "annotations":{"readOnlyHint":true}}],
+  "next":"<cursor>"}}
+```
+
+插件或能力注册变化会使版本推进；旧游标和新版本对不上时回 `-32602`，调用方应
+从第一页重新读取。该查询是插件内部接口，不进入 `tools/list`、MCP 工具投影、
+流程目标目录或模型工具搜索；外部 MCP 客户端看到的宿主工具面不变。
 - 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
   `changelog` / `refresh` / `download` / `download_status` / `download_cancel`
   逐个转给 `store` core；控制台不走桥，走宿主的 `POST /api/v1/call`。

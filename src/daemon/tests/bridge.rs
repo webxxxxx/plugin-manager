@@ -5,7 +5,11 @@ use super::*;
 
 use crate::supervise::ops::slot::BridgeCall;
 
-fn call(service: &str, capability: &str) -> (BridgeCall, mpsc::Receiver<String>) {
+fn call_with(
+    service: &str,
+    capability: &str,
+    arguments: Value,
+) -> (BridgeCall, mpsc::Receiver<String>) {
     let (tx, rx) = mpsc::sync_channel(4);
     (
         BridgeCall {
@@ -13,12 +17,16 @@ fn call(service: &str, capability: &str) -> (BridgeCall, mpsc::Receiver<String>)
             request: 7,
             service: service.into(),
             capability: capability.into(),
-            arguments: json!({}),
+            arguments,
             timeout_ms: None,
             reply: tx,
         },
         rx,
     )
+}
+
+fn call(service: &str, capability: &str) -> (BridgeCall, mpsc::Receiver<String>) {
+    call_with(service, capability, json!({}))
 }
 
 fn daemon() -> Daemon {
@@ -35,11 +43,27 @@ fn frame(rx: &mpsc::Receiver<String>) -> Value {
     serde_json::from_str(&line).expect("frame json")
 }
 
+fn catalog(daemon: &mut Daemon, arguments: Value) -> Value {
+    let (request, rx) = call_with("svcd", "capability_catalog", arguments);
+    daemon.handle_bridge(now(), request);
+    frame(&rx)
+}
+
+fn live_plugin(id: &str, caps: &[&str]) -> Service {
+    let mut service = plugin(id, caps);
+    service.exec.as_mut().expect("plugin exec").modes = crate::kernel::registry::Modes {
+        service: false,
+        tool: true,
+        concurrent: true,
+    };
+    service
+}
+
 #[test]
 fn a_builtin_capability_answers_the_plugin_on_the_same_id() {
     let mut daemon = daemon();
     let (request, rx) = call("svc", "version");
-    daemon.handle_bridge(request);
+    daemon.handle_bridge(now(), request);
     let reply = frame(&rx);
     assert_eq!(reply["id"], 7);
     assert!(
@@ -53,7 +77,7 @@ fn a_builtin_capability_answers_the_plugin_on_the_same_id() {
 fn an_unknown_service_is_refused_and_named() {
     let mut daemon = daemon();
     let (request, rx) = call("nope", "query");
-    daemon.handle_bridge(request);
+    daemon.handle_bridge(now(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32001);
     assert!(reply["error"]["message"]
@@ -66,7 +90,7 @@ fn an_unknown_service_is_refused_and_named() {
 fn an_unknown_capability_is_refused_and_named() {
     let mut daemon = daemon();
     let (request, rx) = call("svc", "nope");
-    daemon.handle_bridge(request);
+    daemon.handle_bridge(now(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32601);
     assert!(reply["error"]["message"]
@@ -79,7 +103,7 @@ fn an_unknown_capability_is_refused_and_named() {
 fn a_plugin_cannot_call_itself() {
     let mut daemon = daemon();
     let (request, rx) = call("demo", "query");
-    daemon.handle_bridge(request);
+    daemon.handle_bridge(now(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32602);
 }
@@ -93,7 +117,7 @@ fn a_plugin_target_reaches_capability_validation() {
     let (_sender, receiver) = mpsc::channel();
     let mut daemon = Daemon::new(registry, receiver, None);
     let (request, rx) = call("sibling", "missing");
-    daemon.handle_bridge(request);
+    daemon.handle_bridge(now(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32601);
     assert!(reply["error"]["message"]
@@ -120,7 +144,7 @@ fn a_target_without_a_runtime_is_refused() {
     let (_sender, receiver) = mpsc::channel();
     let mut daemon = Daemon::new(registry, receiver, None);
     let (request, rx) = call("ghost", "query");
-    daemon.handle_bridge(request);
+    daemon.handle_bridge(now(), request);
     let reply = frame(&rx);
     assert_eq!(reply["error"]["code"], -32001);
 }
@@ -139,12 +163,142 @@ fn a_full_reply_queue_drops_the_answer_without_blocking() {
         timeout_ms: None,
         reply: tx,
     };
-    daemon.handle_bridge(request);
+    daemon.handle_bridge(now(), request);
     assert_eq!(rx.try_recv().expect("the pre-filled frame"), "first");
     assert!(
         rx.try_recv().is_err(),
         "the answer was dropped, not queued behind a full channel"
     );
+}
+
+#[test]
+fn the_host_capability_catalog_exposes_sources_and_stays_out_of_tool_projections() {
+    let mut demo = live_plugin("demo", &["echo"]);
+    demo.display_name = Some("演示插件".into());
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry(vec![demo]), receiver, None);
+    let before = daemon
+        .tools_page(None, None, now())
+        .expect("registry.tools before the query");
+
+    let reply = catalog(&mut daemon, json!({}));
+    assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
+    let result = &reply["result"];
+    assert_eq!(result["version"], daemon.catalog.version());
+    let tools = result["tools"].as_array().expect("tools");
+    let echo = tools
+        .iter()
+        .find(|tool| tool["name"] == "demo.echo")
+        .expect("demo.echo");
+    assert_eq!(echo["plugin"], "demo");
+    assert_eq!(echo["pluginDisplay"], "演示插件");
+    assert_eq!(echo["annotations"]["readOnlyHint"], false);
+    let management = tools
+        .iter()
+        .find(|tool| tool["name"] == "svcd.services")
+        .expect("svcd.services");
+    assert_eq!(management["plugin"], "svcd");
+    assert_eq!(management["pluginDisplay"], "svcd");
+    assert!(tools
+        .iter()
+        .all(|tool| tool["name"] != "svcd.capability_catalog"));
+
+    let page = daemon
+        .tools_page(None, None, now())
+        .expect("registry.tools page");
+    assert_eq!(
+        before, page,
+        "the internal query must not change tools/list"
+    );
+    assert!(page["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .all(|tool| tool["name"] != "svcd.capability_catalog"));
+    assert!(crate::face::mcp_tools::management_tool("svcd.capability_catalog").is_none());
+
+    let call = send(
+        &mut daemon,
+        "tools/call",
+        json!({"name": "svcd.capability_catalog"}),
+    );
+    let response = wait(&mut daemon, &call);
+    assert_eq!(response.error.expect("error").code, -32602);
+}
+
+#[test]
+fn the_host_capability_catalog_advances_with_registry_changes() {
+    let mut daemon = Daemon::new(
+        registry(vec![live_plugin("demo", &["echo"])]),
+        mpsc::channel().1,
+        None,
+    );
+    let first = catalog(&mut daemon, json!({"limit": 1}));
+    let first_version = first["result"]["version"].as_u64().expect("version");
+    let stale_cursor = first["result"]["next"]
+        .as_str()
+        .expect("the registry has more than one tool")
+        .to_string();
+
+    let mut extra = live_plugin("extra", &["ping"]);
+    extra.display_name = Some("额外插件".into());
+    daemon.host.registry.insert(extra).expect("insert");
+    daemon.bump_catalog();
+
+    let stale = catalog(&mut daemon, json!({"cursor": stale_cursor}));
+    assert_eq!(stale["error"]["code"], -32602, "unexpected reply: {stale}");
+
+    let mut names = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut version = None;
+    loop {
+        let mut arguments = json!({"limit": 2});
+        if let Some(cursor) = cursor.take() {
+            arguments["cursor"] = json!(cursor);
+        }
+        let reply = catalog(&mut daemon, arguments);
+        assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
+        let result = &reply["result"];
+        version = result["version"].as_u64();
+        for tool in result["tools"].as_array().expect("tools") {
+            names.push(tool["name"].as_str().expect("name").to_string());
+        }
+        cursor = result["next"].as_str().map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let refreshed = version.expect("version");
+    assert!(
+        refreshed > first_version,
+        "{refreshed} must exceed {first_version}"
+    );
+    assert!(names.contains(&"extra.ping".to_string()), "{names:?}");
+    assert!(!names.contains(&"svcd.capability_catalog".to_string()));
+}
+
+#[test]
+fn the_host_capability_catalog_rejects_bad_queries_and_is_not_a_management_tool() {
+    let mut daemon = Daemon::new(
+        registry(vec![live_plugin("demo", &["echo"])]),
+        mpsc::channel().1,
+        None,
+    );
+    for arguments in [
+        json!([]),
+        json!({"cursor": 1}),
+        json!({"limit": -1}),
+        json!({"limit": "5"}),
+    ] {
+        let reply = catalog(&mut daemon, arguments);
+        assert_eq!(reply["error"]["code"], -32602, "unexpected reply: {reply}");
+    }
+    let bad_cursor = catalog(&mut daemon, json!({"cursor": "not-a-cursor"}));
+    assert_eq!(bad_cursor["error"]["code"], -32602);
+
+    let (request, rx) = call("svcd", "services");
+    daemon.handle_bridge(now(), request);
+    assert_eq!(frame(&rx)["error"]["code"], -32601);
 }
 
 #[test]

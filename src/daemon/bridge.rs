@@ -7,8 +7,9 @@
 //! `max_timeout` 夹取），并发背压沿用目标服务自己的有界队列，超过 [`RESULT_MAX`]
 //! 的结果落成 `$blob`，不塞进超长帧。
 //!
-//! 宿主内置 `svcd` 只向插件开放 `job_*` 五个调用作业能力（ADR-0070）；其它
-//! 管理工具不允许经桥调用，插件始终以 `JobOwner::Plugin` 作为 owner。
+//! 宿主内置 `svcd` 向插件开放 `job_*` 五个调用作业能力（ADR-0070）与只读的
+//! `capability_catalog` 宿主能力目录查询（ADR-0071）；其它管理工具不允许经桥
+//! 调用，插件始终以 `JobOwner::Plugin` 作为 owner。
 
 use std::time::Duration;
 
@@ -16,8 +17,9 @@ use serde_json::{json, Value};
 
 use crate::face::control::parse_job_command;
 use crate::kernel::contract::{Caller, CapabilityName, Invocation, ReplySink};
-use crate::kernel::failure::Failure;
+use crate::kernel::failure::{Failure, Problem, ProblemError};
 use crate::kernel::job::JobOwner;
+use crate::platform::clock::Now;
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::supervise::ops::slot::BridgeCall;
 use crate::wire::control::management;
@@ -34,16 +36,16 @@ const RESULT_MAX: usize = crate::wire::message::ipc::CALL_FRAME_MAX - 1024;
 impl Daemon {
     /// 处理自上个 pump 以来槽排队的每一条 `svcd.call`。至少处理了一条时返回
     /// true，调用方可以在循环睡眠前把回复刷回槽。
-    pub(super) fn drain_bridge(&mut self) -> bool {
+    pub(super) fn drain_bridge(&mut self, now: Now) -> bool {
         let mut handled = false;
         while let Some(call) = self.host.next_bridge_call() {
-            self.handle_bridge(call);
+            self.handle_bridge(now, call);
             handled = true;
         }
         handled
     }
 
-    pub(super) fn handle_bridge(&mut self, call: BridgeCall) {
+    pub(super) fn handle_bridge(&mut self, now: Now, call: BridgeCall) {
         let BridgeCall {
             plugin,
             request,
@@ -66,7 +68,9 @@ impl Daemon {
             return;
         }
         if service == management::SERVICE {
-            self.handle_svcd_bridge(plugin, request, capability, arguments, timeout_ms, reply);
+            self.handle_svcd_bridge(
+                now, plugin, request, capability, arguments, timeout_ms, reply,
+            );
             return;
         }
         let Some(target) = self.host.service(&service).cloned() else {
@@ -186,10 +190,11 @@ impl Daemon {
         }
     }
 
-    /// `svcd.call` 桥对管理面只开放五个调用作业能力，其它 `svcd.*` 一律按
-    /// 未知能力拒绝；五个分支的回复与错误码由共享分发处理。
+    /// `svcd.call` 桥对管理面只开放五个调用作业能力和只读的宿主能力目录查询，
+    /// 其它 `svcd.*` 一律按未知能力拒绝；作业分支的回复与错误码由共享分发处理。
     fn handle_svcd_bridge(
         &mut self,
+        now: Now,
         plugin: String,
         request: u64,
         capability: String,
@@ -208,14 +213,30 @@ impl Daemon {
                     }
                 }
             }
+            "capability_catalog" => {
+                let (cursor, limit) = match parse_catalog_query(&arguments) {
+                    Ok(query) => query,
+                    Err(error) => {
+                        reply_error(reply, id, -32602, error.detail(), None);
+                        return;
+                    }
+                };
+                let frame = match self.host_catalog_page(now, cursor.as_deref(), limit) {
+                    Ok(value) => match fit_result(&self.config.paths, value) {
+                        Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
+                        Err(message) => error_frame(id, -32603, &message, None),
+                    },
+                    Err(error) => rpc::to_line(&rpc::err(Some(id), -32602, error.detail())),
+                };
+                send_reply(&reply, frame, &plugin);
+                return;
+            }
             _ => {
                 reply_error(
                     reply,
                     id,
                     -32601,
-                    &format!(
-                        "the svcd.call bridge only exposes job_* capabilities, not svcd.{capability}"
-                    ),
+                    &format!("the svcd.call bridge does not expose svcd.{capability}"),
                     None,
                 );
                 return;
@@ -228,6 +249,30 @@ impl Daemon {
         let target = JobReplyTarget::Bridge { request, reply };
         self.dispatch_job_command(command, &caller, &target);
     }
+}
+
+/// 解析宿主能力目录查询的 `cursor` / `limit`；类型不对按参数错误拒绝。
+fn parse_catalog_query(arguments: &Value) -> Result<(Option<String>, Option<usize>), ProblemError> {
+    let Some(object) = arguments.as_object() else {
+        return Err(Problem::Invalid.error("capability_catalog arguments must be an object"));
+    };
+    let cursor = match object.get("cursor") {
+        None => None,
+        Some(Value::String(cursor)) => Some(cursor.clone()),
+        Some(_) => {
+            return Err(Problem::Invalid.error("capability_catalog cursor must be a string"));
+        }
+    };
+    let limit = match object.get("limit") {
+        None => None,
+        Some(limit) => {
+            let value = limit.as_u64().ok_or_else(|| {
+                Problem::Invalid.error("capability_catalog limit must be a non-negative integer")
+            })?;
+            Some(value.min(usize::MAX as u64) as usize)
+        }
+    };
+    Ok((cursor, limit))
 }
 
 /// 把超长回答移出帧；其它原样通过。

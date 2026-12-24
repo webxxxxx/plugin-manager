@@ -25,15 +25,18 @@ fn response(receiver: &mpsc::Receiver<String>) -> Value {
 
 fn bridge(daemon: &mut Daemon, plugin: &str, capability: &str, arguments: Value) -> Value {
     let (tx, rx) = mpsc::sync_channel(4);
-    daemon.handle_bridge(BridgeCall {
-        plugin: plugin.to_string(),
-        request: 7,
-        service: "svcd".to_string(),
-        capability: capability.to_string(),
-        arguments,
-        timeout_ms: None,
-        reply: tx,
-    });
+    daemon.handle_bridge(
+        now(),
+        BridgeCall {
+            plugin: plugin.to_string(),
+            request: 7,
+            service: "svcd".to_string(),
+            capability: capability.to_string(),
+            arguments,
+            timeout_ms: None,
+            reply: tx,
+        },
+    );
     let line = rx
         .recv_timeout(Duration::from_secs(2))
         .expect("the bridge answers");
