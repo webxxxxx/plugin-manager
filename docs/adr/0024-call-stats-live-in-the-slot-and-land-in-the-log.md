@@ -71,3 +71,9 @@ Accepted（2026-11-18）。修订 [ADR-0022](0022-log-lines-carry-time-level-and
 
 两条路径共用同一份读取代码（`platform::log` 的文件定位与 `platform::stats_line` 的行解析），
 没有第二套格式；仍然不新增 HTTP 路由、不改 `Status` 载荷。原文「不新增 CLI 动词」由本节取代。
+
+## 修订（2026-12-25，#1166）
+
+[ADR-0070](0070-call-jobs-and-wait-budget.md) 把等待预算与执行预算分开：job API 调用的
+等待窗口到期只返回 running，不是调用超时，不计入 `err.timeout`、不使服务降级；
+只有执行预算到期或显式取消才按实际终态（失败/取消/interrupted）计入。

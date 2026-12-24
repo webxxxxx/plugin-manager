@@ -170,3 +170,11 @@ core 域」以本节为准。代价：插件间不再有信任隔离，一个已
 流式上传路由到 core 的提交路径不再使用专用 `RequiredCore` 拒绝文案，统一读取
 暂存阶段的 `signature_verified` 与宿主开关。此前「core 绝不因 insecure 开关
 安装」的表述以本节为准。
+
+## 修订（2026-12-25，#1166）
+
+[ADR-0070](0070-call-jobs-and-wait-budget.md) 在 `svcd.call` 帧新增可选的 `timeout_ms`
+执行预算（不传仍用宿主 `default_timeout`，按契约 `max_timeout` 夹取），并在宿主内置
+`svcd` 增加 `job_start` / `job_wait` / `job_get` / `job_cancel` / `job_list` 能力；
+服务令牌、自调用拒绝与其余桥边界不变。job 的 owner 隔离与只对 job API 调用持久化的
+规则见 ADR-0070。
