@@ -52,9 +52,32 @@ fn a_sync_job_records_completion_and_calls_the_original_sink() {
         .get(&JobOwner::Operator, &handle.id)
         .expect("the job is visible");
     assert_eq!(view.state, JobState::Completed);
-    assert_eq!(view.result, Some(serde_json::json!({"ok": true})));
+    assert!(view.result.is_none(), "同步结果交付后不能常驻 job 表");
     assert!(!index_file(&jobs.inner.paths).exists());
     assert!(!result_file(&jobs.inner.paths, &handle.id).exists());
+}
+
+#[test]
+fn a_sync_job_delivers_its_result_to_a_waiter_before_releasing_it() {
+    let jobs = CallJobs::new(test_paths("sync-wait"), Duration::from_secs(3600), 128);
+    let sink: ReplySink = Box::new(|_| {});
+    let handle = jobs.start_sync(job_spec(JobOwner::Operator, false), sink);
+    let (tx, rx) = mpsc::channel();
+    jobs.wait(
+        &JobOwner::Operator,
+        &handle.id,
+        Some(1_000),
+        None,
+        Box::new(move |view| {
+            let _ = tx.send(view);
+        }),
+    )
+    .expect("wait");
+    jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
+    let waited = rx.recv_timeout(Duration::from_secs(1)).expect("waiter");
+    assert_eq!(waited.result, Some(serde_json::json!({"ok": true})));
+    let got = jobs.get(&JobOwner::Operator, &handle.id).expect("job");
+    assert!(got.result.is_none(), "结果交付给等待者后也要释放");
 }
 
 #[test]
