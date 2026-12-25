@@ -94,6 +94,11 @@ pub fn config_check(paths: &Paths, id: &str, candidate: &Path) -> Result<(), Pro
         .env("WINDIR", std::env::var_os("WINDIR").unwrap_or_default())
         .env("SVCD_PLUGIN_ID", id)
         .env("SVCD_PLUGIN_VERSION", &version)
+        // configCheck 与运行期一样看到插件安装目录，secret 组件定位才能一致。
+        .env(
+            "SVCD_PLUGIN_DIR",
+            version_dir.parent().unwrap_or(version_dir.as_path()),
+        )
         .env("SVCD_DATA_DIR", &paths.data_dir)
         .env("SVCD_CONFIG_DIR", &paths.config_dir)
         .env("SVCD_CONFIG", candidate)

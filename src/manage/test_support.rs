@@ -490,9 +490,9 @@ fn make_package_in(root: &Path, id: &str, config: &str, check: bool) {
             "check/check.sh"
         };
         let script = if cfg!(windows) {
-            "@echo off\r\nfindstr /C:\"good\" \"%SVCD_CONFIG%\" >nul\r\nexit /b %errorlevel%\r\n"
+            "@echo off\r\nif not defined SVCD_PLUGIN_DIR exit /b 1\r\nfindstr /C:\"good\" \"%SVCD_CONFIG%\" >nul\r\nexit /b %errorlevel%\r\n"
         } else {
-            "#!/bin/sh\ngrep -q good \"$SVCD_CONFIG\"\n"
+            "#!/bin/sh\n[ -n \"$SVCD_PLUGIN_DIR\" ] || exit 1\ngrep -q good \"$SVCD_CONFIG\"\n"
         };
         std::fs::create_dir_all(version_dir.join("check")).expect("check dir");
         std::fs::write(version_dir.join(path), script).expect("check script");
