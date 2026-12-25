@@ -1,12 +1,10 @@
 //! The MCP loopback rule's host half (ADR-0050).
 //!
-//! A host-managed MCP package may not treat svcd's own HTTP management/UI
-//! face (`/api/v1`, `/plugin-ui`) as an upstream server: doing so turns a flow
-//! step into a call back into the host (and with a management tool, into an
-//! operator-credentialed action). The `/mcp` face is explicitly not part of
-//! this rule (#1169 decision). The package enforces the same rule at call time;
-//! this is the save-time half, so a config that would loop is refused before
-//! it is written.
+//! 宿主托管的 MCP 包不得把 svcd 自己的 HTTP 管理/UI 面（`/api/v1`、
+//! `/plugin-ui`）当作上游 server：那会让一条 flow 绕回宿主（带管理工具时
+//! 还会带上 operator 权限）。`/mcp` 面按 #1169 决定明确不计入这条规则。
+//! 包在调用前执行同一条判定；这里是保存期的一半，会在写盘前拒绝会形成
+//! 回环的配置。
 //!
 //! Only the `mcp` component is checked: every other package's config is
 //! unrelated to this seam.

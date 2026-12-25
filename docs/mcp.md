@@ -40,7 +40,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 - 凭据只存在于这份配置里，**永远不进 flow 定义**。
 - 服务名 `svc`、`svcd`、`mcp` 是宿主保留 id，不能用作 server 名；`local` 不是保留名，只是普通外部 server 名。
 - `servers` 只接受数组；对象形状（legacy map）会被 `configCheck` 拒绝。
-- 配置字符串里的 `${secret:组.项}` 在 `configCheck` 与运行期走同一条展开路径；找不到 secret 组件时原样返回，由运行期报错。
+- 配置字符串里的 `${secret:组.项}` 在 `configCheck` 与运行期走同一条展开路径；找不到 secret 组件时表达式保持原样，由后续形状校验或实际连接暴露问题。
 - 保存时先跑包的 `configCheck`（与运行期一致展开 `${secret:...}`），通过才落盘；坏候选保留上一份（`config.last-good` 规则）。
 - 保存后宿主**重启组件**让配置生效。新配置启动失败时，宿主把上一份配置放回去再启动（last-good），并把原因回报给控制台。
 
