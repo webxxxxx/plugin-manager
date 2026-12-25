@@ -156,8 +156,9 @@ flow 的节点参数、边、限制、恢复、prune/blob 与嵌套结构测试�
 现有/新增/不支持与对应测试名。
 
 调用作业（ADR-0070）的测试分布在：`kernel::job::tests`（状态/owner/失败视图）、
-`daemon::jobs::tests`（作业表、等待者、TTL/容量、持久化重启、同步到期、迟到结果、
-blob 投影与有界等待表）、`daemon::tests::call::job_tests`（`svcd.job_*` 能力面、同步与 job
+`daemon::jobs::tests`（作业表、等待者、TTL/容量、索引与结果旁挂、按需读取、旧格式清理、
+字节上限、内部作业不落盘与结果释放、同步到期、迟到结果、blob 投影与有界等待表）、
+`daemon::tests::call::job_tests`（`svcd.job_*` 能力面、同步与 job
 等待语义、桥只暴露 `job_*` 与宿主能力目录查询、owner 隔离、载体取消与迟到结果）、
 `supervise::ops::slot::tests::calls`（槽侧取消与迟到响应）与
 `daemon::flow_runtime::job_tests::a_job_management_step_is_owned_by_its_run`（flow

@@ -27,6 +27,7 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "stats_interval_secs",
     "job_ttl_secs",
     "job_max_per_owner",
+    "job_result_bytes_per_owner",
     "rescan_interval_ms",
     "flow_max_runs",
     "max_in_flight",

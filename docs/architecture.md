@@ -187,8 +187,9 @@ daemon 只递交调用，不等待；slot 事件循环在完成/超时时调用 
 作用域，`tools/call` 契约不变。三类载体统一：
 等待到期不终止工作，只有执行预算到期或显式取消才终止（slot 发
 `notifications/cancelled` 并丢弃迟到结果，hook 杀进程树，builtin 按自己的取消
-语义）。普通同步调用只在 daemon 内存留临时作业记录；只有 job API 提交的作业
-写 `<data>/run/jobs`，daemon 重启把运行中的标 `interrupted` 且不自动续跑。
+语义）。普通同步调用与带 `purpose` 的内部作业只在 daemon 内存留临时记录；只有 job API
+提交的非内部作业写 `<data>/run/jobs/index.json`（元数据）与 `<id>.result.json`（结果，
+按需读取），daemon 重启把运行中的标 `interrupted` 且不自动续跑。
 
 ## 5. 目录
 

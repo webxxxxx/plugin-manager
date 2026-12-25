@@ -1,8 +1,9 @@
 //! 调用作业表（ADR-0070）：宿主内核的 job 状态、等待者与持久化。
 //!
 //! 所有能力调用都进入这里：同步的 `tools/call`、`svcd.call`、flow step 和
-//! 通过 job API 提交的作业。只有 `persist` 的作业写 `<data>/run/jobs/<id>.json`；
-//! 同步调用只在内存留一条临时记录，不落盘，也不跨重启。
+//! 通过 job API 提交的作业。只有 `persist` 且非内部的作业落
+//! `<data>/run/jobs/index.json` 与 `<id>.result.json`；同步调用与内部作业只在
+//! 内存，不落盘，也不跨重启。
 //!
 //! 作业完成回调可能从 daemon 事件循环之外的线程到达（hook worker、builtin
 //! worker），所以表用 `Mutex` 共享；用户回调（等待者、同步 sink）一律在锁外
@@ -11,8 +12,6 @@
 mod store;
 #[cfg(test)]
 mod tests;
-
-use store::{cleanup_expired, evict_owner};
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -73,7 +72,7 @@ pub(crate) struct JobSpec {
     pub purpose: Option<String>,
     /// 执行预算（已按契约 `max_timeout` 夹取）。
     pub timeout: Duration,
-    /// 只有通过 job API 提交的作业落盘。
+    /// 通过 job API 提交且非内部的作业落盘；内部作业由 `purpose` 判定。
     pub persist: bool,
     pub projector: JobProjector,
 }
@@ -88,6 +87,8 @@ struct JobRecord {
     /// owner 以 `view.owner` 为唯一来源；持久化记录也直接序列化同一个字段。
     view: JobView,
     persisted: bool,
+    /// 结果旁挂文件的字节数；失败、内部作业或未落盘时为 0。
+    result_bytes: u64,
     projector: JobProjector,
     cancel: CancelToken,
     exec_deadline: Instant,
@@ -97,11 +98,21 @@ struct JobRecord {
     sync_sink: Option<ReplySink>,
 }
 
-/// `job_wait` 注册失败：未知/不可见作业，或等待表已满（队列满 → Busy）。
+impl JobRecord {
+    /// 内部作业的结果只交付一次；`job_wait` 取走或 30 秒窗口到期后释放。
+    fn release_internal_result(&mut self) {
+        if !self.persisted && self.view.is_internal() {
+            self.view.result = None;
+        }
+    }
+}
+
+/// `job_wait` 注册失败：未知/不可见作业、等待表已满，或持久化结果不可读。
 #[derive(Debug)]
 pub(crate) enum WaitError {
     Unknown(String),
     Busy,
+    Unavailable(ProblemError),
 }
 
 struct Waiter {
@@ -121,6 +132,7 @@ struct Inner {
     paths: Arc<Paths>,
     ttl: Duration,
     max_per_owner: usize,
+    result_bytes_per_owner: u64,
 }
 
 /// 可克隆的作业表句柄；回调线程与 daemon 事件循环共用同一张表。
@@ -182,8 +194,17 @@ impl CallJobs {
                 paths,
                 ttl,
                 max_per_owner: max_per_owner.max(1),
+                result_bytes_per_owner: 64 * 1024 * 1024,
             }),
         }
+    }
+
+    /// 在构造期设置每 owner 的结果字节上限；必须在 `CallJobs` 被克隆前调用。
+    pub(crate) fn with_result_bytes_per_owner(mut self, result_bytes_per_owner: u64) -> CallJobs {
+        let inner =
+            Arc::get_mut(&mut self.inner).expect("CallJobs must be configured before it is shared");
+        inner.result_bytes_per_owner = result_bytes_per_owner.max(1);
+        self
     }
 
     fn new_id(table: &mut Table) -> String {
@@ -213,6 +234,7 @@ impl CallJobs {
         let created_ms = wall_ms();
         let exec_deadline = started + spec.timeout;
         let timeout_ms = duration_ms(spec.timeout);
+        let persisted = spec.persist && spec.purpose.is_none();
         let mut table = lock(&self.inner.table);
         let id = Self::new_id(&mut table);
         let view = JobView {
@@ -232,17 +254,18 @@ impl CallJobs {
         let cancel = CancelToken::default();
         let record = JobRecord {
             view: view.clone(),
-            persisted: spec.persist,
+            persisted,
+            result_bytes: 0,
             projector: spec.projector,
             cancel: cancel.clone(),
             exec_deadline,
             wait_deadline: sync_sink.is_some().then_some(exec_deadline),
             sync_sink,
         };
-        if record.persisted {
-            self.write_record(&record.view);
-        }
         table.jobs.insert(id.clone(), record);
+        if persisted {
+            self.write_index(&table);
+        }
         JobHandle { id, cancel }
     }
 
@@ -324,23 +347,47 @@ impl CallJobs {
                     sync = Some((sink, outcome));
                 }
             }
-            let view = record.view.clone();
             let owner = record.view.owner.clone();
             let persisted = record.persisted;
-            let ready = take_waiters(&mut table, id);
-            for waiter in ready {
-                callbacks.push((waiter.callback, view.clone()));
-            }
+            let internal = record.view.is_internal();
+            let delivered = record.view.clone();
             if persisted {
-                self.write_record(&view);
+                if let Some(result) = delivered.result.as_ref() {
+                    if let Some(bytes) = self.write_result(id, result) {
+                        record.result_bytes = bytes;
+                        record.view.result = None;
+                    }
+                } else {
+                    record.result_bytes = 0;
+                }
             }
-            evict_owner(
-                &mut table,
-                &owner,
-                self.inner.max_per_owner,
-                &self.inner.paths,
-                persisted,
-            );
+            let ready = take_waiters(&mut table, id);
+            if persisted {
+                for waiter in ready {
+                    callbacks.push((waiter.callback, delivered.clone()));
+                }
+                self.evict_owner(&mut table, &owner, true);
+                self.write_index(&table);
+            } else {
+                let mut result_taken = false;
+                for waiter in ready {
+                    let mut view = delivered.clone();
+                    if internal {
+                        if result_taken || view.result.is_none() {
+                            view.result = None;
+                        } else {
+                            result_taken = true;
+                        }
+                    }
+                    callbacks.push((waiter.callback, view));
+                }
+                if internal && result_taken {
+                    if let Some(record) = table.jobs.get_mut(id) {
+                        record.release_internal_result();
+                    }
+                }
+                self.evict_owner(&mut table, &owner, false);
+            }
         }
         for (callback, view) in callbacks {
             callback(view);
@@ -358,6 +405,7 @@ impl CallJobs {
         let mut sync: Vec<(ReplySink, Failure)> = Vec::new();
         {
             let mut table = lock(&self.inner.table);
+            let mut changed = false;
             let overdue: Vec<String> = table
                 .jobs
                 .iter()
@@ -392,16 +440,8 @@ impl CallJobs {
                 for waiter in take_waiters(&mut table, &id) {
                     callbacks.push((waiter.callback, view.clone()));
                 }
-                if persisted {
-                    self.write_record(&view);
-                }
-                evict_owner(
-                    &mut table,
-                    &owner,
-                    self.inner.max_per_owner,
-                    &self.inner.paths,
-                    persisted,
-                );
+                changed |= persisted;
+                changed |= self.evict_owner(&mut table, &owner, persisted);
             }
             let mut remaining = Vec::new();
             let mut expired = Vec::new();
@@ -418,7 +458,11 @@ impl CallJobs {
                     callbacks.push((waiter.callback, record.view.clone()));
                 }
             }
-            cleanup_expired(&mut table, now_ms, self.inner.ttl, &self.inner.paths);
+            self.expire_internal_results(&mut table, now_ms);
+            changed |= self.cleanup_expired(&mut table, now_ms);
+            if changed {
+                self.write_index(&table);
+            }
         }
         for (callback, view) in callbacks {
             callback(view);
@@ -457,6 +501,9 @@ impl CallJobs {
         for waiter in &table.waiters {
             consider(waiter.deadline.saturating_duration_since(now));
         }
+        if let Some(internal) = self.next_internal_result_expiry(&table, now_ms) {
+            consider(internal);
+        }
         earliest
     }
 
@@ -467,9 +514,8 @@ impl CallJobs {
 
     pub(crate) fn get(&self, caller: &JobOwner, id: &str) -> Result<JobView, ProblemError> {
         let table = lock(&self.inner.table);
-        Self::visible(&table, caller, id)
-            .map(|record| record.view.clone())
-            .ok_or_else(|| unknown_job(id))
+        let record = Self::visible(&table, caller, id).ok_or_else(|| unknown_job(id))?;
+        self.view_with_result(record)
     }
 
     /// 列出调用方可见的作业。内部作业（带 `purpose`）只出现在 operator 的
@@ -500,7 +546,7 @@ impl CallJobs {
         });
         jobs.into_iter()
             .take(limit)
-            .map(|record| record.view.clone())
+            .map(Self::summary_view)
             .collect()
     }
 
@@ -514,7 +560,7 @@ impl CallJobs {
             let owner = {
                 let record = Self::visible(&table, caller, id).ok_or_else(|| unknown_job(id))?;
                 if record.view.is_terminal() {
-                    return Ok(record.view.clone());
+                    return self.view_with_result(record);
                 }
                 record.view.owner.clone()
             };
@@ -535,16 +581,10 @@ impl CallJobs {
             for waiter in take_waiters(&mut table, id) {
                 callbacks.push((waiter.callback, view.clone()));
             }
+            self.evict_owner(&mut table, &owner, persisted);
             if persisted {
-                self.write_record(&view);
+                self.write_index(&table);
             }
-            evict_owner(
-                &mut table,
-                &owner,
-                self.inner.max_per_owner,
-                &self.inner.paths,
-                persisted,
-            );
             view
         };
         for (callback, view) in callbacks {
@@ -573,12 +613,16 @@ impl CallJobs {
             .unwrap_or(requested);
         {
             let mut table = lock(&self.inner.table);
-            let view = {
-                let record = Self::visible(&table, caller, id)
-                    .ok_or_else(|| WaitError::Unknown(id.to_string()))?;
-                (record.view.is_terminal() || wait_ms == 0).then(|| record.view.clone())
-            };
-            if let Some(view) = view {
+            if let Some(view) = self.take_terminal_view(&mut table, caller, id)? {
+                drop(table);
+                callback(view);
+                return Ok(());
+            }
+            if wait_ms == 0 {
+                let view = Self::visible(&table, caller, id)
+                    .ok_or_else(|| WaitError::Unknown(id.to_string()))?
+                    .view
+                    .clone();
                 drop(table);
                 callback(view);
                 return Ok(());
@@ -595,53 +639,6 @@ impl CallJobs {
             });
         }
         Ok(())
-    }
-
-    /// daemon 关闭：运行中的作业标 `interrupted`（持久化的立即落盘），取消令牌
-    /// 交给载体；不再自动续跑。
-    pub(crate) fn shutdown(&self) {
-        let now_ms = wall_ms();
-        let mut callbacks = Vec::new();
-        let mut sync = Vec::new();
-        {
-            let mut table = lock(&self.inner.table);
-            let running: Vec<String> = table
-                .jobs
-                .iter()
-                .filter(|(_, record)| record.view.state == JobState::Running)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in running {
-                let Some(record) = table.jobs.get_mut(&id) else {
-                    continue;
-                };
-                record.cancel.cancel();
-                record.view.state = JobState::Interrupted;
-                record.view.finished_at_ms = Some(now_ms);
-                record.view.result = None;
-                record.view.failure = None;
-                let view = record.view.clone();
-                let persisted = record.persisted;
-                if let Some(sink) = record.sync_sink.take() {
-                    sync.push((
-                        sink,
-                        Failure::new(Class::Cancelled, Retry::Never, "daemon is shutting down"),
-                    ));
-                }
-                for waiter in take_waiters(&mut table, &id) {
-                    callbacks.push((waiter.callback, view.clone()));
-                }
-                if persisted {
-                    self.write_record(&view);
-                }
-            }
-        }
-        for (callback, view) in callbacks {
-            callback(view);
-        }
-        for (sink, failure) in sync {
-            sink(Err(failure));
-        }
     }
 
     #[cfg(test)]

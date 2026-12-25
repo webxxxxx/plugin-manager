@@ -240,7 +240,8 @@ impl Daemon {
             config.paths.clone(),
             config.settings.job_ttl(),
             config.settings.job_max_per_owner(),
-        );
+        )
+        .with_result_bytes_per_owner(config.settings.job_result_bytes_per_owner());
         jobs.load();
         Daemon {
             config,

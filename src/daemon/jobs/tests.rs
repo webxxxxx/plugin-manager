@@ -1,6 +1,6 @@
 //! 调用作业表的单元测试（从 `jobs.rs` 拆出，保持文件预算）。
 
-use super::store::job_file;
+use super::store::{index_file, index_has, legacy_file, result_file, INTERNAL_RESULT_GRACE_MS};
 use super::*;
 use crate::kernel::contract::Reply;
 use crate::kernel::job::JobOwner;
@@ -53,7 +53,8 @@ fn a_sync_job_records_completion_and_calls_the_original_sink() {
         .expect("the job is visible");
     assert_eq!(view.state, JobState::Completed);
     assert_eq!(view.result, Some(serde_json::json!({"ok": true})));
-    assert!(!job_file(&jobs.inner.paths, &handle.id).exists());
+    assert!(!index_file(&jobs.inner.paths).exists());
+    assert!(!result_file(&jobs.inner.paths, &handle.id).exists());
 }
 
 #[test]
@@ -61,11 +62,29 @@ fn an_api_job_persists_and_loads_after_a_restart() {
     let paths = test_paths("persist");
     let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
     let handle = jobs.start_api(job_spec(JobOwner::Plugin("demo".into()), true));
-    assert!(job_file(&paths, &handle.id).exists());
+    assert!(index_file(&paths).exists());
+    assert!(!result_file(&paths, &handle.id).exists());
     jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"n": 1}))));
+    assert!(result_file(&paths, &handle.id).exists());
     let done = jobs
         .get(&JobOwner::Plugin("demo".into()), &handle.id)
         .expect("completed");
+    let resident = jobs
+        .inner
+        .table
+        .lock()
+        .expect("table")
+        .jobs
+        .get(&handle.id)
+        .expect("job")
+        .view
+        .result
+        .is_some();
+    assert!(!resident, "持久化结果不能常驻内存");
+    assert!(jobs
+        .list(&JobOwner::Operator, None, None, 10)
+        .iter()
+        .all(|view| view.result.is_none()));
 
     let restarted = CallJobs::new(paths, Duration::from_secs(3600), 128);
     restarted.load();
@@ -74,6 +93,18 @@ fn an_api_job_persists_and_loads_after_a_restart() {
         .expect("loaded");
     assert_eq!(loaded.state, JobState::Completed);
     assert_eq!(loaded.result, done.result);
+    let resident = restarted
+        .inner
+        .table
+        .lock()
+        .expect("table")
+        .jobs
+        .get(&handle.id)
+        .expect("job")
+        .view
+        .result
+        .is_some();
+    assert!(!resident, "加载索引后结果仍应留在磁盘");
     assert!(restarted
         .get(&JobOwner::Plugin("other".into()), &handle.id)
         .is_err());
@@ -212,13 +243,15 @@ fn ttl_and_per_owner_capacity_bound_retained_jobs() {
     assert!(jobs.get(&JobOwner::Plugin("a".into()), &ids[0]).is_err());
     assert!(jobs.get(&JobOwner::Plugin("a".into()), &ids[1]).is_ok());
     assert!(jobs.get(&JobOwner::Plugin("a".into()), &ids[2]).is_ok());
-    assert!(!job_file(&paths, &ids[0]).exists());
+    assert!(!index_has(&paths, &ids[0]));
+    assert!(!result_file(&paths, &ids[0]).exists());
     // TTL 到期后其余也清掉。
     std::thread::sleep(Duration::from_millis(80));
     jobs.tick();
     assert!(jobs.get(&JobOwner::Plugin("a".into()), &ids[1]).is_err());
     assert!(jobs.get(&JobOwner::Plugin("a".into()), &ids[2]).is_err());
-    assert!(!job_file(&paths, &ids[1]).exists());
+    assert!(!index_has(&paths, &ids[1]));
+    assert!(!result_file(&paths, &ids[1]).exists());
 }
 
 #[test]
@@ -245,7 +278,8 @@ fn sync_temp_jobs_never_evict_persisted_jobs() {
         .get(&JobOwner::Plugin("a".into()), &persistent.id)
         .expect("the persisted job survives sync churn");
     assert_eq!(view.state, JobState::Completed);
-    assert!(job_file(&paths, &persistent.id).exists());
+    assert!(index_has(&paths, &persistent.id));
+    assert!(result_file(&paths, &persistent.id).exists());
 }
 
 #[test]
@@ -418,25 +452,207 @@ fn an_internal_job_owner_can_wait_get_and_cancel_by_id() {
 }
 
 #[test]
-fn an_internal_job_round_trips_through_persistence() {
-    let paths = test_paths("internal-persist");
+fn internal_jobs_never_persist_and_results_are_taken_once() {
+    let paths = test_paths("internal-no-persist");
     let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
     let owner = JobOwner::Plugin("agent".into());
-    let completed = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
-    jobs.track(&completed.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
-    let running = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+    let handle = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+    assert!(!index_file(&paths).exists());
+    assert!(!result_file(&paths, &handle.id).exists());
+    jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
+    assert!(!index_file(&paths).exists());
+    assert!(!result_file(&paths, &handle.id).exists());
+
+    let (tx, rx) = mpsc::channel();
+    jobs.wait(
+        &owner,
+        &handle.id,
+        Some(0),
+        None,
+        Box::new(move |view| {
+            let _ = tx.send(view);
+        }),
+    )
+    .expect("wait");
+    let waited = rx.recv_timeout(Duration::from_secs(1)).expect("view");
+    assert_eq!(waited.result, Some(serde_json::json!({"ok": true})));
+    assert!(jobs.get(&owner, &handle.id).expect("get").result.is_none());
+    let operator = jobs.list(&JobOwner::Operator, None, None, 10);
+    let listed = operator
+        .iter()
+        .find(|view| view.id == handle.id)
+        .expect("operator sees internal metadata");
+    assert!(listed.result.is_none());
+
+    let restarted = CallJobs::new(paths, Duration::from_secs(3600), 128);
+    restarted.load();
+    assert!(restarted.get(&owner, &handle.id).is_err());
+}
+
+#[test]
+fn an_unread_internal_result_expires_after_the_grace_window() {
+    let jobs = CallJobs::new(test_paths("internal-grace"), Duration::from_secs(3600), 128);
+    let owner = JobOwner::Plugin("agent".into());
+    let handle = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+    jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
+    assert!(jobs.get(&owner, &handle.id).expect("job").result.is_some());
+    {
+        let mut table = jobs.inner.table.lock().expect("table");
+        table
+            .jobs
+            .get_mut(&handle.id)
+            .expect("record")
+            .view
+            .finished_at_ms = Some(super::wall_ms().saturating_sub(INTERNAL_RESULT_GRACE_MS + 1));
+    }
+    jobs.tick();
+    let after = jobs.get(&owner, &handle.id).expect("metadata remains");
+    assert!(after.result.is_none());
+}
+
+#[test]
+fn a_missing_persisted_result_is_an_error_and_wait_reports_unavailable() {
+    let paths = test_paths("missing-result");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    let owner = JobOwner::Plugin("agent".into());
+    let handle = jobs.start_api(job_spec(owner.clone(), true));
+    jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
+    std::fs::remove_file(result_file(&paths, &handle.id)).expect("remove result");
+    assert!(jobs.get(&owner, &handle.id).is_err());
+    let error = jobs
+        .wait(&owner, &handle.id, Some(0), None, Box::new(|_| {}))
+        .expect_err("wait must report the missing result");
+    assert!(matches!(error, WaitError::Unavailable(_)));
+    assert_eq!(jobs.list(&JobOwner::Operator, None, None, 10).len(), 1);
+}
+
+#[test]
+fn result_bytes_cap_evicts_the_oldest_completed_persisted_job() {
+    let paths = test_paths("result-bytes");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128)
+        .with_result_bytes_per_owner(13);
+    let owner = JobOwner::Plugin("a".into());
+    let first = jobs.start_api(job_spec(owner.clone(), true));
+    jobs.track(&first.id)(Ok(Reply::Value(serde_json::json!("1234567890"))));
+    std::thread::sleep(Duration::from_millis(2));
+    let second = jobs.start_api(job_spec(owner.clone(), true));
+    jobs.track(&second.id)(Ok(Reply::Value(serde_json::json!("1234567890"))));
+    assert!(jobs.get(&owner, &first.id).is_err());
+    assert!(jobs.get(&owner, &second.id).is_ok());
+    assert!(!index_has(&paths, &first.id));
+    assert!(!result_file(&paths, &first.id).exists());
+    assert!(index_has(&paths, &second.id));
+}
+
+#[test]
+fn startup_drops_legacy_inline_records_and_orphan_results() {
+    let paths = test_paths("legacy");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    drop(jobs);
+    let legacy_id = "job-legacy";
+    let legacy = legacy_file(&paths, legacy_id);
+    std::fs::write(
+        &legacy,
+        br#"{"id":"job-legacy","state":"completed","service":"mcp","capability":"tools","owner":"plugin:agent","timeout_ms":1,"created_at_ms":1,"finished_at_ms":2,"result":{"tools":[]}}"#,
+    )
+    .expect("legacy record");
+    let orphan_id = "job-orphan";
+    std::fs::write(result_file(&paths, orphan_id), b"{}").expect("orphan result");
+
+    let restarted = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    restarted.load();
+    assert!(!legacy.exists());
+    assert!(!result_file(&paths, orphan_id).exists());
+    assert!(restarted.get(&JobOwner::Operator, legacy_id).is_err());
+    assert!(restarted
+        .list(&JobOwner::Operator, None, None, 10)
+        .is_empty());
+}
+
+#[test]
+fn a_corrupt_index_is_dropped_and_orphan_results_are_cleaned() {
+    let paths = test_paths("corrupt-index");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    std::fs::write(index_file(&paths), b"{not json").expect("corrupt index");
+    std::fs::write(result_file(&paths, "job-orphan"), b"{}").expect("orphan result");
+    drop(jobs);
+    let restarted = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    restarted.load();
+    assert!(!index_file(&paths).exists());
+    assert!(!result_file(&paths, "job-orphan").exists());
+    assert!(restarted
+        .list(&JobOwner::Operator, None, None, 10)
+        .is_empty());
+    assert!(restarted.get(&JobOwner::Operator, "job-1").is_err());
+}
+
+#[test]
+fn repeated_internal_jobs_leave_no_job_files_or_resident_results() {
+    let paths = test_paths("internal-repeat");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    let owner = JobOwner::Plugin("agent".into());
+    for _ in 0..4 {
+        let handle = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+        jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"tools": [1, 2, 3]}))));
+        let (tx, rx) = mpsc::channel();
+        jobs.wait(
+            &owner,
+            &handle.id,
+            Some(0),
+            None,
+            Box::new(move |view| {
+                let _ = tx.send(view);
+            }),
+        )
+        .expect("wait");
+        let view = rx.recv_timeout(Duration::from_secs(1)).expect("view");
+        assert!(view.result.is_some());
+    }
+    assert!(!index_file(&paths).exists());
+    let resident = jobs
+        .inner
+        .table
+        .lock()
+        .expect("table")
+        .jobs
+        .values()
+        .any(|record| record.view.result.is_some());
+    assert!(!resident, "内部作业结果被取走后不能常驻");
+}
+
+#[test]
+fn an_internal_job_with_a_blobbed_result_writes_no_job_files() {
+    let paths = test_paths("internal-blob");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    let owner = JobOwner::Plugin("agent".into());
+    let handle = jobs.start_api(internal_job_spec(owner.clone(), true, "prefetch"));
+    let big = "x".repeat(crate::wire::message::ipc::CALL_FRAME_MAX);
+    jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"data": big}))));
+    assert!(!index_file(&paths).exists());
+    assert!(!result_file(&paths, &handle.id).exists());
+    let view = jobs.get(&owner, &handle.id).expect("job");
+    assert!(view.result.expect("result").get("$blob").is_some());
+}
+
+#[test]
+fn a_result_write_failure_keeps_the_result_for_the_current_process() {
+    let paths = test_paths("result-write-failure");
+    let jobs = CallJobs::new(paths.clone(), Duration::from_secs(3600), 128);
+    let owner = JobOwner::Plugin("agent".into());
+    let handle = jobs.start_api(job_spec(owner.clone(), true));
+    std::fs::create_dir_all(result_file(&paths, &handle.id)).expect("block result path");
+    jobs.track(&handle.id)(Ok(Reply::Value(serde_json::json!({"ok": true}))));
+    let view = jobs
+        .get(&owner, &handle.id)
+        .expect("current process keeps result");
+    assert_eq!(view.state, JobState::Completed);
+    assert_eq!(view.result, Some(serde_json::json!({"ok": true})));
+    assert!(index_has(&paths, &handle.id));
     drop(jobs);
 
     let restarted = CallJobs::new(paths, Duration::from_secs(3600), 128);
     restarted.load();
-    let loaded = restarted.get(&owner, &completed.id).expect("completed");
-    assert_eq!(loaded.state, JobState::Completed);
-    assert_eq!(loaded.purpose.as_deref(), Some("prefetch"));
-    assert!(restarted.list(&owner, None, None, 10).is_empty());
-    assert_eq!(restarted.list(&JobOwner::Operator, None, None, 10).len(), 2);
-    let interrupted = restarted.get(&owner, &running.id).expect("running");
-    assert_eq!(interrupted.state, JobState::Interrupted);
-    assert_eq!(interrupted.purpose.as_deref(), Some("prefetch"));
+    assert!(restarted.get(&owner, &handle.id).is_err());
 }
 
 #[test]

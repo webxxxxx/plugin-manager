@@ -214,6 +214,14 @@ _Avoid_: 请求、request（那是协议层的报文）
 宿主内核跟踪的一次能力调用执行：拥有 id、owner、状态、等待预算、执行预算、取消以及结果或失败。同步调用只是「提交并等待」一个调用作业；等待窗口返回 running 后它继续存在，直到完成、执行预算到期或显式取消。见 [ADR-0070](docs/adr/0070-call-jobs-and-wait-budget.md)。
 _Avoid_: 后台任务（Agent UI / `jobs` 工具文案里的展示叫法，不是领域术语）、任务、job
 
+**内部作业（Internal job）**:
+宿主或插件为一次中间调用创建、不对模型暴露的调用作业；不跨 daemon 重启保留，结果保留到第一次 `job_wait` 或终态后 30 秒。
+_Avoid_: 预取任务、后台任务
+
+**持久化作业（Persisted job）**:
+记录写入磁盘、跨 daemon 重启仍可按 id 查询结果的调用作业；与只存在于内存的临时调用作业相对。
+_Avoid_: 常驻作业、后台任务
+
 **等待预算（Wait budget）**:
 调用方在一次调用上愿意等待的时间。到期时，没有 handle 的同步调用得到 Timeout 并终止工作；通过 job API 提交的调用得到 running 与 job id，工作继续执行。
 _Avoid_: 超时、执行预算

@@ -139,8 +139,8 @@ fn delay_ms(delay: Duration) -> u64 {
 }
 
 /// 作业视图：`job_start` / `job_wait` / `job_get` / `job_cancel` 的返回值，
-/// 也是持久化记录的主体。`result` 是能力值（大结果走 `$blob`），失败保留
-/// [`JobFailure`]。
+/// 也是持久化索引中元数据记录的主体（索引不存 `result`，结果按 id 旁挂）。
+/// `result` 是能力值（大结果走 `$blob`），失败保留 [`JobFailure`]。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobView {
     pub id: String,

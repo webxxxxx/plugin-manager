@@ -46,7 +46,8 @@ impl JobCaller {
 }
 
 /// 作业命令的回复通道：控制通道的 JSON-RPC 回复与 `svcd.call` 的帧回复共用
-/// 同一套状态/投影与错误码规则（未知作业 `-32602`；等待表满 `-32000 busy`）。
+/// 同一套状态/投影与错误码规则（未知作业 `-32602`；等待表满 `-32000 busy`；
+/// 持久化结果不可读 `-32000`）。
 #[derive(Clone)]
 pub(crate) enum JobReplyTarget {
     Control {
@@ -85,15 +86,20 @@ impl JobReplyTarget {
     }
 
     fn send_error(&self, error: ProblemError) {
+        let code = if matches!(&error.problem, Problem::Internal) {
+            -32000
+        } else {
+            -32602
+        };
         match self {
             JobReplyTarget::Control { call, id, reply } => {
-                let response = problem_response(id.clone(), -32602, error);
+                let response = problem_response(id.clone(), code, error);
                 reply.send(rpc::to_line(&stamp_call(response, *call)));
             }
             JobReplyTarget::Bridge { request, .. } => {
                 self.send_line(rpc::to_line(&rpc::err(
                     Some(json!(request)),
-                    -32602,
+                    code,
                     error.detail(),
                 )));
             }
@@ -165,6 +171,9 @@ impl Daemon {
                     Err(WaitError::Busy) => {
                         reply.send_busy("busy: too many job waits are in flight; retry");
                     }
+                    Err(WaitError::Unavailable(error)) => {
+                        reply.send_error(error);
+                    }
                 }
             }
             JobCommand::Get { id } => {
@@ -211,7 +220,7 @@ impl Daemon {
         }
     }
 
-    /// 提交一个通过 job API 提交的调用作业（落盘、owner 隔离）。
+    /// 提交一个通过 job API 提交的调用作业（非内部落盘、owner 隔离）。
     pub(crate) fn start_job(
         &mut self,
         service_id: &str,

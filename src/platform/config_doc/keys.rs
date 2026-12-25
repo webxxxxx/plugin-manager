@@ -445,6 +445,17 @@ pub const CONF_KEYS: &[ConfKey] = &[
         needs_restart: true,
     },
     ConfKey {
+        key: "job_result_bytes_per_owner",
+        label: "每 owner 作业结果上限",
+        group: Group::Lifecycle,
+        kind: Kind::Bytes,
+        default: "64 MiB",
+        doc: "每个 owner 的持久化调用作业结果文件总字节上限；超过时按完成时间先淘汰最旧作业的结果与元数据。内部作业不落盘，不占这个额度。",
+        recommend: "默认 64 MiB；需要保留更大结果时调大。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
         key: "default_timeout",
         label: "默认调用预算",
         group: Group::Network,

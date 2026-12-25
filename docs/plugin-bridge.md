@@ -104,6 +104,10 @@ allowlist 配置；能调什么由「你是谁」决定。
   `tools/call` 契约。
   `job_start` 可选 `purpose`（非空字符串）标记内部作业；内部作业不出现在插件/flow 的
   `job_list` 里，operator 可见，owner 仍可按 id `job_get` / `job_wait` / `job_cancel`。
+  内部作业不写 `run/jobs` 作业文件，结果保留到第一次 `job_wait` 取走或终态后 30 秒；
+  超过控制帧上限的结果仍按统一规则走临时 blob。普通持久化作业的
+  结果只在 `job_get` / `job_wait` 时按需从磁盘读取，`job_list` 只返回元数据摘要；
+  结果文件不可读时 `job_get` / `job_wait` 返回 `-32000`。
 - 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
   `changelog` / `refresh` / `download` / `download_status` / `download_cancel`
   逐个转给 `store` core；控制台不走桥，走宿主的 `POST /api/v1/call`。
