@@ -16,6 +16,7 @@ use crate::platform::clock::Clock;
 use crate::platform::config::Config;
 use crate::platform::paths::Paths;
 
+use super::install_bridge::{cleanup_runtime, SyncHooks};
 use super::Daemon;
 
 /// The one install log line. Only two facts vary between the direct and staged
@@ -94,6 +95,7 @@ impl Daemon {
         still_running: bool,
         was_running: bool,
         defer_start: bool,
+        prestarted: bool,
         clock: &Clock,
     ) -> Result<(Status, Option<crate::supervise::ops::lifecycle::StartPlan>), ProblemError> {
         let enabled = service.enabled;
@@ -102,14 +104,32 @@ impl Daemon {
         // start even when it lands as a core (#624/#919). Asking anyway turns
         // every install into a "could not start it again" warning.
         let tool_only = service.is_tool_only();
-        self.host.install(service, still_running)?;
+        if prestarted {
+            // Refresh the committed definition (notably its real `enabled`
+            // switch) without rebuilding the slot the bridge started.
+            self.host.install(service.clone(), true)?;
+        } else {
+            self.host.install(service, still_running)?;
+        }
         // A system component has no start/stop surface: a fresh install must
         // start it or the settings row would show "stopped" and every
         // `mcp.*` call would fail. A plugin keeps the old rule — only a
         // service that was running before the upgrade is restarted, so an
         // operator-stopped plugin stays stopped.
         let should_start = !tool_only && !still_running && (was_running || (core && enabled));
-        if !defer_start && should_start {
+        if prestarted {
+            // The post-install runtime was started only so actions could see
+            // the service. A package that would normally land stopped must not
+            // be left running because of an install hook.
+            if !should_start && self.host.is_running(id) {
+                if let Err(error) = self.host.stop_service(id, clock) {
+                    warn!(
+                        "call={} plugin {}: installed, but could not stop its temporary runtime: {}",
+                        call, id, error
+                    );
+                }
+            }
+        } else if !defer_start && should_start {
             self.restart_after_install(call, id, clock);
         }
         self.bump_catalog();
@@ -123,7 +143,7 @@ impl Daemon {
         let status = self.host.status_for_id(id, clock.now()).ok_or_else(|| {
             ProblemError::new(Problem::UnknownPlugin, format!("unknown plugin: {}", id))
         })?;
-        let plan = if defer_start && should_start {
+        let plan = if !prestarted && defer_start && should_start {
             match self.host.start_service_begin(id, clock) {
                 Ok(plan) => Some(plan),
                 Err(error) => {
@@ -278,20 +298,17 @@ impl Daemon {
         self.reject_core_service(crate::manage::Domain::Core, &id, Some(&name))?;
 
         let was_running = self.host.is_running(&id);
-        if was_running && install.strategy == Strategy::Replace {
+        let has_post_install = core.manifest.has_post_install();
+        if was_running && (install.strategy == Strategy::Replace || has_post_install) {
             self.host.stop_service(&id, clock)?;
         }
         let still_running = self.host.is_running(&id);
-        let mut poll = self.host.hook_pump();
-        let service = {
-            let mut hooks = crate::supervise::ops::hook::Runner::new(
-                &self.config.paths,
-                &self.config.limits,
-                &mut poll,
-            );
+        let config = self.config.clone();
+        let mut hooks = SyncHooks::new(self, clock);
+        let installed = {
             plugin::install_package(
-                &self.config.paths,
-                &self.config.limits,
+                &config.paths,
+                &config.limits,
                 &core,
                 install.strategy,
                 install.allow_hooks,
@@ -300,7 +317,18 @@ impl Daemon {
                 crate::manage::Domain::Core,
                 &mut hooks,
             )
-            .map_err(crate::manage::InstallFailure::into_problem)?
+            .map_err(crate::manage::InstallFailure::into_problem)
+        };
+        let runtime = hooks.into_runtime();
+        let service = match installed {
+            Ok(service) => service,
+            Err(error) => {
+                if let Some(mut runtime) = runtime {
+                    cleanup_runtime(&mut self.host, &mut runtime, clock);
+                    self.bump_catalog();
+                }
+                return Err(error);
+            }
         };
         // The staged tree was the transfer buffer: the core writer copied what
         // it needs, so it goes away once the commit succeeded. A failed commit
@@ -315,6 +343,7 @@ impl Daemon {
             still_running,
             was_running,
             false,
+            runtime.is_some(),
             clock,
         )
         .map(|(status, _)| status)
@@ -348,28 +377,36 @@ impl Daemon {
         // Read before the stop: a replace install has to put a running plugin
         // back on its feet once the files are swapped (#477).
         let was_running = self.host.is_running(&id);
-        if was_running && install.strategy == Strategy::Replace {
+        let has_post_install = staged.manifest.has_post_install();
+        if was_running && (install.strategy == Strategy::Replace || has_post_install) {
             self.host.stop_service(&id, clock)?;
         }
         let still_running = self.host.is_running(&id);
-        let mut poll = self.host.hook_pump();
-        let service = {
-            let mut hooks = crate::supervise::ops::hook::Runner::new(
-                &self.config.paths,
-                &self.config.limits,
-                &mut poll,
-            );
+        let config = self.config.clone();
+        let mut hooks = SyncHooks::new(self, clock);
+        let installed = {
             plugin::install_staged_with(
-                &self.config.paths,
-                &self.config.limits,
+                &config.paths,
+                &config.limits,
                 staged,
                 install.strategy,
                 install.allow_hooks,
                 host_interpreter,
                 &mut hooks,
                 Some(downloader),
-                self.config.settings.allow_insecure_install,
-            )?
+                config.settings.allow_insecure_install,
+            )
+        };
+        let runtime = hooks.into_runtime();
+        let service = match installed {
+            Ok(service) => service,
+            Err(error) => {
+                if let Some(mut runtime) = runtime {
+                    cleanup_runtime(&mut self.host, &mut runtime, clock);
+                    self.bump_catalog();
+                }
+                return Err(error);
+            }
         };
         #[cfg(feature = "flow")]
         self.clear_flows_after_removal(&stale_flows);
@@ -382,6 +419,7 @@ impl Daemon {
             still_running,
             was_running,
             false,
+            runtime.is_some(),
             clock,
         )
         .map(|(status, _)| status)

@@ -1910,6 +1910,132 @@ fn package_with_hooks(
     tar
 }
 
+/// A tool-only package whose one capability is a declarative post-install
+/// call. `failing = true` makes the capability exit non-zero so the install
+/// transaction must roll back the package files.
+fn package_with_post_install_call(
+    key: &SigningKey,
+    version: &str,
+    failing: bool,
+) -> Vec<u8> {
+    let (exec_name, exec_data) = platform_exec();
+    let exec_path = format!("payload/bin/{exec_name}");
+    let extension = if cfg!(windows) { "cmd" } else { "sh" };
+    let hook_path = format!("hooks/post-install-call.{extension}");
+    let hook_data: Vec<u8> = if cfg!(windows) {
+        if failing {
+            b"@echo off\r\nexit /b 3\r\n".to_vec()
+        } else {
+            b"@echo off\r\necho {\"ok\":true}>\"%SVCD_TEMP_DIR%\\post-install-call.txt\"\r\necho {\"ok\":true}\r\n".to_vec()
+        }
+    } else if failing {
+        b"#!/bin/sh\nexit 3\n".to_vec()
+    } else {
+        b"#!/bin/sh\nprintf '{\"ok\":true}' > \"$SVCD_TEMP_DIR/post-install-call.txt\"\nprintf '{\"ok\":true}'\n".to_vec()
+    };
+    let interpreter = if cfg!(windows) {
+        json!({"name": "cmd", "args": ["/C"]})
+    } else {
+        json!({"name": "sh"})
+    };
+    let files = vec![
+        (
+            exec_path.clone(),
+            exec_data.clone(),
+            0o755,
+        ),
+        (hook_path.clone(), hook_data.clone(), 0o755),
+    ];
+    let entries: Vec<Value> = files
+        .iter()
+        .map(|(path, data, mode)| {
+            json!({
+                "path": path,
+                "size": data.len(),
+                "sha256": hex_sha256(data),
+                "mode": mode
+            })
+        })
+        .collect();
+    let manifest = json!({
+        "schema": 1,
+        "id": "caller",
+        "name": "caller",
+        "version": version,
+        "desc": "post-install call test plugin",
+        "platform": target(),
+        "protocol": 1,
+        "modes": ["tool"],
+        "exec": {"path": exec_path, "args": [], "ready": "exec"},
+        "interpreter": interpreter,
+        "capabilities": [{
+            "name": "ping",
+            "desc": "post-install ping",
+            "inputSchema": {"type": "object"},
+            "hook": {"path": hook_path, "timeout": 10}
+        }],
+        "hooks": {"postInstall": [{
+            "call": "ping",
+            "arguments": {"source": "post-install"}
+        }]},
+        "files": entries
+    });
+    package_with_manifest(
+        key,
+        &manifest,
+        &[
+            (exec_path.as_str(), exec_data.as_slice(), 0o755),
+            (hook_path.as_str(), hook_data.as_slice(), 0o755),
+        ],
+    )
+}
+
+#[test]
+fn post_install_call_runs_without_hooks_opt_in() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[22u8; 32]);
+    sandbox.write_key(&key);
+    let package = sandbox.write_package(
+        "caller-1.0.0.spk",
+        &package_with_post_install_call(&key, "1.0.0", false),
+    );
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+
+    let installed = sandbox.run_plugin(&["install", package.to_str().expect("package")]);
+    assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+    assert!(
+        fs::read_to_string(sandbox.data.join("temp").join("post-install-call.txt")).is_ok(),
+        "the post-install call must have run the capability hook (daemon: {}; hooks: {})",
+        sandbox.daemon_log(),
+        fs::read_to_string(sandbox.logs.join("caller-hooks.log")).unwrap_or_default()
+    );
+}
+
+#[test]
+fn post_install_call_failure_rolls_back_package_files() {
+    let mut sandbox = Sandbox::new();
+    let key = SigningKey::from_bytes(&[23u8; 32]);
+    sandbox.write_key(&key);
+    let package = sandbox.write_package(
+        "caller-1.0.0.spk",
+        &package_with_post_install_call(&key, "1.0.0", true),
+    );
+    sandbox.start_daemon();
+    sandbox.wait_for_daemon();
+
+    let installed = sandbox.run_plugin(&["install", package.to_str().expect("package")]);
+    assert!(
+        !installed.status.success(),
+        "a failing post-install call must fail the install"
+    );
+    let plugin = sandbox.data.join("plugins").join("caller");
+    assert!(
+        !plugin.join("current").exists() && !plugin.join("1.0.0").exists(),
+        "the failed install must roll back the version tree and pointer"
+    );
+}
+
 fn read_marker(sandbox: &Sandbox, name: &str) -> String {
     fs::read_to_string(sandbox.data.join(name)).unwrap_or_else(|error| {
         panic!(

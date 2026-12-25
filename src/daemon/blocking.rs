@@ -30,6 +30,7 @@ use crate::supervise::ops::slot::HookTask;
 use crate::wire::control::channel::Reply;
 use crate::wire::message::rpc;
 
+use super::install_bridge::BridgeWorker;
 use super::pending::{Completion, VerifiedInstall};
 
 /// 队列上限。和 server 的阻塞池同一个数量级：背压要能被调用方看见，而不是
@@ -420,6 +421,7 @@ pub(super) enum HostTask {
         install: crate::face::control::Install,
         verified: VerifiedInstall,
         still_running: bool,
+        bridge: BridgeWorker,
     },
     UninstallRemove {
         call: CallId,
@@ -483,9 +485,10 @@ fn run_host(task: HostTask, completions: &Mutex<SyncSender<Completion>>) {
             install,
             verified,
             still_running,
+            bridge,
         } => {
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                commit_install(&config, &install, verified, still_running)
+                commit_install(&config, &install, verified, still_running, bridge)
             }))
             .unwrap_or_else(|_| Err(Problem::Internal.error("the install commit job panicked")));
             send_completion(completions, Completion::InstallCommitted { call, outcome });
@@ -532,6 +535,7 @@ fn commit_install(
     install: &crate::face::control::Install,
     verified: VerifiedInstall,
     still_running: bool,
+    mut bridge: BridgeWorker,
 ) -> Result<crate::kernel::registry::Service, ProblemError> {
     let paths = &config.paths;
     let limits = &config.limits;
@@ -542,8 +546,7 @@ fn commit_install(
         Some(root) if verified.domain == install.domain => Some(std::path::Path::new(root)),
         _ => None,
     };
-    let mut poll = || {};
-    let mut hooks = crate::supervise::ops::hook::Runner::new(paths, limits, &mut poll);
+    let mut hooks = super::install_bridge::BridgeHooks::new(&mut bridge, paths, limits);
     let mut downloader = crate::manage::ops::component::store::StoreComponentDownloader::new(
         config,
         crate::selfinstall::upgrade::STORE_ID,

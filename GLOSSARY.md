@@ -471,6 +471,18 @@ _Avoid_: 自启、enabled、看护策略
 spawn 达到 Ready 之后、服务报 `Running` 之前跑一次的生命周期动作（`lifecycle.started`）：必须退出，非零或超时即本次启动失败；每次 spawn（`svc start`、`svc restart`、崩溃重试）都重跑，所以必须幂等。它补的是 `start`（spawn 之前）与 `stop`（进程消失之后）之间的空窗口——网关类插件用它「等端口 → 装 nat 规则」，因此不再需要看护 shell。
 _Avoid_: 启动后脚本、ready 钩子、ExecStartPost
 
+**安装后动作（Post-install action）**:
+安装或升级事务内、目标服务与组件实例可用之后按顺序执行的动作；`hooks.postInstall` 可以是单个脚本字符串或有序动作数组，元素只能是脚本动作或声明式能力调用。遇到第一个失败即停止并触发安装事务回滚；能力产生的数据副作用不回滚，动作必须幂等。见 [ADR-0073](docs/adr/0073-install-time-post-install-actions.md)。
+_Avoid_: 安装脚本（那是整个安装计划）、生命周期 afterInstall、启动钩子（那是 started 钩子）
+
+**安装后脚本（Post-install script）**:
+`hooks.postInstall` 的脚本动作（原字符串形式等价于一个脚本动作），是包内可执行文件，受 `allow_hooks` 约束；在安装事务中与服务临时可用的同一时机执行，而不是页面加载时。见 [ADR-0073](docs/adr/0073-install-time-post-install-actions.md)。
+_Avoid_: 应用初始化脚本（页面注入的旧兼容路径）、postInstall 钩子（会与能力调用混淆）
+
+**安装后调用（Post-install call）**:
+`hooks.postInstall` 的声明式动作 `{call, arguments}`：调用本次安装服务自己声明的能力（复合应用写 `<dep>.<cap>`），不需要 `allow_hooks`，不能调用其他插件或 `svcd.*`；宿主在调用前按服务契约校验。见 [ADR-0073](docs/adr/0073-install-time-post-install-actions.md)。
+_Avoid_: 能力 hook（那是单次能力调用的进程载体）、跨插件调用、安装后脚本
+
 **停止原因（Stop reason）**:
 `stop` 动作拿到的 `SVCD_STOP_REASON`：`stop`（显式停 / restart 的停止半程）、`shutdown`（daemon 整体退出）、`crash`（进程非正常结束，含启动期崩溃）、`exit`（正常结束且不重启）、`start-failed`（start/started 动作失败或 spawn 失败）。原因由触发事件决定，不靠推断状态；`SVCD_LAST_EXIT` 只在 `crash` / `exit` 时是退出码，其余为 `none`。一个钩子按原因分支，替代「每个状态一个回调」。
 _Avoid_: 退出原因、失败原因

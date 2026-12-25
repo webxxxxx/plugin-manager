@@ -170,17 +170,18 @@ pub(crate) fn check_hook_shebangs(
             manifest
                 .hooks
                 .as_ref()
-                .and_then(|hooks| hooks.post_install.as_deref()),
+                .map(|hooks| hooks.post_install_scripts()),
         ),
         (
             "preRemove",
             manifest
                 .hooks
                 .as_ref()
-                .and_then(|hooks| hooks.pre_remove.as_deref()),
+                .map(|hooks| hooks.pre_remove.iter().cloned().collect()),
         ),
     ] {
-        let Some(path) = path else { continue };
+        let Some(paths) = path else { continue };
+        for path in paths {
         let Some(file) = files.iter().find(|file| file.path == path) else {
             continue;
         };
@@ -194,6 +195,7 @@ pub(crate) fn check_hook_shebangs(
                 "{} must use LF line endings (the CRLF shebang fails to spawn): {}",
                 name, path
             )));
+        }
         }
     }
     Ok(())

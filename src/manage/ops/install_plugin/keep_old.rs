@@ -38,7 +38,7 @@ pub(super) fn install_keep_old(
         enabled,
         interpreter,
     )?;
-    run_post_install(package, id, &version_dir, hooks)?;
+    run_post_install(package, id, &version_dir, &service, hooks)?;
     write_marker(
         &version_dir,
         &package.manifest,
@@ -63,7 +63,7 @@ pub(super) fn install_keep_old_staged(
     let (version_dir, enabled) = commit_staged(staged, plugin_dir, was_installed)?;
     copy_config_staged(&manifest, plugin_dir, &version_dir)?;
     let service = installed_service(paths, limits, &version_dir, &manifest, enabled, interpreter)?;
-    run_post_install_manifest(&manifest, id, &version_dir, hooks)?;
+    run_post_install_manifest(&manifest, id, &version_dir, &service, hooks)?;
     write_marker(&version_dir, &manifest, archive_sha.as_deref())?;
     Ok(service)
 }

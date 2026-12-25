@@ -47,6 +47,7 @@ impl Daemon {
     pub(super) fn event_loop(&mut self, clock: &Clock) {
         loop {
             self.drain_completions(clock);
+            self.drain_install_bridges(clock);
             self.advance_lifecycles(clock);
             self.watchdog.beat(watchdog::Phase::Drain);
             let disconnected = self.drain(clock);
@@ -133,6 +134,17 @@ impl Daemon {
                     &self.config.paths,
                     std::path::Path::new(&state.install.path),
                 );
+            }
+        }
+        // Unblock install workers still waiting for a post-install action:
+        // the event loop is about to stop servicing the bridge.
+        for (_, mut session) in std::mem::take(&mut self.install_bridges) {
+            let _ = session
+                .host
+                .replies
+                .send(Err(Problem::Internal.error("daemon is shutting down")));
+            if let Some(mut runtime) = session.runtime.take() {
+                super::install_bridge::cleanup_runtime(&mut self.host, &mut runtime, clock);
             }
         }
         #[cfg(feature = "flow")]
@@ -335,6 +347,9 @@ impl Daemon {
             );
             entry.reply.send(rpc::to_line(&stamp_call(response, call)));
             if let pending::Command::Install(state) = &entry.command {
+                if let Some(mut session) = self.install_bridges.remove(&call) {
+                    self.cleanup_install_bridge(&mut session, clock);
+                }
                 super::plugins::cleanup_temp_payload(
                     &self.config.paths,
                     std::path::Path::new(&state.install.path),

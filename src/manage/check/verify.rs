@@ -557,8 +557,59 @@ mod tests {
                 .manifest
                 .hooks
                 .as_ref()
-                .and_then(|hooks| hooks.post_install.as_deref()),
+                .and_then(|hooks| hooks.post_install_scripts().first().cloned())
+                .as_deref(),
             Some(path.as_str())
+        );
+    }
+
+    #[test]
+    fn post_install_calls_are_checked_against_the_capability_surface() {
+        let data = native_payload();
+        let base = |hooks: serde_json::Value| {
+            json!({
+                "schema": 1,
+                "id": "demo",
+                "name": "demo",
+                "version": "1.0.0",
+                "desc": "demo",
+                "platform": crate::platform::target(),
+                "protocol": 1,
+                "exec": {"path": "payload/bin/demo"},
+                "capabilities": [{
+                    "name": "ping",
+                    "desc": "ping",
+                    "inputSchema": {"type": "object"}
+                }],
+                "hooks": hooks,
+                "files": [{
+                    "path": "payload/bin/demo",
+                    "size": data.len(),
+                    "sha256": hex_sha256(&data),
+                    "mode": 0o755
+                }]
+            })
+        };
+
+        let missing = parse_and_validate(base(json!({
+            "postInstall": [{"call": "missing"}]
+        })))
+        .expect_err("undeclared call");
+        assert!(missing.detail().contains("not declared"), "{missing}");
+
+        let svc = parse_and_validate(base(json!({
+            "postInstall": [{"call": "svc.version"}]
+        })))
+        .expect_err("svc call");
+        assert!(svc.detail().contains("svc.*"), "{svc}");
+
+        let own = parse_and_validate(base(json!({
+            "postInstall": [{"call": "ping", "arguments": {}}]
+        })))
+        .expect("own capability");
+        assert!(
+            !crate::manage::declares_hooks(&own),
+            "declarative calls do not require the allow_hooks opt-in"
         );
     }
 

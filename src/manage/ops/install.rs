@@ -505,18 +505,11 @@ pub fn validate_staged_payload(manifest: &Manifest, root: &Path) -> Result<(), P
     #[cfg(unix)]
     {
         let mut hooks = Vec::new();
-        for path in [
-            manifest
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.post_install.as_deref()),
-            manifest
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.pre_remove.as_deref()),
-        ]
-        .into_iter()
-        .flatten()
+        for path in manifest
+            .hooks
+            .as_ref()
+            .map(|hooks| hooks.script_paths())
+            .unwrap_or_default()
         {
             let data = fs::read(root.join(path)).map_err(|error| {
                 Problem::Internal.error(format!("read hook {}: {}", path, error))

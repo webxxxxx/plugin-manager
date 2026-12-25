@@ -54,6 +54,7 @@ mod flow_api;
 mod flow_runtime;
 #[cfg(feature = "flow")]
 mod flow_targets;
+mod install_bridge;
 mod job_api;
 mod jobs;
 mod pending;
@@ -141,6 +142,8 @@ struct Daemon {
     /// 调用作业表（ADR-0070）：所有能力调用先落到这里；job API 提交的作业
     /// 落盘，同步调用只在内存。
     pub(crate) jobs: jobs::CallJobs,
+    /// In-flight installs whose post-install capability calls need the event loop.
+    pub(crate) install_bridges: BTreeMap<CallId, install_bridge::InstallBridgeSession>,
     /// 事件循环心跳与卡顿看门狗（#551）。
     pub(crate) watchdog: watchdog::Watchdog,
     /// 下一次允许发布控制台快照的 monotonic 毫秒；合并写入、不逐循环重建。
@@ -259,6 +262,7 @@ impl Daemon {
             blocking,
             pending,
             jobs,
+            install_bridges: BTreeMap::new(),
             watchdog,
             next_console_at: 0,
         }

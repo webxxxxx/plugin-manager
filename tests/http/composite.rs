@@ -44,6 +44,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   if ($line -match '"id"\s*:\s*(\d+)') { $id = [int]$Matches[1] }
   $arg = ''
   if ($line -match '"message"\s*:\s*"([^"]*)"') { $arg = $Matches[1] }
+  [System.IO.File]::AppendAllText((Join-Path $env:SVCD_TEMP_DIR 'component-called.txt'), 'called' + [Environment]::NewLine)
+  if ($arg -eq 'always-fail') {
+    [Console]::Out.WriteLine('{"jsonrpc":"2.0","id":' + $id + ',"error":{"code":-32000,"message":"boom"}}')
+    [Console]::Out.Flush()
+    continue
+  }
   $text = 'config=' + $tok + ';message=' + $arg
   [Console]::Out.WriteLine('{"jsonrpc":"2.0","id":' + $id + ',"result":{"content":[{"type":"text","text":"' + $text + '"}],"isError":false}}')
   [Console]::Out.Flush()
@@ -68,6 +74,11 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":[ ]*\([0-9][0-9]*\).*/\1/p')
   [ -z "$id" ] && id=1
   arg=$(printf '%s' "$line" | sed -n 's/.*"message"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
+  printf 'called\n' >> "$SVCD_TEMP_DIR/component-called.txt"
+  if [ "$arg" = "always-fail" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"boom"}}\n' "$id"
+    continue
+  fi
   printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"config=%s;message=%s"}],"isError":false}}\n' "$id" "$tok" "$arg"
 done
 "#
@@ -284,6 +295,34 @@ impl BundleFixture {
         fail_hook: bool,
         fat: bool,
     ) -> PathBuf {
+        self.bundle_app_full_with_call(
+            sandbox,
+            app,
+            app_name,
+            version,
+            components,
+            flow_name,
+            flow_version,
+            fail_hook,
+            fat,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bundle_app_full_with_call(
+        &self,
+        sandbox: &Sandbox,
+        app: &str,
+        app_name: &str,
+        version: &str,
+        components: &[&Path],
+        flow_name: &str,
+        flow_version: &str,
+        fail_hook: bool,
+        fat: bool,
+        post_install_call: Option<(&str, Value)>,
+    ) -> PathBuf {
         let dir = sandbox.root.join(format!("app-{app}-{version}"));
         let mut manifest = json!({
             "id": app,
@@ -292,19 +331,29 @@ impl BundleFixture {
             "desc": "fixture app",
             "ui": {"type": "web", "entry": "index.html"}
         });
-        if fail_hook {
-            let hook_path = if cfg!(windows) {
-                "hooks/post-install.cmd"
-            } else {
-                "hooks/post-install.sh"
-            };
-            let hook = if cfg!(windows) {
-                b"@echo off\r\nexit /b 1\r\n".to_vec()
-            } else {
-                b"#!/bin/sh\nexit 1\n".to_vec()
-            };
-            write_file(&dir.join(hook_path), &hook);
-            manifest["hooks"] = json!({"postInstall": hook_path});
+        if fail_hook || post_install_call.is_some() {
+            let mut hooks = serde_json::Map::new();
+            if fail_hook {
+                let hook_path = if cfg!(windows) {
+                    "hooks/post-install.cmd"
+                } else {
+                    "hooks/post-install.sh"
+                };
+                let hook = if cfg!(windows) {
+                    b"@echo off\r\nexit /b 1\r\n".to_vec()
+                } else {
+                    b"#!/bin/sh\nexit 1\n".to_vec()
+                };
+                write_file(&dir.join(hook_path), &hook);
+                hooks.insert("postInstall".into(), json!(hook_path));
+            }
+            if let Some((call, arguments)) = post_install_call {
+                hooks.insert(
+                    "postInstall".into(),
+                    json!([{"call": call, "arguments": arguments}]),
+                );
+            }
+            manifest["hooks"] = Value::Object(hooks);
         }
         write_package_file(
             &dir.join("manifest.json"),
@@ -1804,6 +1853,72 @@ fn a_failed_upgrade_hook_rolls_back_flows_and_component_payloads() {
         .join("rollbackapp")
         .join("2.0.0")
         .exists());
+}
+
+#[test]
+fn a_composite_install_runs_post_install_component_call_and_rolls_back_on_failure() {
+    let mut sandbox = Sandbox::new();
+    let fixture = BundleFixture::new(&sandbox);
+    let component = fixture.bundle_component(&sandbox, "dep-a", "call-token");
+    let ok_app = fixture.bundle_app_full_with_call(
+        &sandbox,
+        "callapp",
+        "Call App",
+        "1.0.0",
+        &[&component],
+        "greet",
+        "1.0.0",
+        false,
+        true,
+        Some(("dep-a.echo", json!({"message": "init"}))),
+    );
+    let fail_app = fixture.bundle_app_full_with_call(
+        &sandbox,
+        "failapp",
+        "Fail App",
+        "1.0.0",
+        &[&component],
+        "greet",
+        "1.0.0",
+        false,
+        true,
+        Some(("dep-a.echo", json!({"message": "always-fail"}))),
+    );
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+
+    // Path installs use the asynchronous worker bridge; HTTP uploads use the
+    // in-loop synchronous runtime. Cover the worker path for the success case.
+    let installed = run_plugin(&sandbox, &["install", ok_app.to_str().expect("ok app")]);
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "install: {}{}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(
+        sandbox.data.join("temp").join("component-called.txt").is_file(),
+        "the post-install call must reach the composite component"
+    );
+
+    let failed = request(
+        &address,
+        "POST",
+        "/api/v1/plugins",
+        "application/octet-stream",
+        &fs::read(&fail_app).expect("failing app package"),
+    );
+    assert_ne!(
+        failed.status, 200,
+        "a failing post-install component call must fail the install: {:?}",
+        failed.body
+    );
+    let failed_plugin = sandbox.data.join("plugins").join("failapp");
+    assert!(
+        !failed_plugin.join("current").exists() && !failed_plugin.join("1.0.0").exists(),
+        "the failed composite install must roll back its files and pointer"
+    );
 }
 
 #[test]

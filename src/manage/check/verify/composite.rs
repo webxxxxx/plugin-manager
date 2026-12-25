@@ -481,18 +481,11 @@ fn verify_component_payload(
     #[cfg(unix)]
     {
         let mut hooks: Vec<FileData> = Vec::new();
-        for path in [
-            nested
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.post_install.as_deref()),
-            nested
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.pre_remove.as_deref()),
-        ]
-        .into_iter()
-        .flatten()
+        for path in nested
+            .hooks
+            .as_ref()
+            .map(|hooks| hooks.script_paths())
+            .unwrap_or_default()
         {
             if let Some(file) = nested_files.get(path) {
                 hooks.push(FileData {

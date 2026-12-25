@@ -2,6 +2,10 @@
 
 use super::*;
 
+use crate::daemon::install_bridge::{
+    self, cleanup_runtime, prepare_runtime, BridgeReply, BridgeRequest, InstallBridgeSession,
+};
+
 impl Daemon {
     /// verify 完成：核心 id 检查、必要时停旧版本，然后把落盘交给池第二段。
     pub(crate) fn advance_install_verified(
@@ -59,7 +63,10 @@ impl Daemon {
         #[cfg(not(feature = "flow"))]
         let stale_flows = Vec::new();
         let was_running = self.host.is_running(&id);
-        if was_running && state.install.strategy == crate::manage::Strategy::Replace {
+        let has_post_install = verified.package.manifest.has_post_install();
+        if was_running
+            && (state.install.strategy == crate::manage::Strategy::Replace || has_post_install)
+        {
             if let Err(error) = self.host.stop_service(&id, clock) {
                 warn!("call={} install failed: {}", call, error.detail());
                 let response = problem_response(entry.id, -32006, error);
@@ -68,12 +75,16 @@ impl Daemon {
             }
         }
         let still_running = self.host.is_running(&id);
+        let (bridge_host, bridge_worker) = install_bridge::channels();
+        self.install_bridges
+            .insert(call, InstallBridgeSession::new(bridge_host, id.clone()));
         let task = blocking::HostTask::InstallCommit {
             call,
             config: self.config.clone(),
             install: state.install.clone(),
             verified,
             still_running,
+            bridge: bridge_worker,
         };
         match self.blocking.submit(task) {
             Ok(()) => {
@@ -88,6 +99,7 @@ impl Daemon {
                 self.pending.insert(call, entry);
             }
             Err((busy, _)) => {
+                self.install_bridges.remove(&call);
                 let response = blocking::busy_response(busy, entry.id);
                 entry.reply.send(rpc::to_line(&stamp_call(response, call)));
             }
@@ -108,6 +120,10 @@ impl Daemon {
             self.pending.insert(call, entry);
             return;
         };
+        let mut bridge_session = self.install_bridges.remove(&call);
+        let prestarted = bridge_session
+            .as_ref()
+            .is_some_and(|session| session.runtime.is_some());
         let response = match (outcome, state.commit.as_ref()) {
             (Ok(service), Some(commit)) => {
                 let id = service.id.as_str().to_string();
@@ -124,6 +140,7 @@ impl Daemon {
                     commit.still_running,
                     commit.was_running,
                     true,
+                    prestarted,
                     clock,
                 ) {
                     Ok((status, Some(plan))) => {
@@ -148,6 +165,9 @@ impl Daemon {
                 Problem::Internal.error("install commit completed without its state"),
             ),
             (Err(error), _) => {
+                if let Some(session) = bridge_session.as_mut() {
+                    self.cleanup_install_bridge(session, clock);
+                }
                 warn!("call={} install failed: {}", call, error.detail());
                 problem_response(entry.id, -32006, error)
             }
@@ -472,5 +492,87 @@ impl Daemon {
                 command,
             },
         );
+    }
+}
+
+impl Daemon {
+    /// Poll every in-flight install's bridge. Requests are only produced while
+    /// the worker is blocked inside its commit transaction.
+    pub(crate) fn drain_install_bridges(&mut self, clock: &Clock) {
+        let calls: Vec<CallId> = self.install_bridges.keys().copied().collect();
+        for call in calls {
+            let Some(mut session) = self.install_bridges.remove(&call) else {
+                continue;
+            };
+            while let Ok(request) = session.host.requests.try_recv() {
+                let reply = self.handle_bridge_request(&mut session, request, clock);
+                let _ = session.host.replies.send(reply);
+            }
+            self.install_bridges.insert(call, session);
+        }
+    }
+
+    fn handle_bridge_request(
+        &mut self,
+        session: &mut InstallBridgeSession,
+        request: BridgeRequest,
+        clock: &Clock,
+    ) -> BridgeReply {
+        match request {
+            BridgeRequest::Ready { service } => {
+                if session.runtime.is_some() {
+                    return Err(Problem::Internal.error("post-install runtime requested twice"));
+                }
+                if service.id != session.id {
+                    return Err(Problem::Internal.error(format!(
+                        "post-install runtime id {} does not match install {}",
+                        service.id, session.id
+                    )));
+                }
+                let runtime = prepare_runtime(&mut self.host, service, clock)?;
+                session.runtime = Some(runtime);
+                Ok(())
+            }
+            BridgeRequest::Call {
+                capability,
+                arguments,
+            } => {
+                let Some(service) = session
+                    .runtime
+                    .as_ref()
+                    .and_then(|runtime| runtime.new_service.clone())
+                else {
+                    return Err(Problem::Internal
+                        .error("post-install call arrived before the service was ready"));
+                };
+                install_bridge::call_capability(
+                    &mut self.host,
+                    &mut self.jobs,
+                    &self.blocking,
+                    &self.config,
+                    &service,
+                    &capability,
+                    arguments,
+                    clock,
+                )
+            }
+            BridgeRequest::Abort => {
+                self.cleanup_install_bridge(session, clock);
+                Ok(())
+            }
+        }
+    }
+
+    /// Tear down the temporary runtime and put the previous service definition
+    /// back. The installer still owns the files and rolls them back after this.
+    pub(crate) fn cleanup_install_bridge(
+        &mut self,
+        session: &mut InstallBridgeSession,
+        clock: &Clock,
+    ) {
+        if let Some(mut runtime) = session.runtime.take() {
+            cleanup_runtime(&mut self.host, &mut runtime, clock);
+            self.bump_catalog();
+        }
     }
 }
