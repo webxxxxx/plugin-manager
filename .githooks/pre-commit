@@ -2,7 +2,8 @@
 # Repository-local guardrails. Install with: node tools/install-hooks.mjs
 # - No direct commits on main (merge commits and SVCD_ALLOW_MAIN_COMMIT=1 are allowed).
 # - Rust-file commits run an incremental cargo check, which catches a truncated
-#   file before it reaches a commit.
+#   file before it reaches a commit. On Windows the hook also compiles the
+#   `cfg(unix)` half through WSL, so Linux-only errors cannot wait for CI.
 set -eu
 
 gitdir=$(git rev-parse --absolute-git-dir)
@@ -16,5 +17,11 @@ fi
 
 if git diff --cached --name-only --diff-filter=ACM | grep -q '\.rs$'; then
     echo "pre-commit: cargo check"
-    cargo check --quiet
+    cargo check --quiet --all-targets
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*)
+            echo "pre-commit: Linux check (cfg(unix), WSL)"
+            node tools/check.mjs linux-check
+            ;;
+    esac
 fi

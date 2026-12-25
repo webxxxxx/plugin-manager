@@ -199,6 +199,9 @@ python3 tools/check_features.py --selftest  # 两个标记的注入测试（pref
 # quick/full 全绿不代表 Linux 能编；默认 target 与 CI 的 musl job 一致）
 node tools/check.mjs cross                   # x86_64-unknown-linux-musl
 node tools/check.mjs cross <target>
+# Windows 宿主上的快速 Linux 编译门：走 WSL 的 `cargo check --all-targets`，
+# 只验证 `cfg(unix)` 能编译，不跑测试；pre-commit 也会自动跑这一档。
+node tools/check.mjs linux-check
 
 # 跨平台行为（Windows 宿主，WSL2）：cross 只编译；Linux 的 reactor、线程预算与
 # cfg(unix) 测试在 WSL 里真跑。与 `full` 同形：单测按 SVCD_UNIT_THREADS 并行，
