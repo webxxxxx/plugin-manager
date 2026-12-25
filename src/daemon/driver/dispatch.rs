@@ -193,6 +193,7 @@ impl Daemon {
                 config: self.config.clone(),
                 service,
                 candidate,
+                host_events: self.host_events.clone(),
             }
             .run(id),
             control::Command::Components { service } => {

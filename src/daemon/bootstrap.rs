@@ -205,6 +205,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
     // root only hands over the control plumbing it owns.
     let bus = Arc::new(EventBus::new());
     let console = Arc::new(crate::face::console_events::ConsoleHub::new());
+    let host_events = Arc::new(crate::kernel::events::HostEventBus::new());
     // 流事件环：worker 写、SSE 读，两个面必须拿同一个 Arc。
     #[cfg(feature = "flow")]
     let flow = crate::daemon::FlowWiring {
@@ -221,6 +222,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         control,
         bus.clone(),
         console.clone(),
+        host_events.clone(),
         flow.clone(),
         stream_budget,
     ) {
@@ -271,6 +273,7 @@ pub fn run(conf: Option<PathBuf>) -> i32 {
         config.clone(),
         bus,
         console,
+        host_events,
         wake,
         flow,
     );

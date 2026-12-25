@@ -159,6 +159,62 @@ fn a_target_without_a_runtime_is_refused() {
 }
 
 #[test]
+fn host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts() {
+    let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
+    registry.insert(plugin("agent", &[])).expect("insert");
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry, receiver, None);
+
+    let (request, rx) = call_as(
+        "agent",
+        "svcd",
+        "events_subscribe",
+        json!({"topics": ["service.state_changed"]}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert_eq!(reply["error"]["code"], -32602);
+    assert!(reply["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("available topics"));
+
+    {
+        let slot = daemon.host.slots.get_mut("agent").expect("slot");
+        slot.machine.state = State::Running;
+        slot.machine.pid = Some(4242);
+        slot.machine.since_ms = 9;
+    }
+    let (request, rx) = call_as(
+        "agent",
+        "svcd",
+        "events_subscribe",
+        json!({"topics": ["service.config_changed"]}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert_eq!(reply["result"]["seq"], 0, "unexpected reply: {reply}");
+    daemon
+        .host_events
+        .publish_service_config_changed("mcp")
+        .expect("publish");
+    assert!(daemon.dispatch_host_events(clock().now()));
+
+    // pid/since 变化代表插件进程已重启：旧订阅作废，必须重新订阅。
+    {
+        let slot = daemon.host.slots.get_mut("agent").expect("slot");
+        slot.machine.pid = Some(5252);
+    }
+    assert!(!daemon.dispatch_host_events(clock().now()));
+    assert!(daemon.plugin_event_subs.is_empty());
+
+    let (request, rx) = call_as("agent", "svcd", "events_unsubscribe", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert_eq!(reply["result"]["ok"], true);
+}
+
+#[test]
 fn a_full_reply_queue_drops_the_answer_without_blocking() {
     let mut daemon = daemon();
     let (tx, rx) = mpsc::sync_channel(1);

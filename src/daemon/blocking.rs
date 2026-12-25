@@ -64,6 +64,7 @@ pub(super) enum Job {
         config: Arc<Config>,
         service: String,
         candidate: ConfigSource,
+        host_events: Arc<crate::kernel::events::HostEventBus>,
     },
     Export {
         config: Arc<Config>,
@@ -93,8 +94,11 @@ pub(super) enum LogBase {
 impl Job {
     /// 把一个控制命令分流成阻塞任务。返回 `Err(command)` 表示它需要 daemon
     /// 状态，交给事件循环；返回 `Ok(job)` 表示可以整个搬到 worker 上。
-    pub(super) fn from_command(command: Command, config: Arc<Config>) -> Result<Job, Command> {
-        match command {
+    pub(super) fn from_command(
+        command: Command,
+        config: Arc<Config>,
+        host_events: Arc<crate::kernel::events::HostEventBus>,
+    ) -> Result<Job, Command> {        match command {
             Command::LogsRead {
                 service,
                 lines,
@@ -119,6 +123,7 @@ impl Job {
                 config,
                 service,
                 candidate,
+                host_events,
             }),
             Command::Export {
                 service,
@@ -213,8 +218,20 @@ impl Job {
                 config,
                 service,
                 candidate,
+                host_events,
             } => match super::plugins::write_config_text(&config, &service, candidate) {
-                Ok(value) => rpc::ok(id, value),
+                Ok((value, changed)) => {
+                    if changed {
+                        if let Err(error) =
+                            host_events.publish_service_config_changed(&service)
+                        {
+                            warn!(
+                                "cannot publish service.config_changed for {service}: {error:?}"
+                            );
+                        }
+                    }
+                    rpc::ok(id, value)
+                }
                 Err(error) => super::driver::problem_response(id, -32016, error),
             },
             Job::Export {

@@ -18,6 +18,7 @@ use crate::face::console_events::ConsoleHub;
 use crate::face::console_sse::FlowSse;
 use crate::face::console_ws::ConsoleWs;
 use crate::face::install_job;
+use crate::kernel::events::HostEventBus;
 use crate::kernel::schema::{MAX_PROTOCOL, MAX_SCHEMA};
 use crate::manage as plugin;
 use crate::platform::config::Config;
@@ -229,6 +230,8 @@ pub struct ApiFace {
     /// The console's host → client snapshot bus. The daemon publishes; the
     /// `/api/v1/ws` handler subscribes.
     console: Arc<ConsoleHub>,
+    /// 宿主事件总线：配置写成功后发布 `service.config_changed`。
+    host_events: Arc<HostEventBus>,
     /// v4 run 的实时事件环（#726）：daemon 的 worker 写，`/runs/{id}/events`
     /// 读。与 journal 分工：journal 是权威历史，这里只放最新的一段。
     #[cfg(feature = "flow")]
@@ -236,12 +239,18 @@ pub struct ApiFace {
 }
 
 impl ApiFace {
-    pub fn new(config: Arc<Config>, lan: Arc<Mutex<Lan>>, console: Arc<ConsoleHub>) -> ApiFace {
+    pub fn new(
+        config: Arc<Config>,
+        lan: Arc<Mutex<Lan>>,
+        console: Arc<ConsoleHub>,
+        host_events: Arc<HostEventBus>,
+    ) -> ApiFace {
         ApiFace {
             config,
             lan,
             jobs: Arc::new(install_job::Jobs::new()),
             console,
+            host_events,
             #[cfg(feature = "flow")]
             flow: None,
         }

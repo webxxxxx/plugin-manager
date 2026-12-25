@@ -51,6 +51,16 @@ pub(crate) const FRAME_QUEUE: usize = 256;
 /// Bounded hand-off for `svcd.call` in both directions (#618). A full queue is
 /// backpressure the plugin sees as a Busy error, never a growing queue.
 pub(crate) const BRIDGE_QUEUE: usize = 64;
+/// 宿主发给插件的通知队列上限。队列满时由 daemon 记下待发送的 reset，
+/// 不阻塞宿主事件发布方。
+pub(crate) const NOTIFICATION_QUEUE: usize = 64;
+
+/// 一条宿主发给插件的 JSON-RPC 通知（事件推送、事件重置等）。
+#[derive(Debug)]
+pub(crate) struct SlotNotification {
+    pub(crate) method: String,
+    pub(crate) params: Value,
+}
 
 /// One `svcd.call` a plugin sent on its own stdio channel (#618).
 ///
@@ -156,6 +166,9 @@ pub(crate) struct Slot {
     /// Replies from the daemon, written back on the same pipe. Bounded: a full
     /// queue drops the reply and the plugin sees its own timeout.
     bridge_reply_tx: mpsc::SyncSender<String>,
+    /// 宿主发给插件的通知（宿主事件推送）；有界，不阻塞 daemon。
+    notification_tx: mpsc::SyncSender<SlotNotification>,
+    notification_rx: Receiver<SlotNotification>,
     bridge_reply_rx: Receiver<String>,
     /// Requests submitted by callers, drained on the event loop.
     request_tx: mpsc::SyncSender<SlotRequest>,
@@ -220,6 +233,7 @@ impl Slot {
     ) -> Self {
         let (request_tx, request_rx) = mpsc::sync_channel(CALL_QUEUE);
         let (bridge_reply_tx, bridge_reply_rx) = mpsc::sync_channel(BRIDGE_QUEUE);
+        let (notification_tx, notification_rx) = mpsc::sync_channel(NOTIFICATION_QUEUE);
         let hook_lane = make_hook_lane(&id, exec.modes.concurrent, limits.clone());
         Slot {
             id,
@@ -264,6 +278,8 @@ impl Slot {
             bridge: None,
             bridge_reply_tx,
             bridge_reply_rx,
+            notification_tx,
+            notification_rx,
             request_tx,
             request_rx,
             health: Arc::new(AtomicU8::new(0)),
@@ -273,6 +289,7 @@ impl Slot {
     pub(crate) fn handle(&self) -> SlotHandle {
         SlotHandle {
             requests: self.request_tx.clone(),
+            notifications: self.notification_tx.clone(),
             wake: self.wake.clone(),
             health: self.health.clone(),
         }
@@ -469,6 +486,7 @@ impl Slot {
         self.drain_requests(now);
         self.drain_frames(now);
         self.drain_bridge_replies();
+        self.drain_notifications();
         self.check_prelude(now);
         self.check_exit(now);
         self.check_started(now);

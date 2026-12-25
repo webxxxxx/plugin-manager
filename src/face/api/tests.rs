@@ -7,11 +7,16 @@ use super::*;
 
 use std::io::Read;
 
+use crate::kernel::events::HostEventBus;
 use crate::platform::paths::Paths;
 use crate::platform::test_support::config as test_config;
 use crate::server::http::{dispatch_blocking_now, dispatch_inline};
 use crate::server::http::{BodyPolicy, Dispatch};
 use crate::server::http::{CompletionSlot, Exchange};
+
+fn host_events() -> Arc<HostEventBus> {
+    Arc::new(HostEventBus::new())
+}
 
 fn lan() -> Arc<Mutex<Lan>> {
     let bind = "127.0.0.1:0".parse().expect("bind");
@@ -19,7 +24,12 @@ fn lan() -> Arc<Mutex<Lan>> {
 }
 
 fn face() -> ApiFace {
-    ApiFace::new(test_config("face-unit"), lan(), Arc::new(ConsoleHub::new()))
+    ApiFace::new(
+        test_config("face-unit"),
+        lan(),
+        Arc::new(ConsoleHub::new()),
+        host_events(),
+    )
 }
 
 fn face_with_password() -> ApiFace {
@@ -29,6 +39,7 @@ fn face_with_password() -> ApiFace {
         test_config("face-unit"),
         Arc::new(Mutex::new(Lan::new(bind, bind, true, Some(hash)))),
         Arc::new(ConsoleHub::new()),
+        host_events(),
     )
 }
 
@@ -603,7 +614,12 @@ fn a_plugin_icon_is_projected_and_served_from_the_installed_package() {
     .expect("summary");
     assert_eq!(summary["icon"], "/api/v1/plugins/demo/icon");
 
-    let face = ApiFace::new(config.clone(), lan(), Arc::new(ConsoleHub::new()));
+    let face = ApiFace::new(
+        config.clone(),
+        lan(),
+        Arc::new(ConsoleHub::new()),
+        host_events(),
+    );
     let response = face.plugin_icon_rpc("demo");
     assert_eq!(response.status, 200);
     assert_eq!(response.content_type, "image/svg+xml");
@@ -685,6 +701,7 @@ fn a_public_face_route_skips_transport_auth() {
         test_config("face-unit"),
         lan.clone(),
         Arc::new(ConsoleHub::new()),
+        host_events(),
     );
 
     assert!(face.route("POST", "/login").expect("route").public);

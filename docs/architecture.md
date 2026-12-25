@@ -204,6 +204,7 @@ src/
     jobs.rs                   调用作业表（ADR-0070）：状态、等待者、TTL/容量与持久化
     job_api.rs                svcd.job_* 能力：owner 隔离、执行预算、载体取消
     plugins.rs                install / uninstall / enable 的跨域编排
+    events.rs                宿主事件订阅适配器：白名单、进程身份、通知投递与 reset
     shutdown.rs               多调用入口的 stop 客户端
     tests.rs                  装配点的行为测试（只在 cfg(test) 下编译）
 
@@ -213,6 +214,7 @@ src/
     registry.rs                 注册表：定义、能力索引、依赖与环检测
     invoke.rs                   一次调用：超时、重试、取消、预算
     failure.rs                  失败类别 + 可重试性 + 汇合聚合
+    events.rs                   宿主事件总线：有界环、seq、实时订阅与 reset（ADR-0074）
     job.rs                      调用作业的状态/owner/视图类型（ADR-0070）
     projection.rs               状态与运行面 → 各对外面的唯一来源（值投影；协议投影在面）
     script.rs                   脚本动作与重启策略的文本判定（manage 与 supervise 共用）
@@ -498,7 +500,7 @@ flowchart LR
 - **不切多个 crate**：36k 行、单二进制、交叉编译目标多；目录 + lint 已经给到九成收益。
 - **不做通用 HTTP 框架**：`server/http` 只认两种结果（内存响应、sans-IO stream handler）、三个动作（接连接、派发、交出 handler）。
 - **不给每个模块硬套三层**：`wake`(48 行)、`rpc`(88)、`paths`(252) 就是单文件。
-- **不引入事件总线或 DI 容器**：配置用显式参数；一个实现的 seam 不开。
+- **不统一现有事件流，也不引入通用 DI 容器**：配置用显式参数；调用期 `EventKind`、flow journal/事件环、ConsoleHub 与插件 UI 通知保留各自语义。只保留宿主域事件的进程内事件总线（ADR-0074），不把以上机制收编成同一条广播。
 - **不动 ADR 已定的语义**：接管、oneshot、重启前清理、未签名安装、token 校验时机。
 
 ## 14. 既有 ADR 落在哪

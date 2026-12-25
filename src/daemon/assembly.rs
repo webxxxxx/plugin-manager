@@ -108,6 +108,7 @@ pub(super) fn spawn_http(
     control: crate::wire::control::channel::ControlBinding,
     bus: Arc<EventBus>,
     console: Arc<ConsoleHub>,
+    host_events: Arc<crate::kernel::events::HostEventBus>,
     flow: crate::daemon::FlowWiring,
     budget: crate::server::http::budget::StreamBudget,
 ) -> std::io::Result<Arc<Api>> {
@@ -159,7 +160,12 @@ pub(super) fn spawn_http(
     let lan = Arc::new(Mutex::new(state));
     let fallback_config = config.clone();
     #[allow(unused_mut)]
-    let mut api_face = crate::face::api::ApiFace::new(config.clone(), lan.clone(), console.clone());
+    let mut api_face = crate::face::api::ApiFace::new(
+        config.clone(),
+        lan.clone(),
+        console.clone(),
+        host_events.clone(),
+    );
     #[cfg(feature = "flow")]
     if let Some(hub) = flow.hub {
         api_face = api_face.with_flow_hub(hub);
