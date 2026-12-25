@@ -27,6 +27,14 @@ const RESULT_SUFFIX: &str = ".result.json";
 /// 内部作业结果在终态后最多等待多久被 `job_wait` 取走；过期即释放。
 pub(super) const INTERNAL_RESULT_GRACE_MS: u64 = 30_000;
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct EvictionCandidate {
+    finished_at_ms: u64,
+    created_at_ms: u64,
+    id: String,
+    result_bytes: u64,
+}
+
 /// 作业持久化目录的唯一拼法：`<data>/run/jobs`。
 fn jobs_dir(paths: &Paths) -> PathBuf {
     paths.run_dir.join("jobs")
@@ -299,12 +307,13 @@ impl CallJobs {
         changed
     }
 
-    /// 每 owner 的保留额度只在同一类作业内计算：持久化作业与同步临时作业各自
-    /// 有界，互不淘汰；运行中的作业不计入。旧终态先删（文件一并清理）。
-    /// 持久化作业还受结果字节上限约束，按完成时间先淘汰带结果的旧作业。
-    pub(super) fn evict_owner(&self, table: &mut Table, owner: &JobOwner, persisted: bool) -> bool {
-        let mut changed = false;
-        let mut terminals: Vec<(u64, u64, String)> = table
+    fn terminal_candidates(
+        &self,
+        table: &Table,
+        owner: &JobOwner,
+        persisted: bool,
+    ) -> Vec<EvictionCandidate> {
+        table
             .jobs
             .iter()
             .filter(|(_, record)| {
@@ -312,60 +321,47 @@ impl CallJobs {
                     && record.persisted == persisted
                     && record.view.is_terminal()
             })
-            .map(|(id, record)| {
-                (
-                    record.view.finished_at_ms.unwrap_or(0),
-                    record.view.created_at_ms,
-                    id.clone(),
-                )
+            .map(|(id, record)| EvictionCandidate {
+                finished_at_ms: record.view.finished_at_ms.unwrap_or(0),
+                created_at_ms: record.view.created_at_ms,
+                id: id.clone(),
+                result_bytes: record.result_bytes,
             })
-            .collect();
+            .collect()
+    }
+
+    /// 每 owner 的保留额度只在同一类作业内计算：持久化作业与同步临时作业各自
+    /// 有界，互不淘汰；运行中的作业不计入。旧终态先删（文件一并清理）。
+    /// 持久化作业还受结果字节上限约束，按完成时间先淘汰带结果的旧作业。
+    pub(super) fn evict_owner(&self, table: &mut Table, owner: &JobOwner, persisted: bool) -> bool {
+        let mut changed = false;
+        let mut terminals = self.terminal_candidates(table, owner, persisted);
         if terminals.len() > self.inner.max_per_owner {
             terminals.sort();
             let remove = terminals.len() - self.inner.max_per_owner;
-            for (_, _, id) in terminals.into_iter().take(remove) {
-                if table.jobs.remove(&id).is_some() && persisted {
-                    remove_result(&self.inner.paths, &id);
+            for candidate in terminals.into_iter().take(remove) {
+                if table.jobs.remove(&candidate.id).is_some() && persisted {
+                    remove_result(&self.inner.paths, &candidate.id);
                     changed = true;
                 }
             }
         }
         if persisted {
-            let mut total: u64 = table
-                .jobs
-                .values()
-                .filter(|record| {
-                    record.persisted && record.view.owner == *owner && record.view.is_terminal()
-                })
-                .map(|record| record.result_bytes)
+            let mut candidates = self.terminal_candidates(table, owner, true);
+            let mut total: u64 = candidates
+                .iter()
+                .map(|candidate| candidate.result_bytes)
                 .sum();
             if total > self.inner.result_bytes_per_owner {
-                let mut candidates: Vec<(u64, u64, String, u64)> = table
-                    .jobs
-                    .iter()
-                    .filter(|(_, record)| {
-                        record.persisted
-                            && record.view.owner == *owner
-                            && record.view.is_terminal()
-                            && record.result_bytes > 0
-                    })
-                    .map(|(id, record)| {
-                        (
-                            record.view.finished_at_ms.unwrap_or(0),
-                            record.view.created_at_ms,
-                            id.clone(),
-                            record.result_bytes,
-                        )
-                    })
-                    .collect();
+                candidates.retain(|candidate| candidate.result_bytes > 0);
                 candidates.sort();
-                for (_, _, id, bytes) in candidates {
+                for candidate in candidates {
                     if total <= self.inner.result_bytes_per_owner {
                         break;
                     }
-                    if table.jobs.remove(&id).is_some() {
-                        remove_result(&self.inner.paths, &id);
-                        total = total.saturating_sub(bytes);
+                    if table.jobs.remove(&candidate.id).is_some() {
+                        remove_result(&self.inner.paths, &candidate.id);
+                        total = total.saturating_sub(candidate.result_bytes);
                         changed = true;
                     }
                 }
