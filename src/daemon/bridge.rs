@@ -332,20 +332,38 @@ fn parse_catalog_query(arguments: &Value) -> Result<(Option<String>, Option<usiz
     Ok((cursor, limit))
 }
 
-/// 把超长回答移出帧；其它原样通过。
+/// 只计数、不保留序列化字节的 writer，用来判断结果是否超过帧上限。
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 把超长回答移出帧；其它原样通过。先计数，只有确实超限才生成一份
+/// 序列化字节写入 blob，避免普通结果多复制一份 JSON 文本。
 pub(super) fn fit_result(
     paths: &crate::platform::paths::Paths,
     value: Value,
 ) -> Result<Value, String> {
-    let text = serde_json::to_string(&value)
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, &value)
         .map_err(|error| format!("result is not serializable: {}", error))?;
-    if text.len() <= RESULT_MAX {
+    if counter.0 <= RESULT_MAX {
         return Ok(value);
     }
-    let meta = crate::platform::storage::put_bytes(paths, text.as_bytes()).map_err(|error| {
+    let bytes = serde_json::to_vec(&value)
+        .map_err(|error| format!("result is not serializable: {}", error))?;
+    let meta = crate::platform::storage::put_bytes(paths, &bytes).map_err(|error| {
         format!(
             "result is {} bytes and the blob store failed: {}",
-            text.len(),
+            bytes.len(),
             error
         )
     })?;

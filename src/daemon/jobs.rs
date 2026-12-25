@@ -24,7 +24,7 @@ use crate::kernel::contract::{CancelToken, Reply, ReplySink};
 use crate::kernel::failure::{Class, Failure, Problem, ProblemError, Retry};
 use crate::kernel::job::{JobFailure, JobOwner, JobState, JobView};
 use crate::platform::paths::Paths;
-use crate::wire::message::tool::{tools_call_result, ToolReply};
+use crate::wire::message::tool::{tools_call_result_owned, OwnedToolReply};
 
 use super::bridge::fit_result;
 
@@ -44,21 +44,21 @@ pub(crate) enum JobProjector {
 }
 
 impl JobProjector {
-    fn project(self, outcome: &Result<Reply, Failure>) -> Result<Value, Failure> {
+    fn project(self, outcome: Result<Reply, Failure>) -> Result<Value, Failure> {
         match outcome {
             Ok(Reply::Value(value)) => match self {
-                JobProjector::Builtin => Ok(value.clone()),
-                JobProjector::Slot => match tools_call_result(value) {
-                    ToolReply::Value(value) => Ok(value),
-                    ToolReply::Raw => Ok(value.clone()),
-                    ToolReply::Error(detail) => Err(Failure::new(
+                JobProjector::Builtin => Ok(value),
+                JobProjector::Slot => match tools_call_result_owned(value) {
+                    OwnedToolReply::Value(value) => Ok(value),
+                    OwnedToolReply::Raw(value) => Ok(value),
+                    OwnedToolReply::Error(detail) => Err(Failure::new(
                         Class::ImplementationError,
                         Retry::Never,
                         detail.unwrap_or_else(|| "the plugin reported an error".into()),
                     )),
                 },
             },
-            Err(failure) => Err(failure.clone()),
+            Err(failure) => Err(failure),
         }
     }
 }
@@ -299,94 +299,132 @@ impl CallJobs {
     }
 
     fn finish(&self, id: &str, outcome: Result<Reply, Failure>, deliver_sync: bool) {
-        let projector = {
+        let (projector, keep_outcome) = {
             let table = lock(&self.inner.table);
             match table.jobs.get(id) {
-                Some(record) if !record.view.is_terminal() => record.projector,
+                Some(record) if !record.view.is_terminal() => {
+                    (record.projector, deliver_sync && record.sync_sink.is_some())
+                }
                 _ => return,
             }
         };
-        let projected = projector.project(&outcome);
+        let mut original = Some(outcome);
+        let projected = if keep_outcome {
+            let copy = original
+                .as_ref()
+                .cloned()
+                .expect("outcome is present before delivery");
+            projector.project(copy)
+        } else {
+            projector.project(original.take().expect("outcome is present"))
+        };
         let mut callbacks = Vec::new();
         let mut sync: Option<(ReplySink, Result<Reply, Failure>)> = None;
+        let owner;
+        let persisted;
         {
             let mut table = lock(&self.inner.table);
-            let Some(record) = table.jobs.get_mut(id) else {
-                return;
+            let ready = {
+                let Some(existing) = table.jobs.get(id) else {
+                    return;
+                };
+                if existing.view.is_terminal() {
+                    return;
+                }
+                take_waiters(&mut table, id)
             };
-            if record.view.is_terminal() {
-                return;
-            }
-            let finished = wall_ms();
-            record.view.finished_at_ms = Some(finished);
-            match projected {
-                Ok(value) => match fit_result(&self.inner.paths, value) {
-                    Ok(value) => {
-                        record.view.state = JobState::Completed;
-                        record.view.result = Some(value);
-                        record.view.failure = None;
-                    }
-                    Err(detail) => {
-                        let failure =
-                            Failure::new(Class::ImplementationError, Retry::Never, detail);
-                        record.view.state = JobState::Failed;
+            {
+                let Some(record) = table.jobs.get_mut(id) else {
+                    return;
+                };
+                let finished = wall_ms();
+                record.view.finished_at_ms = Some(finished);
+                match projected {
+                    Ok(value) => match fit_result(&self.inner.paths, value) {
+                        Ok(value) => {
+                            record.view.state = JobState::Completed;
+                            record.view.result = Some(value);
+                            record.view.failure = None;
+                        }
+                        Err(detail) => {
+                            let failure =
+                                Failure::new(Class::ImplementationError, Retry::Never, detail);
+                            record.view.state = JobState::Failed;
+                            record.view.failure = Some(JobFailure::from_failure(&failure));
+                        }
+                    },
+                    Err(failure) => {
+                        record.view.state = if failure.class == Class::Cancelled {
+                            JobState::Cancelled
+                        } else {
+                            JobState::Failed
+                        };
                         record.view.failure = Some(JobFailure::from_failure(&failure));
                     }
-                },
-                Err(failure) => {
-                    record.view.state = if failure.class == Class::Cancelled {
-                        JobState::Cancelled
-                    } else {
-                        JobState::Failed
-                    };
-                    record.view.failure = Some(JobFailure::from_failure(&failure));
                 }
-            }
-            if let Some(sink) = record.sync_sink.take() {
-                if deliver_sync {
-                    sync = Some((sink, outcome));
-                }
-            }
-            let owner = record.view.owner.clone();
-            let persisted = record.persisted;
-            let internal = record.view.is_internal();
-            let delivered = record.view.clone();
-            if persisted {
-                if let Some(result) = delivered.result.as_ref() {
-                    if let Some(bytes) = self.write_result(id, result) {
-                        record.result_bytes = bytes;
-                        record.view.result = None;
+                let had_sync = record.sync_sink.is_some();
+                if let Some(sink) = record.sync_sink.take() {
+                    if deliver_sync {
+                        sync = Some((
+                            sink,
+                            original
+                                .take()
+                                .expect("the original outcome is retained for the sync sink"),
+                        ));
                     }
-                } else {
-                    record.result_bytes = 0;
                 }
-            }
-            let ready = take_waiters(&mut table, id);
-            if persisted {
-                for waiter in ready {
-                    callbacks.push((waiter.callback, delivered.clone()));
-                }
-                self.evict_owner(&mut table, &owner, true);
-                self.write_index(&table);
-            } else {
-                let mut result_taken = false;
-                for waiter in ready {
-                    let mut view = delivered.clone();
-                    if internal {
-                        if result_taken || view.result.is_none() {
-                            view.result = None;
-                        } else {
-                            result_taken = true;
+                owner = record.view.owner.clone();
+                persisted = record.persisted;
+                let internal = record.view.is_internal();
+                if persisted {
+                    let delivered = if ready.is_empty() {
+                        None
+                    } else {
+                        Some(record.view.clone())
+                    };
+                    match record.view.result.as_ref() {
+                        Some(result) => {
+                            if let Some(bytes) = self.write_result(id, result) {
+                                record.result_bytes = bytes;
+                                record.view.result = None;
+                            }
+                        }
+                        None => record.result_bytes = 0,
+                    }
+                    if let Some(delivered) = delivered {
+                        for waiter in ready {
+                            callbacks.push((waiter.callback, delivered.clone()));
                         }
                     }
-                    callbacks.push((waiter.callback, view));
-                }
-                if internal && result_taken {
-                    if let Some(record) = table.jobs.get_mut(id) {
-                        record.release_internal_result();
+                } else {
+                    let base = record.view.without_result();
+                    if internal {
+                        if !ready.is_empty() {
+                            let mut result = record.view.result.take();
+                            for (index, waiter) in ready.into_iter().enumerate() {
+                                let mut view = base.clone();
+                                if index == 0 {
+                                    view.result = result.take();
+                                }
+                                callbacks.push((waiter.callback, view));
+                            }
+                        }
+                    } else {
+                        for waiter in ready {
+                            let mut view = base.clone();
+                            view.result = record.view.result.clone();
+                            callbacks.push((waiter.callback, view));
+                        }
+                        if had_sync {
+                            // 同步调用已经拿到结果；临时作业只保留元数据到 TTL。
+                            record.view.result = None;
+                        }
                     }
                 }
-                self.evict_owner(&mut table, &owner, false);
+            }
+            self.evict_owner(&mut table, &owner, persisted);
+            if persisted {
+                self.write_index(&table);
             }
         }
         for (callback, view) in callbacks {

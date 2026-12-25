@@ -27,6 +27,26 @@ pub fn tools_call_result(result: &Value) -> ToolReply {
     }
 }
 
+/// [`ToolReply`] 的消费版本：`Raw` 携带原值，供调用方不再需要输入时避免克隆。
+#[derive(Debug, Clone, PartialEq)]
+pub enum OwnedToolReply {
+    Value(Value),
+    Error(Option<String>),
+    Raw(Value),
+}
+
+/// 与 [`tools_call_result`] 同一规则，但消费输入值：调用方不再需要原值时
+/// 避免再克隆一份能力值。
+pub fn tools_call_result_owned(result: Value) -> OwnedToolReply {
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        return OwnedToolReply::Error(error_text(&result));
+    }
+    match payload_owned(result) {
+        Ok(value) => OwnedToolReply::Value(value),
+        Err(original) => OwnedToolReply::Raw(original),
+    }
+}
+
 /// `isError: true` 时取 content 里的文本；多个 text 块按换行拼接。
 fn error_text(result: &Value) -> Option<String> {
     let text = result
@@ -61,6 +81,44 @@ fn payload(result: &Value) -> Option<Value> {
             Some(serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string())))
         }
         _ => Some(serde_json::json!({ "content": blocks })),
+    }
+}
+
+/// [`payload`] 的消费版本；不是信封时把原值原样还回去。
+fn payload_owned(mut result: Value) -> Result<Value, Value> {
+    let Some(object) = result.as_object_mut() else {
+        return Err(result);
+    };
+    if object
+        .get("structuredContent")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Ok(object
+            .remove("structuredContent")
+            .expect("structuredContent was checked above"));
+    }
+    let Some(content) = object.remove("content") else {
+        return Err(result);
+    };
+    let Value::Array(blocks) = content else {
+        object.insert("content".to_string(), content);
+        return Err(result);
+    };
+    if let [block] = blocks.as_slice() {
+        if block.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                return Ok(
+                    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
+                );
+            }
+            object.insert("content".to_string(), Value::Array(blocks));
+            return Err(result);
+        }
+    }
+    if blocks.is_empty() {
+        Ok(Value::Null)
+    } else {
+        Ok(serde_json::json!({ "content": blocks }))
     }
 }
 
@@ -171,5 +229,32 @@ mod tests {
     #[test]
     fn a_plain_value_is_not_an_envelope() {
         assert_eq!(tools_call_result(&json!({"version":"0.1"})), ToolReply::Raw);
+    }
+
+    #[test]
+    fn the_consuming_projection_matches_the_borrowing_one() {
+        let cases = [
+            json!({"content":[{"type":"text","text":"{\"items\":[1,2]}"}],"isError":false}),
+            json!({"content":[{"type":"text","text":"pong"}],"isError":false}),
+            json!({
+                "content": [{"type":"text","text":"{\"ignored\":true}"}],
+                "structuredContent": {"items":[3]},
+                "isError": false
+            }),
+            json!({"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}],"isError":false}),
+            json!({"content":[],"isError":false}),
+            json!({"content":[{"type":"text","text":"disk full"}],"isError":true}),
+            json!({"isError": true}),
+            json!({"version":"0.1"}),
+            json!({"structuredContent": null, "content": [{"type":"text","text":"ok"}]}),
+        ];
+        for result in cases {
+            let expected = match tools_call_result(&result) {
+                ToolReply::Value(value) => OwnedToolReply::Value(value),
+                ToolReply::Error(detail) => OwnedToolReply::Error(detail),
+                ToolReply::Raw => OwnedToolReply::Raw(result.clone()),
+            };
+            assert_eq!(tools_call_result_owned(result), expected);
+        }
     }
 }

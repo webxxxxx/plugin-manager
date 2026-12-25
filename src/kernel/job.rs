@@ -173,6 +173,24 @@ impl JobView {
     pub fn is_internal(&self) -> bool {
         self.purpose.is_some()
     }
+
+    /// 只复制元数据，不复制 `result` 的值；用于列表、索引和结果释放路径。
+    pub fn without_result(&self) -> JobView {
+        JobView {
+            id: self.id.clone(),
+            state: self.state,
+            service: self.service.clone(),
+            capability: self.capability.clone(),
+            purpose: self.purpose.clone(),
+            owner: self.owner.clone(),
+            timeout_ms: self.timeout_ms,
+            created_at_ms: self.created_at_ms,
+            started_at_ms: self.started_at_ms,
+            finished_at_ms: self.finished_at_ms,
+            result: None,
+            failure: self.failure.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -258,6 +276,30 @@ mod tests {
         assert!(!ordinary.is_internal());
         let value = serde_json::to_value(&ordinary).expect("json");
         assert!(value.get("purpose").is_none(), "{value}");
+    }
+
+    #[test]
+    fn a_summary_view_keeps_metadata_without_the_result() {
+        let view = JobView {
+            id: "job-1".into(),
+            state: JobState::Completed,
+            service: "mcp".into(),
+            capability: "tools".into(),
+            purpose: None,
+            owner: JobOwner::Plugin("agent".into()),
+            timeout_ms: 30_000,
+            created_at_ms: 1,
+            started_at_ms: Some(1),
+            finished_at_ms: Some(2),
+            result: Some(json!({"tools": [1, 2, 3]})),
+            failure: None,
+        };
+        let summary = view.without_result();
+        assert!(summary.result.is_none());
+        assert_eq!(summary.id, view.id);
+        assert_eq!(summary.state, view.state);
+        assert_eq!(summary.owner, view.owner);
+        assert_eq!(summary.finished_at_ms, view.finished_at_ms);
     }
 
     #[test]

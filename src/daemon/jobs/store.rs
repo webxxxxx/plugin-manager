@@ -87,9 +87,7 @@ impl CallJobs {
             if !record.persisted {
                 continue;
             }
-            let mut view = record.view.clone();
-            view.result = None;
-            index.insert(id.clone(), view);
+            index.insert(id.clone(), record.view.without_result());
         }
         let Ok(bytes) = serde_json::to_vec_pretty(&index) else {
             warn!("call job: cannot serialize the index");
@@ -150,9 +148,7 @@ impl CallJobs {
 
     /// `job_list` 只给摘要；任何作业都不在列表里携带完整结果。
     pub(super) fn summary_view(record: &JobRecord) -> JobView {
-        let mut view = record.view.clone();
-        view.result = None;
-        view
+        record.view.without_result()
     }
 
     /// 启动时恢复元数据索引并清理旧格式/孤立文件；结果留在磁盘上按需读取。
@@ -437,12 +433,18 @@ impl CallJobs {
         if !record.view.is_terminal() {
             return Ok(None);
         }
+        if !record.persisted && record.view.is_internal() {
+            let mut view = record.view.without_result();
+            let record = table
+                .jobs
+                .get_mut(id)
+                .expect("the record was visible above");
+            view.result = record.view.result.take();
+            return Ok(Some(view));
+        }
         let view = self
             .view_with_result(record)
             .map_err(WaitError::Unavailable)?;
-        if let Some(record) = table.jobs.get_mut(id) {
-            record.release_internal_result();
-        }
         Ok(Some(view))
     }
 
