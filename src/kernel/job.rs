@@ -33,14 +33,17 @@ impl JobState {
     }
 }
 
-/// 作业所有权（ADR-0070 §3）：插件、flow run 或管理面操作者。
+/// 作业所有权（ADR-0070 §3、ADR-0072）：插件、flow run、插件页面作用域或管理面操作者。
 ///
 /// 持久化时用 [`JobOwner::key`] 的稳定字符串（`plugin:<id>` / `flow:<run>` /
-/// `operator`），跨重启还能按同一个 owner 做隔离与容量计数。
+/// `ui:<scope>` / `operator`），跨重启还能按同一个 owner 做隔离与容量计数。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum JobOwner {
     Plugin(String),
     Flow(String),
+    /// 插件页面（`/plugin-ui/{id}/{token}/rpc`）提交的作业；`scope` 是页面 token
+    /// 绑定的作用域：普通插件 id 或复合应用的 `<app>:<dep>`。
+    Ui(String),
     Operator,
 }
 
@@ -49,6 +52,7 @@ impl JobOwner {
         match self {
             JobOwner::Plugin(id) => format!("plugin:{id}"),
             JobOwner::Flow(run) => format!("flow:{run}"),
+            JobOwner::Ui(scope) => format!("ui:{scope}"),
             JobOwner::Operator => "operator".to_string(),
         }
     }
@@ -67,10 +71,15 @@ impl JobOwner {
                 return Some(JobOwner::Flow(run.to_string()));
             }
         }
+        if let Some(scope) = text.strip_prefix("ui:") {
+            if !scope.is_empty() {
+                return Some(JobOwner::Ui(scope.to_string()));
+            }
+        }
         None
     }
 
-    /// 管理面操作者能看到并操作全部作业；插件与 flow run 只看到自己的。
+    /// 管理面操作者能看到并操作全部作业；插件、插件页面与 flow run 只看到自己的。
     pub fn can_access(&self, owner: &JobOwner) -> bool {
         matches!(self, JobOwner::Operator) || self == owner
     }
@@ -199,16 +208,22 @@ mod tests {
     fn owners_round_trip_and_gate_visibility() {
         let plugin = JobOwner::Plugin("demo".into());
         let flow = JobOwner::Flow("run-1-1".into());
+        let ui = JobOwner::Ui("demo".into());
         let operator = JobOwner::Operator;
-        for owner in [&plugin, &flow, &operator] {
+        for owner in [&plugin, &flow, &ui, &operator] {
             assert_eq!(JobOwner::parse(&owner.key()), Some(owner.clone()));
         }
         assert_eq!(JobOwner::parse("plugin:"), None);
         assert_eq!(JobOwner::parse("flow:"), None);
+        assert_eq!(JobOwner::parse("ui:"), None);
         assert_eq!(JobOwner::parse("nobody"), None);
         assert!(operator.can_access(&plugin));
         assert!(operator.can_access(&flow));
+        assert!(operator.can_access(&ui));
         assert!(plugin.can_access(&plugin));
+        assert!(ui.can_access(&ui));
+        assert!(!ui.can_access(&plugin));
+        assert!(!plugin.can_access(&ui));
         assert!(!plugin.can_access(&flow));
         assert!(!flow.can_access(&plugin));
         assert!(!flow.can_access(&operator));

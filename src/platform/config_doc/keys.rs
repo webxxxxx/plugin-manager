@@ -460,7 +460,7 @@ pub const CONF_KEYS: &[ConfKey] = &[
         label: "调用预算上限",
         group: Group::Network,
         kind: Kind::Count,
-        default: "300000 毫秒",
+        default: "600000 毫秒",
         doc: "调用预算的硬上限（毫秒），内核按它截断。",
         recommend: "默认即可。",
         editable_in_console: false,

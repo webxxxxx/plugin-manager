@@ -142,7 +142,7 @@ fn job_start_returns_the_value_and_clamps_the_execution_budget() {
         "svcd.job_start",
         json!({"service": "svc", "capability": "version", "timeout_ms": 9_999_999}),
     ));
-    assert_eq!(clamped["result"]["timeout_ms"], 300_000, "{clamped}");
+    assert_eq!(clamped["result"]["timeout_ms"], 600_000, "{clamped}");
 
     for bad in [json!(0), json!(-1), json!(1.5), json!("10")] {
         let reply = response(&send(
@@ -777,4 +777,92 @@ fn an_internal_job_owner_can_wait_and_cancel_by_id_through_the_bridge() {
     assert_eq!(cancelled["result"]["purpose"], "prefetch", "{cancelled}");
     let list = bridge(&mut daemon, "alpha", "job_list", json!({}));
     assert_eq!(list["result"]["jobs"], json!([]), "{list}");
+}
+
+#[test]
+fn plugin_ui_job_methods_are_scoped_to_their_page_token() {
+    let mut daemon = jobs_daemon();
+    let started = response(&send(
+        &mut daemon,
+        "plugin_ui.job_start",
+        json!({
+            "scope": "svc",
+            "service": "svc",
+            "capability": "version",
+            "arguments": {}
+        }),
+    ));
+    assert_eq!(started["result"]["state"], "completed", "{started}");
+    assert_eq!(started["result"]["owner"], "ui:svc", "{started}");
+    let id = started["result"]["id"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+
+    let own = response(&send(
+        &mut daemon,
+        "plugin_ui.job_get",
+        json!({"scope": "svc", "id": id}),
+    ));
+    assert_eq!(own["result"]["id"], id, "{own}");
+
+    let other_page = response(&send(
+        &mut daemon,
+        "plugin_ui.job_get",
+        json!({"scope": "other", "id": id}),
+    ));
+    assert_eq!(
+        other_page["error"]["code"], -32602,
+        "another page scope cannot read it: {other_page}"
+    );
+
+    let plugin_owner = bridge(&mut daemon, "alpha", "job_get", json!({"id": id}));
+    assert_eq!(
+        plugin_owner["error"]["code"], -32602,
+        "the plugin process cannot read the page job: {plugin_owner}"
+    );
+
+    let waited = response(&send(
+        &mut daemon,
+        "plugin_ui.job_wait",
+        json!({"scope": "svc", "id": id, "wait_ms": 0}),
+    ));
+    assert_eq!(waited["result"]["state"], "completed", "{waited}");
+
+    let cancelled = response(&send(
+        &mut daemon,
+        "plugin_ui.job_cancel",
+        json!({"scope": "svc", "id": id}),
+    ));
+    assert_eq!(cancelled["result"]["state"], "completed", "{cancelled}");
+
+    let denied = response(&send(
+        &mut daemon,
+        "plugin_ui.job_start",
+        json!({
+            "scope": "webxui",
+            "service": "svc",
+            "capability": "version"
+        }),
+    ));
+    assert_eq!(denied["error"]["code"], -32602, "{denied}");
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("cannot start svc.version"),
+        "{denied}"
+    );
+
+    let purpose = response(&send(
+        &mut daemon,
+        "plugin_ui.job_start",
+        json!({
+            "scope": "svc",
+            "service": "svc",
+            "capability": "version",
+            "purpose": "prefetch"
+        }),
+    ));
+    assert_eq!(purpose["error"]["code"], -32602, "{purpose}");
 }

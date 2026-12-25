@@ -583,6 +583,87 @@ fn auth_password_and_tool_calls_parse() {
     assert_eq!(tool.arguments, json!({}));
 }
 
+#[test]
+fn plugin_ui_job_methods_parse_with_their_scope() {
+    let Command::UiJob {
+        scope,
+        command: job,
+    } = command(
+        "plugin_ui.job_start",
+        json!({
+            "scope": "webxui",
+            "service": "webxui",
+            "capability": "publish_app",
+            "arguments": {"id": "app"},
+            "timeout_ms": 600000
+        }),
+    )
+    else {
+        panic!("plugin_ui.job_start did not parse");
+    };
+    assert_eq!(scope, "webxui");
+    assert!(matches!(
+        job,
+        JobCommand::Start {
+            ref service,
+            ref capability,
+            timeout_ms: Some(600000),
+            purpose: None,
+            ..
+        } if service == "webxui" && capability == "publish_app"
+    ));
+
+    let Command::UiJob {
+        scope,
+        command: job,
+    } = command(
+        "plugin_ui.job_wait",
+        json!({"scope": "app:dep", "id": "job-1"}),
+    )
+    else {
+        panic!("plugin_ui.job_wait did not parse");
+    };
+    assert_eq!(scope, "app:dep");
+    assert!(matches!(job, JobCommand::Wait { ref id, .. } if id == "job-1"));
+
+    assert!(matches!(
+        command(
+            "plugin_ui.job_get",
+            json!({"scope": "webxui", "id": "job-1"})
+        ),
+        Command::UiJob { .. }
+    ));
+    assert!(matches!(
+        command(
+            "plugin_ui.job_cancel",
+            json!({"scope": "webxui", "id": "job-1"})
+        ),
+        Command::UiJob { .. }
+    ));
+
+    for (method, params) in [
+        (
+            "plugin_ui.job_start",
+            json!({"service": "webxui", "capability": "publish_app"}),
+        ),
+        (
+            "plugin_ui.job_start",
+            json!({"scope": "bad scope", "service": "webxui", "capability": "publish_app"}),
+        ),
+        (
+            "plugin_ui.job_start",
+            json!({"scope": "webxui", "service": "webxui", "capability": "publish_app", "purpose": "prefetch"}),
+        ),
+        ("plugin_ui.job_wait", json!({"scope": "webxui"})),
+    ] {
+        assert_eq!(
+            call(method, params).unwrap_err().error.expect("error").code,
+            -32602,
+            "{method}"
+        );
+    }
+}
+
 /// The install domain is the caller's declaration (ADR-0050): it defaults to
 /// `plugin`, accepts `core` only for a plain install, and a value the host does
 /// not know is a parameter error rather than a silent fallback.

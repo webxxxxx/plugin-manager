@@ -883,6 +883,99 @@ fn plugin_web_ui_rpc_bridges_tools_call() {
 }
 
 #[test]
+fn plugin_web_ui_rpc_bridges_explicit_job_methods() {
+    let (_sandbox, address) = web_ui_sandbox(42);
+    let base = plugin_ui_base(&address, "demo");
+
+    let started = request(&address, "POST", "/api/v1/services/demo/start", "", b"");
+    assert_eq!(started.status, 200, "{}", started.body);
+
+    let job = request(
+        &address,
+        "POST",
+        &format!("{}rpc", base),
+        "application/json",
+        &serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "jobs.start",
+            "params": {
+                "service": "demo",
+                "capability": "status",
+                "arguments": {},
+                "timeout_ms": 600000
+            }
+        }))
+        .expect("job start body"),
+    );
+    assert_eq!(job.status, 200, "{}", job.body);
+    assert_eq!(job.body["id"], 21);
+    assert_eq!(job.body["result"]["owner"], "ui:demo", "{}", job.body);
+    assert_eq!(job.body["result"]["timeout_ms"], 600000, "{}", job.body);
+    let id = job.body["result"]["id"]
+        .as_str()
+        .expect("job id")
+        .to_string();
+
+    let waited = request(
+        &address,
+        "POST",
+        &format!("{}rpc", base),
+        "application/json",
+        &serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "jobs.wait",
+            "params": {"id": id, "wait_ms": 5000}
+        }))
+        .expect("job wait body"),
+    );
+    assert_eq!(waited.status, 200, "{}", waited.body);
+    assert_eq!(
+        waited.body["result"]["state"], "completed",
+        "{}",
+        waited.body
+    );
+    assert_eq!(
+        waited.body["result"]["result"], "pong",
+        "the job view result is the capability value, not a tools/call envelope: {}",
+        waited.body
+    );
+
+    let got = request(
+        &address,
+        "POST",
+        &format!("{}rpc", base),
+        "application/json",
+        &serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "jobs.get",
+            "params": {"id": id}
+        }))
+        .expect("job get body"),
+    );
+    assert_eq!(got.body["id"], 23);
+    assert_eq!(got.body["result"]["id"], id, "{}", got.body);
+
+    let denied = request(
+        &address,
+        "POST",
+        &format!("{}rpc", base),
+        "application/json",
+        &serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "jobs.start",
+            "params": {"service": "other", "capability": "status", "arguments": {}}
+        }))
+        .expect("denied job start body"),
+    );
+    assert_eq!(denied.status, 200, "{}", denied.body);
+    assert_eq!(denied.body["error"]["code"], -32602, "{}", denied.body);
+}
+
+#[test]
 fn a_capability_hook_answers_the_plugin_ui_rpc() {
     let (_sandbox, address) = hook_ui_sandbox(43);
     let base = plugin_ui_base(&address, "demo");

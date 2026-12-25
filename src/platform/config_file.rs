@@ -336,7 +336,7 @@ pub fn generated(settings: &Settings) -> String {
          # job_ttl_secs = 3600, job_max_per_owner = 128 (completed call-job\n\
          #   retention and per-owner cap; ADR-0070). Only jobs submitted via\n\
          #   the svcd.job_* API persist under <data>/run/jobs.\n\
-         # max_timeout = 300000 / 300000 / 300000\n\
+         # max_timeout = 600000 / 600000 / 600000\n\
          # ws_max_message_bytes = 1048576 / 1048576 / 1048576\n\
          # ws_inflight_bytes = 2097152 / 8388608 / 67108864\n\
          # ws_inflight_requests = 4 / 16 / 128\n\

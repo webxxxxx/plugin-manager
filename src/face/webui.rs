@@ -21,24 +21,25 @@ pub(crate) const MAX_GZIP_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The page-facing JSON-RPC bridge for `/plugin-ui/{id}/rpc`.
 ///
-/// The page speaks the same JSON-RPC 2.0 envelope as the plugin stdio channel;
-/// only `tools/call` is bridged, with the plugin id supplying the namespace
-/// prefix the daemon expects. Everything else is rejected locally.
+/// `tools/call` is forwarded unchanged as `registry.call`, with the plugin id
+/// supplying the namespace prefix the daemon expects. The explicit `jobs.*`
+/// methods (ADR-0072) are forwarded as `plugin_ui.job_*` with the page token's
+/// scope injected server-side. Everything else is rejected locally.
 #[derive(Debug)]
 pub enum Bridge {
-    /// Forward the call to the daemon as `registry.call`.
+    /// Forward the request to the daemon as `method` with `params`.
     Forward {
         id: Option<Value>,
-        name: String,
-        arguments: Value,
+        method: String,
+        params: Value,
     },
-    /// Answer the page with this JSON-RPC error; nothing reaches the plugin.
+    /// Answer the page with this JSON-RPC error; nothing reaches the daemon.
     Reject(rpc::Response),
 }
 
-/// Validate a page request and turn it into a `registry.call` the daemon can
-/// route to the plugin. The daemon's response id is rewritten by the caller, so
-/// the page sees its own id echoed back.
+/// Validate a page request and turn it into a control command the daemon can
+/// route. The daemon's response id is rewritten by the caller, so the page sees
+/// its own id echoed back.
 pub fn bridge_request(plugin: &str, body: &[u8]) -> Bridge {
     let Ok(text) = std::str::from_utf8(body) else {
         return Bridge::Reject(rpc::err(None, -32700, "request body is not UTF-8"));
@@ -48,11 +49,33 @@ pub fn bridge_request(plugin: &str, body: &[u8]) -> Bridge {
         Err(response) => return Bridge::Reject(response),
     };
     let id = request.id.clone();
-    if request.method != "tools/call" {
+    let method = request.method;
+    if let Some(job) = method.strip_prefix("jobs.") {
+        if !matches!(job, "start" | "wait" | "get" | "cancel") {
+            return Bridge::Reject(rpc::err(
+                id,
+                -32601,
+                "method not found; /rpc bridges tools/call and jobs.start/wait/get/cancel",
+            ));
+        }
+        let mut params = match request.params {
+            Value::Object(params) => params,
+            Value::Null => serde_json::Map::new(),
+            _ => return Bridge::Reject(rpc::err(id, -32602, "jobs.* params must be an object")),
+        };
+        // The page never supplies its own scope: it comes from the token path.
+        params.insert("scope".to_string(), Value::String(plugin.to_string()));
+        return Bridge::Forward {
+            id,
+            method: format!("plugin_ui.job_{job}"),
+            params: Value::Object(params),
+        };
+    }
+    if method != "tools/call" {
         return Bridge::Reject(rpc::err(
             id,
             -32601,
-            "method not found; /rpc only bridges tools/call",
+            "method not found; /rpc bridges tools/call and jobs.start/wait/get/cancel",
         ));
     }
     let Some(name) = request.params.get("name").and_then(Value::as_str) else {
@@ -86,8 +109,8 @@ pub fn bridge_request(plugin: &str, body: &[u8]) -> Bridge {
     };
     Bridge::Forward {
         id,
-        name,
-        arguments,
+        method: "registry.call".to_string(),
+        params: serde_json::json!({ "name": name, "arguments": arguments }),
     }
 }
 
@@ -553,14 +576,13 @@ mod tests {
     fn valid_tools_call_is_forwarded_with_the_plugin_prefix() {
         let body = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"status","arguments":{"level":2}}}"#;
         match bridge_request("demo", body) {
-            Bridge::Forward {
-                id,
-                name,
-                arguments,
-            } => {
+            Bridge::Forward { id, method, params } => {
                 assert_eq!(id, Some(serde_json::json!(7)));
-                assert_eq!(name, "demo.status");
-                assert_eq!(arguments, serde_json::json!({"level": 2}));
+                assert_eq!(method, "registry.call");
+                assert_eq!(
+                    params,
+                    serde_json::json!({"name": "demo.status", "arguments": {"level": 2}})
+                );
             }
             Bridge::Reject(response) => panic!("rejected: {:?}", response.error),
         }
@@ -571,7 +593,9 @@ mod tests {
         let body =
             br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"demo.status"}}"#;
         match bridge_request("demo", body) {
-            Bridge::Forward { name, .. } => assert_eq!(name, "demo.status"),
+            Bridge::Forward { params, .. } => {
+                assert_eq!(params["name"], "demo.status");
+            }
             Bridge::Reject(response) => panic!("rejected: {:?}", response.error),
         }
     }
@@ -581,7 +605,9 @@ mod tests {
         let body =
             br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"other.status"}}"#;
         match bridge_request("demo", body) {
-            Bridge::Forward { name, .. } => assert_eq!(name, "demo.other.status"),
+            Bridge::Forward { params, .. } => {
+                assert_eq!(params["name"], "demo.other.status");
+            }
             Bridge::Reject(response) => panic!("rejected: {:?}", response.error),
         }
     }
@@ -590,16 +616,60 @@ mod tests {
     fn missing_arguments_default_to_an_empty_object() {
         let body = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"status"}}"#;
         match bridge_request("demo", body) {
-            Bridge::Forward {
-                id,
-                name,
-                arguments,
-            } => {
+            Bridge::Forward { id, method, params } => {
                 assert_eq!(id, None);
-                assert_eq!(name, "demo.status");
-                assert_eq!(arguments, serde_json::json!({}));
+                assert_eq!(method, "registry.call");
+                assert_eq!(params["name"], "demo.status");
+                assert_eq!(params["arguments"], serde_json::json!({}));
             }
             Bridge::Reject(response) => panic!("rejected: {:?}", response.error),
+        }
+    }
+
+    #[test]
+    fn explicit_job_methods_are_forwarded_with_the_token_scope() {
+        for (request_method, control_method) in [
+            ("jobs.start", "plugin_ui.job_start"),
+            ("jobs.wait", "plugin_ui.job_wait"),
+            ("jobs.get", "plugin_ui.job_get"),
+            ("jobs.cancel", "plugin_ui.job_cancel"),
+        ] {
+            let body = format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"{request_method}","params":{{"id":"job-1","service":"demo","capability":"long","arguments":{{}},"timeout_ms":600000,"scope":"evil"}}}}"#
+            );
+            match bridge_request("demo", body.as_bytes()) {
+                Bridge::Forward { id, method, params } => {
+                    assert_eq!(id, Some(serde_json::json!(3)));
+                    assert_eq!(method, control_method);
+                    assert_eq!(params["scope"], "demo", "the page cannot spoof its scope");
+                    assert_eq!(params["id"], "job-1");
+                }
+                Bridge::Reject(response) => panic!("rejected: {:?}", response.error),
+            }
+        }
+    }
+
+    #[test]
+    fn job_methods_require_object_params_and_reject_unknown_jobs_methods() {
+        let non_object = br#"{"jsonrpc":"2.0","id":1,"method":"jobs.get","params":["job-1"]}"#;
+        match bridge_request("demo", non_object) {
+            Bridge::Reject(response) => {
+                assert_eq!(
+                    response.error.as_ref().map(|error| error.code),
+                    Some(-32602)
+                );
+            }
+            Bridge::Forward { .. } => panic!("accepted non-object params"),
+        }
+        let unknown = br#"{"jsonrpc":"2.0","id":2,"method":"jobs.list"}"#;
+        match bridge_request("demo", unknown) {
+            Bridge::Reject(response) => {
+                assert_eq!(
+                    response.error.as_ref().map(|error| error.code),
+                    Some(-32601)
+                );
+            }
+            Bridge::Forward { .. } => panic!("accepted unknown jobs method"),
         }
     }
 

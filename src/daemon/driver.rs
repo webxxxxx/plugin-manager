@@ -256,6 +256,17 @@ impl Daemon {
                 );
                 return;
             }
+            control::Command::UiJob { scope, command } => {
+                self.handle_job_command(
+                    clock,
+                    call,
+                    id,
+                    command,
+                    JobCaller::ui(scope),
+                    incoming.reply,
+                );
+                return;
+            }
             other => other,
         };
         // 纯 I/O 命令整体搬进宿主阻塞池（#551）：日志 tail、配置读写、
