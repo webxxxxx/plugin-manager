@@ -162,7 +162,18 @@ impl CallJobs {
                         index.display(),
                         error
                     );
-                    index_usable = false;
+                    index_usable = match fs::remove_file(&index) {
+                        Ok(()) => true,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                        Err(error) => {
+                            warn!(
+                                "call job: cannot remove invalid index {}: {}",
+                                index.display(),
+                                error
+                            );
+                            false
+                        }
+                    };
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -388,7 +399,7 @@ impl CallJobs {
                     finished.saturating_add(INTERNAL_RESULT_GRACE_MS) <= now_ms
                 });
             if expired {
-                record.view.result = None;
+                record.release_internal_result();
             }
         }
     }
@@ -417,14 +428,12 @@ impl CallJobs {
             .min()
     }
 
-    /// 终态 job 的对外视图；持久化结果在这里按需读盘。`consume_internal`
-    /// 为真时，内部作业的结果只交付这一次，随后从内存释放。
+    /// 终态 job 的对外视图；持久化结果在这里按需读盘。内部作业的结果只交付这一次。
     pub(super) fn take_terminal_view(
         &self,
         table: &mut Table,
         caller: &JobOwner,
         id: &str,
-        consume_internal: bool,
     ) -> Result<Option<JobView>, WaitError> {
         let Some(record) = CallJobs::visible(table, caller, id) else {
             return Err(WaitError::Unknown(id.to_string()));
@@ -432,15 +441,11 @@ impl CallJobs {
         if !record.view.is_terminal() {
             return Ok(None);
         }
-        let persisted = record.persisted;
-        let internal = record.view.is_internal();
         let view = self
             .view_with_result(record)
-            .map_err(|error| WaitError::Unavailable(error.detail().to_string()))?;
-        if consume_internal && !persisted && internal {
-            if let Some(record) = table.jobs.get_mut(id) {
-                record.view.result = None;
-            }
+            .map_err(WaitError::Unavailable)?;
+        if let Some(record) = table.jobs.get_mut(id) {
+            record.release_internal_result();
         }
         Ok(Some(view))
     }

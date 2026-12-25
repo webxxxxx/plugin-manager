@@ -98,12 +98,21 @@ struct JobRecord {
     sync_sink: Option<ReplySink>,
 }
 
-/// `job_wait` 注册失败：未知/不可见作业，或等待表已满（队列满 → Busy）。
+impl JobRecord {
+    /// 内部作业的结果只交付一次；`job_wait` 取走或 30 秒窗口到期后释放。
+    fn release_internal_result(&mut self) {
+        if !self.persisted && self.view.is_internal() {
+            self.view.result = None;
+        }
+    }
+}
+
+/// `job_wait` 注册失败：未知/不可见作业、等待表已满，或持久化结果不可读。
 #[derive(Debug)]
 pub(crate) enum WaitError {
     Unknown(String),
     Busy,
-    Unavailable(String),
+    Unavailable(ProblemError),
 }
 
 struct Waiter {
@@ -166,17 +175,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl CallJobs {
-    #[cfg(test)]
     pub(crate) fn new(paths: Arc<Paths>, ttl: Duration, max_per_owner: usize) -> CallJobs {
-        Self::with_result_bytes_per_owner(paths, ttl, max_per_owner, 64 * 1024 * 1024)
-    }
-
-    pub(crate) fn with_result_bytes_per_owner(
-        paths: Arc<Paths>,
-        ttl: Duration,
-        max_per_owner: usize,
-        result_bytes_per_owner: u64,
-    ) -> CallJobs {
         let dir = paths.run_dir.join("jobs");
         if let Err(error) = fs::create_dir_all(&dir) {
             warn!(
@@ -195,9 +194,17 @@ impl CallJobs {
                 paths,
                 ttl,
                 max_per_owner: max_per_owner.max(1),
-                result_bytes_per_owner: result_bytes_per_owner.max(1),
+                result_bytes_per_owner: 64 * 1024 * 1024,
             }),
         }
+    }
+
+    /// 在构造期设置每 owner 的结果字节上限；必须在 `CallJobs` 被克隆前调用。
+    pub(crate) fn with_result_bytes_per_owner(mut self, result_bytes_per_owner: u64) -> CallJobs {
+        let inner =
+            Arc::get_mut(&mut self.inner).expect("CallJobs must be configured before it is shared");
+        inner.result_bytes_per_owner = result_bytes_per_owner.max(1);
+        self
     }
 
     fn new_id(table: &mut Table) -> String {
@@ -376,7 +383,7 @@ impl CallJobs {
                 }
                 if internal && result_taken {
                     if let Some(record) = table.jobs.get_mut(id) {
-                        record.view.result = None;
+                        record.release_internal_result();
                     }
                 }
                 self.evict_owner(&mut table, &owner, false);
@@ -606,7 +613,7 @@ impl CallJobs {
             .unwrap_or(requested);
         {
             let mut table = lock(&self.inner.table);
-            if let Some(view) = self.take_terminal_view(&mut table, caller, id, true)? {
+            if let Some(view) = self.take_terminal_view(&mut table, caller, id)? {
                 drop(table);
                 callback(view);
                 return Ok(());

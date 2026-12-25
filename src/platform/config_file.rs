@@ -333,10 +333,10 @@ pub fn generated(settings: &Settings) -> String {
          # in time; 503 still means only that the blocking queue is full.\n\
          # Requires a daemon restart.\n\
          # default_timeout = 30000 / 30000 / 30000\n\
-         # job_ttl_secs = 3600, job_max_per_owner = 128,\n\
-         # job_result_bytes_per_owner = 67108864 (completed call-job retention,\n\
-         #   per-owner count and result-byte caps; ADR-0070). Only non-internal\n\
-         #   jobs submitted via the svcd.job_* API persist under <data>/run/jobs.\n\
+         # 调用作业（ADR-0070）：job_ttl_secs = 3600,\n\
+         # job_max_per_owner = 128, job_result_bytes_per_owner = 67108864\n\
+         #   （已完成调用作业的 TTL、每 owner 条数与结果字节上限；\n\
+         #   只有非内部作业经 svcd.job_* API 提交时才落到 <data>/run/jobs）。\n\
          # max_timeout = 600000 / 600000 / 600000\n\
          # ws_max_message_bytes = 1048576 / 1048576 / 1048576\n\
          # ws_inflight_bytes = 2097152 / 8388608 / 67108864\n\

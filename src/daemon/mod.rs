@@ -45,9 +45,9 @@ mod bridge;
 #[cfg(feature = "http")]
 mod console_events;
 mod driver;
+mod events;
 #[cfg(feature = "flow")]
 mod editor_descriptors;
-mod events;
 #[cfg(feature = "flow")]
 mod flow_api;
 #[cfg(feature = "flow")]
@@ -236,12 +236,12 @@ impl Daemon {
         );
         let pending = pending::PendingCommands::new(completion_rx);
         let watchdog = watchdog::Watchdog::new(config.settings.watchdog_enabled(workload));
-        let jobs = jobs::CallJobs::with_result_bytes_per_owner(
+        let jobs = jobs::CallJobs::new(
             config.paths.clone(),
             config.settings.job_ttl(),
             config.settings.job_max_per_owner(),
-            config.settings.job_result_bytes_per_owner(),
-        );
+        )
+        .with_result_bytes_per_owner(config.settings.job_result_bytes_per_owner());
         jobs.load();
         Daemon {
             config,

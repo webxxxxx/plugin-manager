@@ -525,14 +525,12 @@ bind = 127.0.0.1:8787
 # budget of the invocation envelope, not the memory budget.
 # default_timeout = 30000
 # max_timeout = 600000
-# Call jobs (ADR-0070): non-internal jobs submitted through the `svcd.job_*`
-# API keep their metadata in `<data>/run/jobs/index.json` and each result in
-# `<id>.result.json` (or only in memory for plain synchronous calls). Internal
-# jobs (with `purpose`) are never written to disk. Completed jobs are retained
-# for `job_ttl_secs` (default 3600), at most `job_max_per_owner` (default 128)
-# and at most `job_result_bytes_per_owner` result bytes (default 64 MiB) per
-# owner; the oldest completed jobs are evicted first. Running jobs are not
-# counted against the per-owner caps.
+# 调用作业（ADR-0070）：通过 `svcd.job_*` 提交的非内部作业把元数据写到
+# `<data>/run/jobs/index.json`，每个结果写 `<id>.result.json`（普通同步调用只留在
+# 内存）。带 `purpose` 的内部作业不写作业文件。已完成作业默认保留 `job_ttl_secs`
+# （3600 秒）、每 owner 最多 `job_max_per_owner`（128 条）且结果最多
+# `job_result_bytes_per_owner`（默认 64 MiB）；超过时先淘汰最旧的已完成作业。
+# 运行中的作业不计入每 owner 上限。
 # job_ttl_secs = 3600
 # job_max_per_owner = 128
 # job_result_bytes_per_owner = 67108864

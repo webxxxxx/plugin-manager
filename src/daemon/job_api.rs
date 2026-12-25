@@ -46,7 +46,8 @@ impl JobCaller {
 }
 
 /// 作业命令的回复通道：控制通道的 JSON-RPC 回复与 `svcd.call` 的帧回复共用
-/// 同一套状态/投影与错误码规则（未知作业 `-32602`；等待表满 `-32000 busy`）。
+/// 同一套状态/投影与错误码规则（未知作业 `-32602`；等待表满 `-32000 busy`；
+/// 持久化结果不可读 `-32000`）。
 #[derive(Clone)]
 pub(crate) enum JobReplyTarget {
     Control {
@@ -85,10 +86,10 @@ impl JobReplyTarget {
     }
 
     fn send_error(&self, error: ProblemError) {
-        let code = if matches!(&error.problem, Problem::Invalid) {
-            -32602
-        } else {
+        let code = if matches!(&error.problem, Problem::Internal) {
             -32000
+        } else {
+            -32602
         };
         match self {
             JobReplyTarget::Control { call, id, reply } => {
@@ -170,8 +171,8 @@ impl Daemon {
                     Err(WaitError::Busy) => {
                         reply.send_busy("busy: too many job waits are in flight; retry");
                     }
-                    Err(WaitError::Unavailable(detail)) => {
-                        reply.send_error(Problem::Internal.error(detail));
+                    Err(WaitError::Unavailable(error)) => {
+                        reply.send_error(error);
                     }
                 }
             }

@@ -114,8 +114,9 @@ mcp 会话与同 server 串行语义不变。
   `<id>.result.json`；启动只读索引，`job_get` / `job_wait` 按需读结果；`job_list` 只返回
   元数据摘要。原「job 记录：结果 blob 引用」的磁盘形态由本条取代，结果内容与 blob TTL
   的口径不变。
-- 带 `purpose` 的内部作业不落盘，不跨 daemon 重启保留；结果保留到第一次被 `job_wait`
-  取走，或终态后最多 30 秒，元数据仍按 TTL 留给 operator 查询。
+- 带 `purpose` 的内部作业不落盘（不写 `run/jobs` 作业文件），不跨 daemon 重启保留；结果保留到
+  第一次被 `job_wait` 取走，或终态后最多 30 秒；元数据在 TTL 内留给 operator 查询，并受
+  `job_max_per_owner` 约束。超过控制帧上限的结果仍按统一规则走临时 blob。
 - 每 owner 增加结果字节上限 `job_result_bytes_per_owner`（默认 64 MiB），与
   `job_max_per_owner` 一起按完成时间淘汰最旧的已完成作业及其结果文件。旧单文件、内联
   `result` 的作业记录不做兼容，启动时清理。
