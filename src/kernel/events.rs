@@ -55,13 +55,12 @@ pub enum Polled {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubscribeError {
     EmptyTopics,
-    TooManySubscriptions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishError {
     EmptyTopic,
-    PayloadTooLarge,
+    InvalidPayload,
 }
 
 struct StoredEvent {
@@ -78,7 +77,6 @@ struct State {
     next_seq: u64,
     ring: VecDeque<StoredEvent>,
     ring_bytes: usize,
-    next_subscription: u64,
     subscriptions: BTreeMap<u64, SubscriptionState>,
 }
 
@@ -103,7 +101,6 @@ impl HostEventBus {
                 next_seq: 0,
                 ring: VecDeque::new(),
                 ring_bytes: 0,
-                next_subscription: 1,
                 subscriptions: BTreeMap::new(),
             }),
             wake: Mutex::new(None),
@@ -127,10 +124,10 @@ impl HostEventBus {
             return Err(PublishError::EmptyTopic);
         }
         let payload_bytes = serde_json::to_vec(&payload)
-            .map_err(|_| PublishError::PayloadTooLarge)?
+            .map_err(|_| PublishError::InvalidPayload)?
             .len();
         if payload_bytes > HOST_EVENT_PAYLOAD_MAX_BYTES {
-            return Err(PublishError::PayloadTooLarge);
+            return Err(PublishError::InvalidPayload);
         }
         let seq = {
             let mut state = self.lock();
@@ -186,14 +183,9 @@ impl HostEventBus {
         let mut state = self.lock();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let seq = state.next_seq;
-        if state
+        state
             .subscriptions
-            .insert(id, SubscriptionState { topics: set, cursor: seq })
-            .is_some()
-        {
-            return Err(SubscribeError::TooManySubscriptions);
-        }
-        state.next_subscription = state.next_subscription.saturating_add(1);
+            .insert(id, SubscriptionState { topics: set, cursor: seq });
         Ok(HostSubscription { id, seq })
     }
 
@@ -303,7 +295,7 @@ mod tests {
         let oversized = json!({ "text": "x".repeat(HOST_EVENT_PAYLOAD_MAX_BYTES) });
         assert_eq!(
             bus.publish("a", oversized),
-            Err(PublishError::PayloadTooLarge)
+            Err(PublishError::InvalidPayload)
         );
     }
 

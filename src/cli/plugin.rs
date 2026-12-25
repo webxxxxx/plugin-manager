@@ -338,4 +338,23 @@ mod tests {
         );
         assert!(parse(&args(&["bundle", "a", "b"])).is_err());
     }
+    #[test]
+    fn editconfig_control_params_use_id_and_one_source() {
+        let reset = commands::config_write_params("mcp", &plugin::ConfigSource::Reset)
+            .expect("reset params");
+        assert_eq!(reset["id"], "mcp");
+        assert_eq!(reset["reset"], true);
+        assert!(reset.get("service").is_none());
+
+        let text = commands::config_write_params(
+            "mcp",
+            &plugin::ConfigSource::Text(b"{\"timeout\":1}".to_vec()),
+        )
+        .expect("text params");
+        assert_eq!(text["id"], "mcp");
+        assert_eq!(text["text"], "{\"timeout\":1}");
+        assert!(text.get("reset").is_none());
+        assert!(text.get("file").is_none());
+    }
+
 }

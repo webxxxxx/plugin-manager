@@ -336,16 +336,7 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
     // daemon 运行时走宿主控制写入，让 `service.config_changed` 能发布；
     // daemon 不可达时退回本地直写，保持离线编辑配置的能力。此时没有订阅者，
     // 下次启动后的重新订阅会回源刷新。
-    let routed = match &source {
-        plugin::ConfigSource::Reset => Some(json!({ "service": id, "reset": true })),
-        plugin::ConfigSource::File(path) => {
-            let absolute = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-            Some(json!({ "service": id, "file": absolute.to_string_lossy() }))
-        }
-        plugin::ConfigSource::Text(bytes) => String::from_utf8(bytes.clone())
-            .ok()
-            .map(|text| json!({ "service": id, "text": text })),
-    };
+    let routed = config_write_params(id, &source);
     if let Some(params) = routed {
         match channel::request(config.paths.control_dir(), "plugin.config.write", params) {
             Ok(response) => {
@@ -368,6 +359,21 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
             eprintln!("plugin: {}", error);
             EXIT_SERVICE_ERROR
         }
+    }
+}
+
+/// 把本地配置源转成控制通道 `plugin.config.write` 的参数；控制方法用 `id`
+/// 指定服务，且 `text`/`file`/`reset` 只能出现一个。
+pub(super) fn config_write_params(id: &str, source: &plugin::ConfigSource) -> Option<Value> {
+    match source {
+        plugin::ConfigSource::Reset => Some(json!({ "id": id, "reset": true })),
+        plugin::ConfigSource::File(path) => {
+            let absolute = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+            Some(json!({ "id": id, "file": absolute.to_string_lossy() }))
+        }
+        plugin::ConfigSource::Text(bytes) => String::from_utf8(bytes.clone())
+            .ok()
+            .map(|text| json!({ "id": id, "text": text })),
     }
 }
 
