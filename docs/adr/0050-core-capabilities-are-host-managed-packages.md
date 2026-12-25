@@ -178,3 +178,11 @@ core 域」以本节为准。代价：插件间不再有信任隔离，一个已
 `svcd` 增加 `job_start` / `job_wait` / `job_get` / `job_cancel` / `job_list` 能力；
 服务令牌、自调用拒绝与其余桥边界不变。job 的 owner 隔离与只对 job API 调用持久化的
 规则见 ADR-0070。
+
+## 修订（2026-12-25，#1169）
+
+回环判定只针对 svcd 自己的 HTTP 管理/UI 面：路径前缀为 `/api/v1` 或 `/plugin-ui`；
+**`/mcp` 面明确不计入回环**（维护者决定），保留 server 名仍为 `svc`/`svcd`/`mcp`。
+Agent 的 `host_tools` 对 mcp `local` 自调用桥的依赖已按 [ADR-0071](0071-agent-tool-catalog-and-host-capabilities.md)
+移除，`local` 不再是保留名。`mcp.servers` / `mcp.tools` 为 `read` effect，`mcp.call` 为
+`write`/非幂等；`mcp` 配置的 `servers` 只接受数组，legacy map 不再兼容。

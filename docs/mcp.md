@@ -26,7 +26,7 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
       "timeout_ms": 30000
     },
     {
-      "name": "local",
+      "name": "filesystem",
       "transport": "stdio",
       "command": "/usr/local/bin/some-mcp-server",
       "args": ["--stdio"],
@@ -38,8 +38,10 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 ```
 
 - 凭据只存在于这份配置里，**永远不进 flow 定义**。
-- 服务名 `svc`、`svcd`、`mcp` 是宿主保留 id，不能用作 server 名。
-- 保存时先跑包的 `configCheck`，通过才落盘；坏候选保留上一份（`config.last-good` 规则）。
+- 服务名 `svc`、`svcd`、`mcp` 是宿主保留 id，不能用作 server 名；`local` 不是保留名，只是普通外部 server 名。
+- `servers` 只接受数组；对象形状（legacy map）会被 `configCheck` 拒绝。
+- 配置字符串里的 `${secret:组.项}` 在 `configCheck` 与运行期走同一条展开路径；找不到 secret 组件时原样返回，由运行期报错。
+- 保存时先跑包的 `configCheck`（与运行期一致展开 `${secret:...}`），通过才落盘；坏候选保留上一份（`config.last-good` 规则）。
 - 保存后宿主**重启组件**让配置生效。新配置启动失败时，宿主把上一份配置放回去再启动（last-good），并把原因回报给控制台。
 
 ## 能力面
@@ -48,10 +50,18 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 
 | 能力 | 入参 | 出参 | effect |
 | --- | --- | --- | --- |
-| `mcp.tools` | `{ server, refresh? }` | `{ tools: [{ name, desc?, inputSchema? }] }` | Write（见下） |
+| `mcp.servers` | `{}` | `{ servers: [{ name, transport, timeout_ms? }], cache_ttl_s }`（不含凭据） | Read |
+| `mcp.tools` | `{ server, refresh? }` | `{ tools: [{ name, desc?, inputSchema? }] }` | Read |
 | `mcp.call` | `{ server, tool, arguments, timeout_ms? }` | 解包后的能力值（`structuredContent` 优先，单 text JSON 次之，多块是 `{content:[…]}`） | Write |
 
-能力的 effect 由 manifest 的 `capabilities[].effect` 声明（`read` / `write`；省略按 `write` 兼容旧包并告警），非幂等；`mcp.tools` 也是写操作，所以不能做 flow step 缓存。宿主 MCP 服务器面（stdio 与 `/mcp`）把宿主工具 effect 投影为 `tools/list` 的 `annotations.readOnlyHint`（`<id>.start` 恒为 `false`，`svcd.*` 工具按表内 effect），供客户端与 Agent 审批分类；`mcp.tools`/`mcp.call` 转发外部 server 时保留上游 `annotations`。
+能力的 effect 由 manifest 的 `capabilities[].effect` 声明（`read` / `write`；省略按 `write` 兼容旧包并告警）：`mcp.servers` 与 `mcp.tools` 是 `read`，`mcp.call` 是 `write`/非幂等。`mcp.tools` 只刷新本包的工具清单缓存，不做外部副作用，flow 可按 read 语义重试/缓存；`mcp.call` 不做自动重试或缓存。宿主 MCP 服务器面（stdio 与 `/mcp`）把宿主工具 effect 投影为 `tools/list` 的 `annotations.readOnlyHint`（`<id>.start` 恒为 `false`，`svcd.*` 工具按表内 effect），供客户端与 Agent 审批分类；`mcp.tools`/`mcp.call` 转发外部 server 时保留上游 `annotations`。
+
+## 调用作业、超时与并发
+
+- `mcp.call` / `mcp.tools` 的长调用走宿主调用作业（ADR-0070）：等待预算与执行预算分离，等待窗口到期只返回 `running + job_id`，不终止 MCP 工作；执行预算到期或显式取消才终止。Agent 以 `mcp.servers` 中该 server 的 `timeout_ms` 作为执行预算（缺省回落宿主 `default_timeout`），并通过 `svcd.job_start` / `svcd.job_wait` / `svcd.job_cancel` 驱动。
+- mcp core 以 `ParallelPlugin` 按 server 独立串行：不同 server 可并行；同一 server 内 `mcp.tools` 与 `mcp.call` 共享一个串行执行队列（同一 MCP 会话不并发、stdio 单 receiver 不抢回复）；`mcp.servers` 与 `status` 不等待正在进行的调用。
+- 超时/取消不丢 MCP 会话：保留 `Mcp-Session-Id` 与 stdio 子进程，只有传输/协议失效、组件停止或配置变更才重建/关闭。取消为尽力取消：向上游发 `notifications/cancelled`（HTTP 与 stdio），迟到响应丢弃；HTTP 阻塞读可能要等上游返回或读超时才释放该 server 槽位（已知限制）。关闭 HTTP 会话尽力发带认证头与 `Mcp-Session-Id` 的 `DELETE`，stdio 关闭杀子进程。
+- flow step 统一走调用作业内核但保持同步语义：节点 deadline 作为执行预算，超时/失败按既有 flow 语义处理；本轮不新增 flow 异步 job handle/output 语法，也不在 run 视图增加 job 状态。`flow.validate` 不联网；`mcp.tools` 的 `read` effect 可被 flow 按 read 语义缓存/重试，`mcp.call` 为 write/非幂等。
 
 ## 工具目录（编辑器）
 
@@ -65,10 +75,11 @@ MCP 出站客户端是**宿主托管的 core 包**（[ADR-0050](adr/0050-core-ca
 
 ## 回环
 
-包不得把 svcd 自己的 MCP/HTTP 面当作上游 server，否则一条 flow 会绕回宿主（带管理工具时还会带上 operator 权限）。判定分两半：
+包不得把 svcd 自己的 HTTP 管理/UI 面当作上游 server，否则一条 flow 会绕回宿主（带管理工具时还会带上 operator 权限）。判定分两半：
 
-- **保存期**（宿主）：server 的 url 命中宿主自己的监听端口、本机地址（loopback / `localhost` / 未指定地址 / 绑定 IP）且路径以 `/api/v1` 或 `/plugin-ui` 开头时拒绝；server 名是保留 id 时也拒绝。HTTP 配置保存与 `plugin editconfig` 都走这条。
+- **保存期**（宿主）：server 的 url 命中宿主自己的监听端口、本机地址（loopback / `localhost` / 未指定地址 / 绑定 IP）且路径以 `/api/v1` 或 `/plugin-ui` 开头时拒绝；server 名是保留 id（`svc`/`svcd`/`mcp`）时也拒绝。HTTP 配置保存与 `plugin editconfig` 都走这条。
 - **运行期**（包）：宿主 spawn core 包时注入 `SVCD_SELF_BIND=host:port`，包在调用前重复同一条判定，防止手改配置文件绕过保存期检查。
+- **`/mcp` 面不计入回环**（#1169 决定）：只拒绝 `/api/v1` 与 `/plugin-ui` 前缀；指向宿主 `/mcp` 不会被保存期或运行期拦截。保留名仍是 `svc`/`svcd`/`mcp`，`local` 已不是保留名（Agent 的 local 自调用桥见 ADR-0071）。
 
 外部 server 恰好也暴露叫 `flow.*` 的工具**不**算回环——那是外部执行，与本机 registry 无关。
 

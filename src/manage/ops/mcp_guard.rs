@@ -1,10 +1,12 @@
 //! The MCP loopback rule's host half (ADR-0050).
 //!
-//! A host-managed MCP package may not treat svcd's own MCP/HTTP face as an
-//! upstream server: doing so turns a flow step into a call back into the host
-//! (and with a management tool, into an operator-credentialed action). The
-//! package enforces the same rule at call time; this is the save-time half, so
-//! a config that would loop is refused before it is written.
+//! A host-managed MCP package may not treat svcd's own HTTP management/UI
+//! face (`/api/v1`, `/plugin-ui`) as an upstream server: doing so turns a flow
+//! step into a call back into the host (and with a management tool, into an
+//! operator-credentialed action). The `/mcp` face is explicitly not part of
+//! this rule (#1169 decision). The package enforces the same rule at call time;
+//! this is the save-time half, so a config that would loop is refused before
+//! it is written.
 //!
 //! Only the `mcp` component is checked: every other package's config is
 //! unrelated to this seam.
@@ -87,7 +89,7 @@ pub fn validate(id: &str, text: &[u8], bind: SocketAddr) -> Result<(), ProblemEr
         }
         if has_face_prefix(&target.path) {
             issues.push(format!(
-                "server {} 指向 svcd 自己的 MCP/HTTP 面（{}），会形成回环",
+                "server {} 指向 svcd 自己的 HTTP 管理/UI 面（{}），会形成回环",
                 server.name, url
             ));
         }
@@ -195,6 +197,19 @@ mod tests {
         )
         .expect_err("loopback");
         assert!(error.detail().contains("回环"), "{error}");
+    }
+
+    #[test]
+    fn the_mcp_face_is_not_a_loopback_target() {
+        validate(
+            MCP_ID,
+            &config(json!([{
+                "name": "self-mcp",
+                "url": "http://127.0.0.1:8787/mcp"
+            }])),
+            bind(),
+        )
+        .expect("/mcp is explicitly not part of the loopback rule");
     }
 
     #[test]
