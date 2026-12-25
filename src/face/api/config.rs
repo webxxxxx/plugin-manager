@@ -72,7 +72,7 @@ impl ApiFace {
             Ok(written) => {
                 let changed = previous.as_deref() != Some(written.as_slice());
                 let response = self.finish_save(budget, id, host_managed, previous, None);
-                if changed {
+                if changed && response.status == 200 {
                     self.publish_config_changed(id);
                 }
                 response
@@ -91,7 +91,7 @@ impl ApiFace {
             Ok(written) => {
                 let changed = previous.as_deref() != Some(written.as_slice());
                 let response = self.finish_save(budget, id, host_managed, previous, None);
-                if changed {
+                if changed && response.status == 200 {
                     self.publish_config_changed(id);
                 }
                 response
@@ -143,7 +143,7 @@ impl ApiFace {
             Ok(changed) => {
                 let response =
                     self.finish_save(budget, id, host_managed, previous, Some(changed));
-                if changed > 0 {
+                if changed > 0 && response.status == 200 {
                     self.publish_config_changed(id);
                 }
                 response

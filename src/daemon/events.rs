@@ -82,9 +82,6 @@ impl Daemon {
             SubscribeError::EmptyTopics => {
                 Problem::Invalid.error("events_subscribe requires at least one topic")
             }
-            SubscribeError::TooManySubscriptions => {
-                Problem::Internal.error("too many host event subscriptions")
-            }
         })?;
         self.plugin_event_subs.insert(
             plugin.to_string(),
