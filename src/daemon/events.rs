@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 
 use crate::kernel::events::{plugin_topic_allowed, Polled, SubscribeError, SERVICE_CONFIG_CHANGED};
 use crate::kernel::failure::{Problem, ProblemError};
-use crate::kernel::registry::State;
 use crate::platform::clock::Clock;
 
 use super::Daemon;
@@ -71,7 +70,7 @@ impl Daemon {
                 "plugin {plugin} is not a managed service"
             )));
         };
-        if status.summary.state != State::Running {
+        if !self.host.is_live(plugin, now) {
             return Err(Problem::Invalid.error(format!(
                 "plugin {plugin} must be running to subscribe to host events"
             )));
@@ -131,11 +130,11 @@ impl Daemon {
                 .plugin_event_subs
                 .get(&plugin)
                 .is_some_and(|subscription| {
-                    self.host.status_for_id(&plugin, now).is_some_and(|status| {
-                        status.summary.state == State::Running
-                            && status.summary.pid == subscription.pid
-                            && status.summary.since == subscription.since
-                    })
+                    self.host.is_live(&plugin, now)
+                        && self.host.status_for_id(&plugin, now).is_some_and(|status| {
+                            status.summary.pid == subscription.pid
+                                && status.summary.since == subscription.since
+                        })
                 });
             if !alive {
                 if let Some(subscription) = self.plugin_event_subs.remove(&plugin) {
