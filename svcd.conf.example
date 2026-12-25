@@ -524,7 +524,7 @@ bind = 127.0.0.1:8787
 # max_timeout is the hard ceiling the kernel clamps to. These are the call
 # budget of the invocation envelope, not the memory budget.
 # default_timeout = 30000
-# max_timeout = 300000
+# max_timeout = 600000
 # Call jobs (ADR-0070): jobs submitted through the `svcd.job_*` API keep their
 # record under `<data>/run/jobs` (or only in memory for plain synchronous
 # calls). Completed jobs are retained for `job_ttl_secs` (default 3600) and at

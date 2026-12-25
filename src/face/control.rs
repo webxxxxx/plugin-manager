@@ -128,6 +128,12 @@ pub enum Command {
     /// 调用作业的五个能力（ADR-0070）：schema 与参数解析在 [`parse_job_command`]
     /// 里，MCP 工具面、`svcd.call` 桥与 flow 的 `svcd.*` 目标共用同一份。
     Job(JobCommand),
+    /// 插件页面（`/plugin-ui/{id}/{token}/rpc`）的显式作业方法（ADR-0072）：
+    /// `scope` 是页面 token 绑定的作用域，owner 为 `JobOwner::Ui(scope)`。
+    UiJob {
+        scope: String,
+        command: JobCommand,
+    },
     ToolCall(ToolCall),
     /// v4 控制面（#726）：定义存储、run 起点与控制动作。装箱是因为
     /// `Command` 的其它分支都很小，v4 的参数表不该把整个枚举撑大。
@@ -323,6 +329,54 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
                 )
             })?;
             Command::Job(command)
+        }
+        "plugin_ui.job_start"
+        | "plugin_ui.job_wait"
+        | "plugin_ui.job_get"
+        | "plugin_ui.job_cancel" => {
+            let scope = params
+                .get("scope")
+                .and_then(Value::as_str)
+                .filter(|scope| {
+                    crate::kernel::registry::valid_id(scope)
+                        || crate::manage::parse_ui_scope(scope).is_some()
+                })
+                .ok_or_else(|| {
+                    rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        "invalid UI scope",
+                        Problem::Invalid.error_data(),
+                    )
+                })?
+                .to_string();
+            let suffix = request
+                .method
+                .strip_prefix("plugin_ui.")
+                .unwrap_or(request.method.as_str());
+            let command = parse_job_command(suffix, params).map_err(|error| {
+                rpc::err_data(
+                    id.clone(),
+                    -32602,
+                    error.detail(),
+                    error.problem.error_data(),
+                )
+            })?;
+            if matches!(
+                &command,
+                JobCommand::Start {
+                    purpose: Some(_),
+                    ..
+                }
+            ) {
+                return Err(rpc::err_data(
+                    id,
+                    -32602,
+                    "plugin UI jobs cannot set purpose",
+                    Problem::Invalid.error_data(),
+                ));
+            }
+            Command::UiJob { scope, command }
         }
         _ => {
             return Err(rpc::err_data(

@@ -205,20 +205,12 @@ impl WsStream {
                 self.queue_text(rpc::to_line(&response));
                 None
             }
-            webui::Bridge::Forward {
-                id,
-                name,
-                arguments,
-            } => {
+            webui::Bridge::Forward { id, method, params } => {
                 self.pending_id = id.clone();
                 self.call_in_flight = true;
                 let config = self.config.clone();
                 Some(Box::new(move |_budget| {
-                    match channel::request(
-                        &config,
-                        "registry.call",
-                        serde_json::json!({ "name": name, "arguments": arguments }),
-                    ) {
+                    match channel::request(&config, &method, params) {
                         Ok(mut response) => {
                             response.id = id;
                             BlockingOutcome::Ok(rpc::to_line(&response).into_bytes())

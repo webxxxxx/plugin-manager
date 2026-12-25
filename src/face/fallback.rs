@@ -8,8 +8,6 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use serde_json::json;
-
 use crate::face::blob_routes;
 use crate::face::plugin_ui::{static_assets, ui_path, unauthenticated, web_assets_for, UiPath};
 use crate::face::routes::{self, Endpoint, Owner};
@@ -210,13 +208,9 @@ fn ui_rpc(config: &Path, request: &HttpRequest, id: &str, auth: AuthKind) -> Vec
         webui::Bridge::Reject(response) => response,
         webui::Bridge::Forward {
             id: client_id,
-            name,
-            arguments,
-        } => match channel::request(
-            config,
-            "registry.call",
-            json!({ "name": name, "arguments": arguments }),
-        ) {
+            method,
+            params,
+        } => match channel::request(config, &method, params) {
             Ok(mut response) => {
                 // The local channel always uses id 1; the page gets its own id.
                 response.id = client_id;
@@ -311,6 +305,7 @@ fn method_not_allowed(allow: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn request(if_none_match: Option<&str>) -> HttpRequest {

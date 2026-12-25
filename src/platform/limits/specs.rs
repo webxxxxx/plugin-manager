@@ -416,7 +416,7 @@ pub(super) const DEFAULT_TIMEOUT: KeySpec =
     KeySpec::fixed("default_timeout", 100, 300_000, [30_000, 30_000, 30_000]);
 
 pub(super) const MAX_TIMEOUT: KeySpec =
-    KeySpec::fixed("max_timeout", 100, 600_000, [300_000, 300_000, 300_000]);
+    KeySpec::fixed("max_timeout", 100, 600_000, [600_000, 600_000, 600_000]);
 
 pub(super) const WS_MAX_MESSAGE: KeySpec =
     KeySpec::fixed("ws_max_message_bytes", 1024, 16 * MIB, [MIB, MIB, MIB]);

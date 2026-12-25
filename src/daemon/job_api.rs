@@ -34,6 +34,15 @@ impl JobCaller {
             wait_budget_ms: None,
         }
     }
+
+    /// 插件页面（`/plugin-ui/{id}/{token}/rpc`）提交的作业：owner 绑定页面
+    /// token 的实例作用域（普通插件 id 或复合应用 `<app>:<dep>`）。
+    pub(crate) fn ui(scope: String) -> JobCaller {
+        JobCaller {
+            owner: JobOwner::Ui(scope),
+            wait_budget_ms: None,
+        }
+    }
 }
 
 /// 作业命令的回复通道：控制通道的 JSON-RPC 回复与 `svcd.call` 的帧回复共用
@@ -213,11 +222,19 @@ impl Daemon {
         purpose: Option<String>,
     ) -> Result<JobView, ProblemError> {
         // 插件不能经桥对自已提交作业，否则会排在自己进程上（与直接 svcd.call
-        // 的自调用拒绝同一条规则）。
+        // 的自调用拒绝同一条规则）。页面作用域不是插件进程内的自调用，允许
+        // 给本插件/本复合应用作用域的能力起作业。
         if let JobOwner::Plugin(plugin) = owner {
             if plugin == service_id {
                 return Err(Problem::Invalid
                     .error("a plugin cannot call its own capabilities through svcd.call"));
+            }
+        }
+        if let JobOwner::Ui(scope) = owner {
+            if !ui_scope_allows(scope, service_id, capability) {
+                return Err(Problem::Invalid.error(format!(
+                    "plugin UI scope {scope} cannot start {service_id}.{capability}"
+                )));
             }
         }
         let Some(service) = self.host.service(service_id).cloned() else {
@@ -250,7 +267,7 @@ impl Daemon {
         invocation.caller = match owner {
             JobOwner::Plugin(id) => Some(Caller::Plugin(id.clone())),
             JobOwner::Flow(run) => Some(Caller::Flow(run.clone())),
-            JobOwner::Operator => None,
+            JobOwner::Ui(_) | JobOwner::Operator => None,
         };
         service
             .contract
@@ -302,6 +319,19 @@ impl Daemon {
             .unwrap_or_else(|| duration_ms(self.config.limits.control_timeout))
             .min(MAX_WAIT_MS)
     }
+}
+
+/// 插件页面作用域能起的作业范围（ADR-0072）：普通插件页面只能调自己的服务；
+/// 复合应用页面只能调当前依赖 `<dep>.` 前缀下的聚合能力。
+fn ui_scope_allows(scope: &str, service_id: &str, capability: &str) -> bool {
+    if let Some((app, dep)) = crate::manage::parse_ui_scope(scope) {
+        return service_id == app
+            && capability
+                .strip_prefix(dep)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|rest| !rest.is_empty());
+    }
+    crate::kernel::registry::valid_id(scope) && service_id == scope && !capability.is_empty()
 }
 
 /// 载体投影：内置实现直接回能力值；其余（slot、工具型包、复合应用）回 MCP
@@ -383,6 +413,18 @@ mod tests {
         // 只验证枚举映射不越界：实际调用路径在集成与 daemon 单测里。
         assert_eq!(JobOwner::Plugin("p".into()).key(), "plugin:p");
         assert_eq!(JobOwner::Flow("run-1".into()).key(), "flow:run-1");
+        assert_eq!(JobOwner::Ui("p".into()).key(), "ui:p");
         assert_eq!(JobOwner::Operator.key(), "operator");
+    }
+
+    #[test]
+    fn a_plugin_ui_scope_only_starts_its_own_services() {
+        assert!(ui_scope_allows("webxui", "webxui", "publish_app"));
+        assert!(!ui_scope_allows("webxui", "store", "publish"));
+        assert!(!ui_scope_allows("webxui", "webxui", ""));
+        assert!(ui_scope_allows("app:dep", "app", "dep.alpha"));
+        assert!(!ui_scope_allows("app:dep", "app", "other.alpha"));
+        assert!(!ui_scope_allows("app:dep", "dep", "dep.alpha"));
+        assert!(!ui_scope_allows("app:dep", "app", "dep"));
     }
 }

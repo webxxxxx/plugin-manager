@@ -99,6 +99,9 @@ allowlist 配置；能调什么由「你是谁」决定。
   `svcd.*` 管理工具只对 `agent` 插件开放，其它插件调用回 `-32601`（`job_*` 仍对所有
   插件开放）。管理调用走与控制通道相同的分发，调用方 owner 仍是
   `JobOwner::Plugin(plugin)`；经桥提交的作业 owner 也是插件，插件只能看和操作自己的作业。
+  插件页面经 `/plugin-ui/{id}/{token}/rpc` 的显式 `jobs.*` 方法提交的作业 owner 是
+  页面作用域 `JobOwner::Ui(scope)`（ADR-0072），与插件进程作业互不可见；页面桥不改变
+  `tools/call` 契约。
   `job_start` 可选 `purpose`（非空字符串）标记内部作业；内部作业不出现在插件/flow 的
   `job_list` 里，operator 可见，owner 仍可按 id `job_get` / `job_wait` / `job_cancel`。
 - 消费方示例：`store-ui`（kind=plugin）把页面的 `search` / `detail` /
