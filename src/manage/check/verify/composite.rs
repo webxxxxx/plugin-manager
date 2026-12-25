@@ -487,7 +487,7 @@ fn verify_component_payload(
             .map(|hooks| hooks.script_paths())
             .unwrap_or_default()
         {
-            if let Some(file) = nested_files.get(path) {
+            if let Some(file) = nested_files.get(path.as_str()) {
                 hooks.push(FileData {
                     path: path.to_string(),
                     data: file.data.clone(),

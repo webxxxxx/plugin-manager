@@ -134,7 +134,10 @@ node tools/install-hooks.mjs
 ```
 
 `.githooks/pre-commit` 拒绝 main 直接提交（merge 与 `SVCD_ALLOW_MAIN_COMMIT=1` 例外），
-并对含 `.rs` 的提交跑增量 `cargo check`。`core.hooksPath` 是每 clone 本地配置，CI 不受影响。
+并对含 `.rs` 的提交跑 `cargo check --all-targets`。Windows 宿主还会经 WSL 跑
+`node tools/check.mjs linux-check`，把只在 Linux 上编译的 `cfg(unix)` 代码提前挡在提交前；
+没有 WSL 时该步会失败，确需跳过请用 `git commit --no-verify`。`core.hooksPath` 是每 clone
+本地配置，CI 不受影响。
 
 ## 票面移交（handoff）
 

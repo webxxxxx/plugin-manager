@@ -11,6 +11,7 @@
 //   node tools/check.mjs no-default       cargo check --no-default-features --bin svcd
 //   node tools/check.mjs features         compile the feature matrix (default/lean/http/flow[/gui])
 //   node tools/check.mjs cross [target]   cargo check --target <target> --all-targets
+//   node tools/check.mjs linux-check      Windows 宿主：在 WSL2 里只编 Linux 的 cfg(unix) 代码
 //   node tools/check.mjs linux [filter]   Windows 宿主：在 WSL2 里跑 Linux 全量（或一个 filter）
 //   node tools/check.mjs test <filter>    cargo test <filter> --no-fail-fast -- --test-threads=1
 //   node tools/check.mjs integration      all tests/*.rs, one cap per target (CI's integration step)
@@ -322,7 +323,12 @@ function selftest() {
     if (failed !== "flow-only") {
       throw new Error("a red flow row was not reported: " + failed);
     }
-    console.log("selftest: ok (discovery, empty-dir guard, feature matrix)");
+    // Injection test for the Linux compile gate: a non-zero cargo status must
+    // fail, and a zero status must pass.
+    if (runLinuxCheck(() => 1) !== 1 || runLinuxCheck(() => 0) !== 0) {
+      throw new Error("the Linux compile gate did not propagate cargo's status");
+    }
+    console.log("selftest: ok (discovery, empty-dir guard, feature matrix, Linux compile gate)");
     return 0;
   } catch (error) {
     console.error("selftest: FAILED " + error.message);
@@ -358,12 +364,12 @@ const rest = argv.slice(1);
 /// musl CI job builds, and it compiles the `cfg(unix)` half of the tree.
 const CROSS_TARGET = "x86_64-unknown-linux-musl";
 
-/// Print only the first compiler error block and a count, so a cross-target
+/// Print only the first compiler error block and a count, so a compile gate
 /// failure reads like the test tiers instead of thousands of cargo lines.
-function reportCross(target, result) {
+function reportCompile(label, result) {
   const all = lines(result.stdout).concat(lines(result.stderr));
   const ok = result.status === 0;
-  console.log("cross: " + (ok ? "ok" : "FAILED") + " (" + target + ", all targets)");
+  console.log(label + ": " + (ok ? "ok" : "FAILED"));
   if (ok) return;
   const errorLines = all.filter(
     (line) => /^error(\[|:)/.test(line) && !line.includes("could not compile"),
@@ -387,6 +393,22 @@ function reportCross(target, result) {
   );
 }
 
+/// Print only the first compiler error block and a count, so a cross-target
+/// failure reads like the test tiers instead of thousands of cargo lines.
+function reportCross(target, result) {
+  reportCompile("cross (" + target + ", all targets)", result);
+}
+
+/// The compile-only Linux gate behind `linux` and the pre-commit hook. Split
+/// from the runner so `--selftest` can inject a failing cargo status.
+function linuxCheckArgs() {
+  return ["check", "--all-targets", "--quiet"];
+}
+
+function runLinuxCheck(run) {
+  return run(linuxCheckArgs());
+}
+
 /// Windows 路径 → WSL 里的 `/mnt/<drive>/...`；非 Windows 路径原样返回。
 function wslPath(path) {
   const match = /^([A-Za-z]):[\\/](.*)$/.exec(path);
@@ -401,7 +423,7 @@ function shellQuote(value) {
 /// One cargo invocation inside WSL, with the same summary and timeout contract
 /// as [`runTestTier`]: each target gets its own wsl.exe call, so a hung target
 /// only spends its own cap and the run stops at the first failure.
-function runCargoInWsl(args, distro, target, where) {
+function runCargoInWsl(args, distro, target, where, summarize = summarizeTests) {
   const script = `cd ${shellQuote(where)} && CARGO_TARGET_DIR=${shellQuote(target)} cargo ${args
     .map(shellQuote)
     .join(" ")}`;
@@ -425,8 +447,34 @@ function runCargoInWsl(args, distro, target, where) {
     reportTimeout(result);
     return 124;
   }
-  summarizeTests(result);
+  summarize(result);
   return result.status ?? 1;
+}
+
+/// Windows 宿主上只编译 Linux 的 `cfg(unix)` 代码：比全量 `linux` 快，
+/// 也是 pre-commit 的本地编译门。非 Windows 宿主直接编宿主目标。
+if (tier === "linux-check") {
+  if (process.platform !== "win32") {
+    const args = linuxCheckArgs();
+    console.log("check: running cargo " + args.join(" "));
+    const result = cargo(args, COMPILE_TIMEOUT_MS);
+    if (timedOut(result)) {
+      reportTimeout(result);
+      process.exit(124);
+    }
+    reportCompile("linux-check (host)", result);
+    process.exit(result.status ?? 1);
+  }
+  const distro = process.env.SVCD_WSL_DISTRO || "Debian";
+  const wslTarget = "/tmp/wt-" + basename(REPO) + "-target";
+  const where = wslPath(REPO);
+  process.exit(
+    runLinuxCheck((args) =>
+      runCargoInWsl(args, distro, wslTarget, where, (result) =>
+        reportCompile("linux-check (WSL " + distro + ")", result),
+      ),
+    ),
+  );
 }
 
 /// Windows 宿主的 Linux 半：`cfg(unix)` 测试只能在 WSL2 里真跑（docs/testing.md §6）。
@@ -458,7 +506,7 @@ if (tier === "linux") {
 }
 
 if (tier === "--help" || tier === "-h") {
-  console.log("usage: node tools/check.mjs quick|lint|no-default|features|fmt|size|cross [target]|linux [filter]|full|test <filter>");
+  console.log("usage: node tools/check.mjs quick|lint|no-default|features|fmt|size|cross [target]|linux-check|linux [filter]|full|test <filter>");
   process.exit(0);
 }
 
@@ -727,6 +775,6 @@ if (tier === "test" || tier === "full" || tier === "integration") {
 console.error(
   "check: unknown tier " +
     tier +
-    "; use quick|no-default|features|cross [target]|linux [filter]|integration|full [--parallel]|test <filter> [--parallel]",
+    "; use quick|no-default|features|cross [target]|linux-check|linux [filter]|integration|full [--parallel]|test <filter> [--parallel]",
 );
 process.exit(2);

@@ -511,7 +511,7 @@ pub fn validate_staged_payload(manifest: &Manifest, root: &Path) -> Result<(), P
             .map(|hooks| hooks.script_paths())
             .unwrap_or_default()
         {
-            let data = fs::read(root.join(path)).map_err(|error| {
+            let data = fs::read(root.join(&path)).map_err(|error| {
                 Problem::Internal.error(format!("read hook {}: {}", path, error))
             })?;
             hooks.push(FileData {
