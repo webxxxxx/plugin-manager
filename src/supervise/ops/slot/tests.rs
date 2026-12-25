@@ -54,6 +54,22 @@ fn slot() -> Slot {
     )
 }
 
+#[test]
+fn host_notification_queue_is_bounded() {
+    let slot = slot();
+    let handle = slot.handle();
+    for index in 0..NOTIFICATION_QUEUE {
+        assert!(
+            handle.notify("notifications/host_event", json!({"seq": index})),
+            "notification {index} should fit"
+        );
+    }
+    assert!(
+        !handle.notify("notifications/host_event", json!({"seq": NOTIFICATION_QUEUE})),
+        "the notification queue must reject an overflow"
+    );
+}
+
 fn queue(slot: &mut Slot, id: u64, deadline: u64) -> Receiver<String> {
     queue_at(slot, id, deadline, 0)
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 #[cfg(test)]
@@ -10,6 +11,7 @@ type Api = ();
 use crate::face::console_events::ConsoleHub;
 use crate::face::uichannel::EventBus;
 use crate::kernel::call::CallId;
+use crate::kernel::events::HostEventBus;
 use crate::kernel::registry::Registry;
 use crate::platform::config::Config;
 #[cfg(test)]
@@ -43,6 +45,7 @@ mod bridge;
 #[cfg(feature = "http")]
 mod console_events;
 mod driver;
+mod events;
 #[cfg(feature = "flow")]
 mod editor_descriptors;
 #[cfg(feature = "flow")]
@@ -119,6 +122,10 @@ struct Daemon {
     /// 控制台的 host → client 快照总线（#557）。事件循环发布，SSE 面订阅。
     #[cfg_attr(not(feature = "http"), allow(dead_code))]
     pub(crate) console: Arc<ConsoleHub>,
+    /// 宿主事件总线：宿主域变化的失效提示，供宿主内部与插件桥订阅。
+    pub(crate) host_events: Arc<HostEventBus>,
+    /// 插件事件订阅：每个插件进程至多一个，按 pid/since 校验进程身份。
+    pub(crate) plugin_event_subs: BTreeMap<String, events::PluginEventSub>,
     /// v4 控制面运行时（#726）：run 注册表、恢复与宿主桥。每个 run 一条线程，
     /// 事件循环只在这里派发它的 provider 请求。
     #[cfg(feature = "flow")]
@@ -170,6 +177,7 @@ impl Daemon {
             config,
             Arc::new(EventBus::new()),
             Arc::new(ConsoleHub::new()),
+            Arc::new(HostEventBus::new()),
             Arc::new(crate::platform::host::wake::Wake::new()),
             FlowWiring::default(),
         )
@@ -184,6 +192,7 @@ impl Daemon {
         config: Arc<Config>,
         bus: Arc<EventBus>,
         console: Arc<ConsoleHub>,
+        host_events: Arc<HostEventBus>,
         wake: Arc<crate::platform::host::wake::Wake>,
         flow: FlowWiring,
     ) -> Self {
@@ -206,6 +215,7 @@ impl Daemon {
         let mut host = Supervisor::new(config.clone(), registry, raw_hub, notifier);
         // 装配期给的是控制面与 HTTP 共用的唤醒闩；v4 运行时也拿同一个，
         // worker 投递宿主请求后能立刻叫醒事件循环。
+        host_events.set_wake(wake.clone());
         host.set_wake(wake);
         #[cfg(feature = "flow")]
         let flow_runtime = flow_runtime::FlowRuntime::new(
@@ -240,6 +250,8 @@ impl Daemon {
             #[cfg(feature = "http")]
             bus,
             console,
+            host_events,
+            plugin_event_subs: BTreeMap::new(),
             #[cfg(feature = "flow")]
             flow: flow_runtime,
             #[cfg(feature = "flow")]

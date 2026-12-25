@@ -181,6 +181,23 @@ impl Supervisor {
         self.bridge_rx.try_recv().ok()
     }
 
+    /// 给运行中的插件排一条宿主通知。没有槽、未运行或通知队列满时返回
+    /// false；调用方负责在队列恢复后发 reset。
+    pub(crate) fn notify_plugin(
+        &mut self,
+        id: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> bool {
+        let Some(slot) = self.slots.get(id) else {
+            return false;
+        };
+        if slot.machine.state != crate::kernel::registry::State::Running {
+            return false;
+        }
+        slot.handle().notify(method, params)
+    }
+
     pub(crate) fn is_running(&self, id: &str) -> bool {
         if let Some(slot) = self.slots.get(id) {
             return !matches!(slot.machine.state, State::Stopped | State::Failed);

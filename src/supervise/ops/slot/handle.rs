@@ -23,6 +23,7 @@ use super::CALL_QUEUE;
 #[derive(Clone)]
 pub(crate) struct SlotHandle {
     pub(super) requests: mpsc::SyncSender<SlotRequest>,
+    pub(super) notifications: mpsc::SyncSender<super::SlotNotification>,
     pub(super) wake: Option<Arc<Wake>>,
     pub(super) health: Arc<AtomicU8>,
 }
@@ -80,6 +81,22 @@ impl SlotHandle {
         }
     }
 
+    /// 排一条宿主通知；队列满或槽已关闭时返回 false，由调用方记下 reset。
+    pub(crate) fn notify(&self, method: &str, params: serde_json::Value) -> bool {
+        match self.notifications.try_send(super::SlotNotification {
+            method: method.to_string(),
+            params,
+        }) {
+            Ok(()) => {
+                if let Some(wake) = &self.wake {
+                    wake.notify();
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     pub(crate) fn probe(&self) -> Settled {
         match self.health.load(Ordering::SeqCst) {
             1 => Settled::Live,
@@ -117,6 +134,7 @@ impl SlotHandle {
         respond: impl Fn(&Invocation) -> Result<Value, Failure> + Send + 'static,
     ) -> SlotHandle {
         let (requests, receiver) = mpsc::sync_channel::<SlotRequest>(CALL_QUEUE);
+        let (notifications, _notification_receiver) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             for request in receiver {
                 let outcome = respond(&request.invocation);
@@ -125,6 +143,7 @@ impl SlotHandle {
         });
         SlotHandle {
             requests,
+            notifications,
             wake: None,
             // Ready: a delegating adapter must still answer Probe.
             health: Arc::new(AtomicU8::new(2)),

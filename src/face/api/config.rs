@@ -69,7 +69,14 @@ impl ApiFace {
             id,
             plugin::ConfigSource::Text(body.to_vec()),
         ) {
-            Ok(_) => self.finish_save(budget, id, host_managed, previous, None),
+            Ok(written) => {
+                let changed = previous.as_deref() != Some(written.as_slice());
+                let response = self.finish_save(budget, id, host_managed, previous, None);
+                if changed {
+                    self.publish_config_changed(id);
+                }
+                response
+            }
             Err(error) => problem_error_response(&error),
         }
     }
@@ -81,7 +88,14 @@ impl ApiFace {
         };
         let previous = self.read_active_config(id);
         match plugin::replace_config_from(&self.config.paths, id, plugin::ConfigSource::Reset) {
-            Ok(_) => self.finish_save(budget, id, host_managed, previous, None),
+            Ok(written) => {
+                let changed = previous.as_deref() != Some(written.as_slice());
+                let response = self.finish_save(budget, id, host_managed, previous, None);
+                if changed {
+                    self.publish_config_changed(id);
+                }
+                response
+            }
             Err(error) => problem_error_response(&error),
         }
     }
@@ -126,8 +140,23 @@ impl ApiFace {
             })
         };
         match result {
-            Ok(changed) => self.finish_save(budget, id, host_managed, previous, Some(changed)),
+            Ok(changed) => {
+                let response =
+                    self.finish_save(budget, id, host_managed, previous, Some(changed));
+                if changed > 0 {
+                    self.publish_config_changed(id);
+                }
+                response
+            }
             Err(error) => form_error_response("plugin", id, error),
+        }
+    }
+
+    /// 配置写入成功后发布 `service.config_changed`；事件只是失效提示，
+    /// 订阅者会回权威来源重新读取。发布失败只记日志，不影响配置保存结果。
+    fn publish_config_changed(&self, id: &str) {
+        if let Err(error) = self.host_events.publish_service_config_changed(id) {
+            warn!("cannot publish service.config_changed for {id}: {error:?}");
         }
     }
 

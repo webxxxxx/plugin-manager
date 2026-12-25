@@ -471,13 +471,19 @@ pub(super) fn read_config_text(config: &Config, id: &str) -> Result<Value, Probl
 }
 
 /// 纯 I/O：替换一个插件当前生效的配置（与 HTTP config PUT 同一把锁）。
+/// 返回响应值和配置内容是否真的变化，供调用方决定是否发布宿主事件。
 pub(super) fn write_config_text(
     config: &Config,
     id: &str,
     source: plugin::ConfigSource,
-) -> Result<Value, ProblemError> {
+) -> Result<(Value, bool), ProblemError> {
+    let previous = plugin::active_config(&config.paths, id).and_then(|path| fs::read(path).ok());
     let data = plugin::replace_config_from(&config.paths, id, source)?;
-    Ok(json!({ "ok": true, "id": id, "bytes": data.len() }))
+    let changed = previous.as_deref() != Some(data.as_slice());
+    Ok((
+        json!({ "ok": true, "id": id, "bytes": data.len() }),
+        changed,
+    ))
 }
 
 /// 纯 I/O：把一个插件导出成 `.spkb`（或只导出配置文本）。

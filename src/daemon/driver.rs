@@ -59,6 +59,9 @@ impl Daemon {
             if self.drain_bridge(clock) {
                 self.host.pump(now);
             }
+            if self.dispatch_host_events(now) {
+                self.host.pump(now);
+            }
             if self.host.take_rescan_request() {
                 self.begin_reload_internal();
             }
@@ -271,7 +274,11 @@ impl Daemon {
         };
         // 纯 I/O 命令整体搬进宿主阻塞池（#551）：日志 tail、配置读写、
         // verify/bundle/export 不需要 Supervisor/Engine，worker 跑完直接回包。
-        let command = match blocking::Job::from_command(command, self.config.clone()) {
+        let command = match blocking::Job::from_command(
+            command,
+            self.config.clone(),
+            self.host_events.clone(),
+        ) {
             Ok(job) => {
                 let work = blocking::Work {
                     job,

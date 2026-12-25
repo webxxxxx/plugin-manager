@@ -333,6 +333,32 @@ fn edit_config(config: &Config, id: &str, print: bool, file: Option<&Path>, rese
         }
     }
 
+    // daemon 运行时走宿主控制写入，让 `service.config_changed` 能发布；
+    // daemon 不可达时退回本地直写，保持离线编辑配置的能力。此时没有订阅者，
+    // 下次启动后的重新订阅会回源刷新。
+    let routed = match &source {
+        plugin::ConfigSource::Reset => Some(json!({ "service": id, "reset": true })),
+        plugin::ConfigSource::File(path) => {
+            let absolute = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+            Some(json!({ "service": id, "file": absolute.to_string_lossy() }))
+        }
+        plugin::ConfigSource::Text(bytes) => String::from_utf8(bytes.clone())
+            .ok()
+            .map(|text| json!({ "service": id, "text": text })),
+    };
+    if let Some(params) = routed {
+        match channel::request(config.paths.control_dir(), "plugin.config.write", params) {
+            Ok(response) => {
+                if let Some(error) = response.error {
+                    client::report_error("plugin", &error);
+                    return EXIT_SERVICE_ERROR;
+                }
+                println!("config updated; restart the plugin to apply");
+                return EXIT_OK;
+            }
+            Err(_) => {}
+        }
+    }
     match plugin::replace_config_from(&config.paths, id, source) {
         Ok(_) => {
             println!("config updated; restart the plugin to apply");

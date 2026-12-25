@@ -1,0 +1,200 @@
+//! 宿主事件订阅适配器：校验插件桥的订阅请求，并在事件循环里把事件推给插件。
+//!
+//! 事件总线本身在 [`crate::kernel::events`]；这里只处理插件桥的白名单、进程
+//! 身份校验、通知投递与溢出时的 reset。订阅随插件进程结束失效，新进程必须
+//! 重新订阅。
+
+use serde_json::{json, Value};
+
+use crate::kernel::events::{plugin_topic_allowed, Polled, SubscribeError, SERVICE_CONFIG_CHANGED};
+use crate::kernel::failure::{Problem, ProblemError};
+use crate::kernel::registry::State;
+use crate::platform::clock::Clock;
+
+use super::Daemon;
+
+#[derive(Debug, Clone)]
+pub(super) struct PluginEventSub {
+    id: u64,
+    pid: Option<u32>,
+    since: Option<u64>,
+    pending_reset: bool,
+}
+
+fn parse_subscribe_topics(arguments: &Value) -> Result<Vec<String>, ProblemError> {
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| Problem::Invalid.error("events_subscribe arguments must be an object"))?;
+    for key in object.keys() {
+        if key != "topics" {
+            return Err(Problem::Invalid.error(format!(
+                "unknown events_subscribe argument: {key}"
+            )));
+        }
+    }
+    let topics = object
+        .get("topics")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Problem::Invalid.error("events_subscribe requires topics array"))?;
+    let mut parsed = Vec::new();
+    for topic in topics {
+        let topic = topic
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| Problem::Invalid.error("topics must contain non-empty strings"))?;
+        if !plugin_topic_allowed(topic) {
+            return Err(Problem::Invalid.error(format!(
+                "topic {topic:?} is not open to plugin subscriptions; available topics: {SERVICE_CONFIG_CHANGED}"
+            )));
+        }
+        if !parsed.iter().any(|existing| existing == topic) {
+            parsed.push(topic.to_string());
+        }
+    }
+    if parsed.is_empty() {
+        return Err(Problem::Invalid.error("events_subscribe requires at least one topic"));
+    }
+    Ok(parsed)
+}
+
+impl Daemon {
+    pub(super) fn host_events_subscribe(
+        &mut self,
+        clock: &Clock,
+        plugin: &str,
+        arguments: &Value,
+    ) -> Result<Value, ProblemError> {
+        let topics = parse_subscribe_topics(arguments)?;
+        let now = clock.now();
+        let Some(status) = self.host.status_for_id(plugin, now) else {
+            return Err(Problem::Invalid.error(format!(
+                "plugin {plugin} is not a managed service"
+            )));
+        };
+        if status.summary.state != State::Running {
+            return Err(Problem::Invalid.error(format!(
+                "plugin {plugin} must be running to subscribe to host events"
+            )));
+        }
+        if let Some(old) = self.plugin_event_subs.remove(plugin) {
+            self.host_events.unsubscribe(old.id);
+        }
+        let subscription = self.host_events.subscribe(&topics).map_err(|error| match error {
+            SubscribeError::EmptyTopics => {
+                Problem::Invalid.error("events_subscribe requires at least one topic")
+            }
+            SubscribeError::TooManySubscriptions => {
+                Problem::Internal.error("too many host event subscriptions")
+            }
+        })?;
+        self.plugin_event_subs.insert(
+            plugin.to_string(),
+            PluginEventSub {
+                id: subscription.id,
+                pid: status.summary.pid,
+                since: status.summary.since,
+                pending_reset: false,
+            },
+        );
+        Ok(json!({ "seq": subscription.seq }))
+    }
+
+    pub(super) fn host_events_unsubscribe(
+        &mut self,
+        plugin: &str,
+        arguments: &Value,
+    ) -> Result<Value, ProblemError> {
+        let empty = arguments
+            .as_object()
+            .is_some_and(|object| object.is_empty());
+        if !empty {
+            return Err(Problem::Invalid.error(
+                "events_unsubscribe arguments must be an empty object",
+            ));
+        }
+        if let Some(subscription) = self.plugin_event_subs.remove(plugin) {
+            self.host_events.unsubscribe(subscription.id);
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    /// 事件循环每次醒来时调用：清理已停止/已重启插件的订阅，把新事件排进
+    /// 对应插件的通知队列。返回是否排入了通知（调用方随后 pump 一次）。
+    pub(super) fn dispatch_host_events(
+        &mut self,
+        now: crate::platform::clock::Now,
+    ) -> bool {
+        let plugins: Vec<String> = self.plugin_event_subs.keys().cloned().collect();
+        let mut sent = false;
+        for plugin in plugins {
+            let alive = self
+                .plugin_event_subs
+                .get(&plugin)
+                .is_some_and(|subscription| {
+                    self.host.status_for_id(&plugin, now).is_some_and(|status| {
+                        status.summary.state == State::Running
+                            && status.summary.pid == subscription.pid
+                            && status.summary.since == subscription.since
+                    })
+                });
+            if !alive {
+                if let Some(subscription) = self.plugin_event_subs.remove(&plugin) {
+                    self.host_events.unsubscribe(subscription.id);
+                }
+                continue;
+            }
+            let (id, pending_reset) = {
+                let subscription = &self.plugin_event_subs[&plugin];
+                (subscription.id, subscription.pending_reset)
+            };
+            if pending_reset {
+                if self.host.notify_plugin(
+                    &plugin,
+                    "notifications/host_event_reset",
+                    json!({ "seq": self.host_events.latest_seq() }),
+                ) {
+                    if let Some(subscription) = self.plugin_event_subs.get_mut(&plugin) {
+                        subscription.pending_reset = false;
+                    }
+                    sent = true;
+                }
+                continue;
+            }
+            match self.host_events.poll(id) {
+                Polled::Empty => {}
+                Polled::Reset { seq } => {
+                    if self.host.notify_plugin(
+                        &plugin,
+                        "notifications/host_event_reset",
+                        json!({ "seq": seq }),
+                    ) {
+                        sent = true;
+                    } else if let Some(subscription) = self.plugin_event_subs.get_mut(&plugin) {
+                        subscription.pending_reset = true;
+                    }
+                }
+                Polled::Events(events) => {
+                    let mut failed = false;
+                    for event in events {
+                        let params = json!({
+                            "seq": event.seq,
+                            "topic": event.topic,
+                            "payload": event.payload,
+                        });
+                        if !self.host.notify_plugin(&plugin, "notifications/host_event", params) {
+                            failed = true;
+                            break;
+                        }
+                        sent = true;
+                    }
+                    if failed {
+                        if let Some(subscription) = self.plugin_event_subs.get_mut(&plugin) {
+                            subscription.pending_reset = true;
+                        }
+                    }
+                }
+            }
+        }
+        sent
+    }
+}

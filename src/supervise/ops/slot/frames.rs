@@ -451,6 +451,18 @@ impl Slot {
         }
     }
 
+    /// 把 daemon 排队的宿主通知写给插件。进程不处于 Running 时直接丢弃；
+    /// 订阅在插件停止后已失效，重启的进程必须重新订阅。
+    pub(super) fn drain_notifications(&mut self) {
+        if self.machine.state != State::Running {
+            while self.notification_rx.try_recv().is_ok() {}
+            return;
+        }
+        while let Ok(notification) = self.notification_rx.try_recv() {
+            self.write_notification(&notification.method, notification.params);
+        }
+    }
+
     pub(super) fn handle_notification(&mut self, method: &str, params: Option<&Value>) {
         if method == "notifications/progress" {
             if let Some(token) = params
