@@ -98,7 +98,7 @@ fn settings_get_reports_values_sources_and_metadata() {
     assert_eq!(response.status, 200, "{:?}", response.body);
     let keys = response.body["keys"].as_array().expect("keys");
     // 路由必须投影当前构建能应用的每个配置键；config_doc 的守卫保证表是诚实的，
-    // 这里再钉住投影的条数。基线 70：主表 69 键加 builtin 2 键减去桌面组
+    // 这里再钉住投影的条数。基线 73：主表 72 键加 builtin 2 键减去桌面组
     // 1 键（`close_action`）。编排组（13 个键：
     // #726 的 5 个、#792 的 1 个 journal 单事件上限与 3 个求值上限、#798 的输出
     // 内联上限、#801 的输出保留三键）跟随 `flow`，桌面组（`close_action`）跟随
@@ -108,7 +108,7 @@ fn settings_get_reports_values_sources_and_metadata() {
     let desktop = if cfg!(feature = "gui") { 1 } else { 0 };
     assert_eq!(
         keys.len(),
-        70 + optional + desktop,
+        73 + optional + desktop,
         "the screen shows every documented key its build can apply"
     );
     assert_eq!(

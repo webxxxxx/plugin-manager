@@ -85,15 +85,20 @@ impl JobReplyTarget {
     }
 
     fn send_error(&self, error: ProblemError) {
+        let code = if matches!(&error.problem, Problem::Invalid) {
+            -32602
+        } else {
+            -32000
+        };
         match self {
             JobReplyTarget::Control { call, id, reply } => {
-                let response = problem_response(id.clone(), -32602, error);
+                let response = problem_response(id.clone(), code, error);
                 reply.send(rpc::to_line(&stamp_call(response, *call)));
             }
             JobReplyTarget::Bridge { request, .. } => {
                 self.send_line(rpc::to_line(&rpc::err(
                     Some(json!(request)),
-                    -32602,
+                    code,
                     error.detail(),
                 )));
             }
@@ -165,6 +170,9 @@ impl Daemon {
                     Err(WaitError::Busy) => {
                         reply.send_busy("busy: too many job waits are in flight; retry");
                     }
+                    Err(WaitError::Unavailable(detail)) => {
+                        reply.send_error(Problem::Internal.error(detail));
+                    }
                 }
             }
             JobCommand::Get { id } => {
@@ -211,7 +219,7 @@ impl Daemon {
         }
     }
 
-    /// 提交一个通过 job API 提交的调用作业（落盘、owner 隔离）。
+    /// 提交一个通过 job API 提交的调用作业（非内部落盘、owner 隔离）。
     pub(crate) fn start_job(
         &mut self,
         service_id: &str,

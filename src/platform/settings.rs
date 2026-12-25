@@ -67,6 +67,9 @@ pub struct Settings {
     /// 每个 owner 最多保留多少条已完成的调用作业（默认 128，至少 1）。
     /// 见 ADR-0070。
     pub job_max_per_owner: Option<usize>,
+    /// 每个 owner 的持久化作业结果文件总字节上限（默认 64 MiB，至少 1）。
+    /// 见 ADR-0070。
+    pub job_result_bytes_per_owner: Option<u64>,
     /// How often the supervisor compares the `services.d` fingerprint and
     /// reconciles. Milliseconds; `0` disables the periodic rescan. Default:
     /// 5000.
@@ -298,6 +301,13 @@ impl Settings {
     /// 每个 owner 最多保留的已完成调用作业数（ADR-0070）：默认 128。
     pub fn job_max_per_owner(&self) -> usize {
         self.job_max_per_owner.unwrap_or(128).max(1)
+    }
+
+    /// 每个 owner 的持久化作业结果文件总字节上限（ADR-0070）：默认 64 MiB。
+    pub fn job_result_bytes_per_owner(&self) -> u64 {
+        self.job_result_bytes_per_owner
+            .unwrap_or(64 * 1024 * 1024)
+            .max(1)
     }
 }
 
@@ -732,6 +742,25 @@ mod tests {
             )
             .expect("parse");
             assert!(!settings.allow_insecure_install, "{value}");
+        }
+    }
+
+    #[test]
+    fn job_result_byte_cap_parses_and_rejects_zero() {
+        let settings = parse(
+            "job_result_bytes_per_owner = 1234\n",
+            Path::new("/etc/svcd"),
+        )
+        .expect("parse");
+        assert_eq!(settings.job_result_bytes_per_owner, Some(1234));
+        assert_eq!(settings.job_result_bytes_per_owner(), 1234);
+        assert_eq!(
+            Settings::default().job_result_bytes_per_owner(),
+            64 * 1024 * 1024
+        );
+        for key in ["job_max_per_owner", "job_result_bytes_per_owner"] {
+            let text = format!("{key} = 0\n");
+            assert!(parse(&text, Path::new("/etc/svcd")).is_err(), "{key}");
         }
     }
 

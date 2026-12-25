@@ -201,6 +201,16 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                 }
                 settings.job_max_per_owner = Some(max);
             }
+            "job_result_bytes_per_owner" => {
+                let max = parse_u64(value, "job_result_bytes_per_owner", index)?;
+                if max == 0 {
+                    return Err(format!(
+                        "line {}: job_result_bytes_per_owner must be greater than zero",
+                        index + 1
+                    ));
+                }
+                settings.job_result_bytes_per_owner = Some(max);
+            }
             "rescan_interval_ms" => {
                 settings.rescan_interval_ms = Some(parse_u64(value, "rescan_interval_ms", index)?)
             }
