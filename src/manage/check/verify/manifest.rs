@@ -6,6 +6,7 @@ use super::*;
 use super::capability::{check_capability_delivery, check_capability_names, check_modes};
 use super::tray::check_tray;
 use crate::kernel::registry::{valid_id, Ready};
+use crate::manage::model::manifest::PostInstall;
 
 /// Icon ceilings: one file per format, and the whole icon set stays small
 /// enough that it never competes with the payload budget.
@@ -534,43 +535,93 @@ pub fn declares_hooks(manifest: &Manifest) -> bool {
     manifest
         .hooks
         .as_ref()
-        .map(|hooks| hooks.post_install.is_some() || hooks.pre_remove.is_some())
+        .map(|hooks| !hooks.script_paths().is_empty())
         .unwrap_or(false)
 }
 
 /// Hooks are package-signed executables under `hooks/`; the manifest path is
-/// resolved inside the installed version directory at run time.
+/// resolved inside the installed version directory at run time. Capability
+/// calls are declarative, so they are validated against the manifest's own
+/// capability list and need no `allow_hooks` opt-in.
 pub(crate) fn check_hooks(manifest: &Manifest) -> Result<(), ProblemError> {
-    for (name, path) in [
-        (
-            "postInstall",
-            manifest
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.post_install.as_deref()),
-        ),
-        (
-            "preRemove",
-            manifest
-                .hooks
-                .as_ref()
-                .and_then(|hooks| hooks.pre_remove.as_deref()),
-        ),
-    ] {
-        let Some(path) = path else { continue };
-        check_path(path)?;
-        if !path.starts_with("hooks/") {
-            return Err(Problem::Invalid.error(format!("{} must be under hooks/: {}", name, path)));
-        }
-        let file = manifest
-            .files
-            .iter()
-            .find(|file| file.path == path)
-            .ok_or_else(|| {
-                Problem::Invalid.error(format!("{} is not in files[]: {}", name, path))
-            })?;
-        check_hook_executable(name, path, file.mode)?;
+    let Some(hooks) = manifest.hooks.as_ref() else {
+        return Ok(());
+    };
+    if let Some(path) = hooks.pre_remove.as_deref() {
+        check_hook_path(manifest, "preRemove", path)?;
     }
+    match &hooks.post_install {
+        None => {}
+        Some(PostInstall::Script(path)) => check_hook_path(manifest, "postInstall", path)?,
+        Some(PostInstall::Actions(actions)) => {
+            if actions.is_empty() {
+                return Err(Problem::Invalid
+                    .error("hooks.postInstall actions must not be empty"));
+            }
+            for (index, action) in actions.iter().enumerate() {
+                match (&action.script, &action.call) {
+                    (Some(path), None) => {
+                        if action.arguments.is_some() {
+                            return Err(Problem::Invalid.error(format!(
+                                "hooks.postInstall[{index}] script action cannot carry arguments"
+                            )));
+                        }
+                        check_hook_path(manifest, "postInstall", path)?;
+                    }
+                    (None, Some(call)) => {
+                        if call.trim().is_empty() || call != call.trim() {
+                            return Err(Problem::Invalid.error(format!(
+                                "hooks.postInstall[{index}].call must be a non-empty capability name"
+                            )));
+                        }
+                        if call.starts_with("svc.") {
+                            return Err(Problem::Invalid.error(format!(
+                                "hooks.postInstall[{index}].call may not call host svc.*: {call}"
+                            )));
+                        }
+                        if !manifest.capabilities.iter().any(|cap| cap.name == *call) {
+                            return Err(Problem::Invalid.error(format!(
+                                "hooks.postInstall[{index}].call is not declared by this package: {call}"
+                            )));
+                        }
+                        if action
+                            .arguments
+                            .as_ref()
+                            .is_some_and(|value| !value.is_object())
+                        {
+                            return Err(Problem::Invalid.error(format!(
+                                "hooks.postInstall[{index}].arguments must be an object"
+                            )));
+                        }
+                    }
+                    _ => {
+                        return Err(Problem::Invalid.error(format!(
+                            "hooks.postInstall[{index}] must declare exactly one of script or call"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_hook_path(manifest: &Manifest, name: &str, path: &str) -> Result<(), ProblemError> {
+    check_path(path)?;
+    if !path.starts_with("hooks/") {
+        return Err(Problem::Invalid.error(format!(
+            "{} must be under hooks/: {}",
+            name, path
+        )));
+    }
+    let file = manifest
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .ok_or_else(|| {
+            Problem::Invalid.error(format!("{} is not in files[]: {}", name, path))
+        })?;
+    check_hook_executable(name, path, file.mode)?;
     Ok(())
 }
 

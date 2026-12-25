@@ -3,12 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::kernel::failure::{Problem, ProblemError};
-use crate::kernel::hook::{HookSpec, Hooks, TIMEOUT_MS};
+use crate::kernel::hook::{HookSpec, Hooks, PostInstallCall, TIMEOUT_MS};
 use crate::kernel::registry::{Interpreter, Service};
 use crate::manage as package;
 use crate::manage::check::interpreter;
 use crate::manage::model::layout::{current_version, current_version_at};
-use crate::manage::model::manifest::Package;
+use crate::manage::model::manifest::{Package, PostInstallActionKind};
 use crate::manage::ops::config::{write_config, write_hash};
 use crate::manage::ops::scan::{resolve_interpreter, service_from_manifest};
 use crate::manage::{
@@ -242,61 +242,80 @@ fn run_post_install_manifest(
     manifest: &package::Manifest,
     id: &str,
     version_dir: &Path,
+    service: &Service,
     hooks: &mut dyn Hooks,
 ) -> Result<(), ProblemError> {
-    let Some(path) = manifest
-        .hooks
-        .as_ref()
-        .and_then(|hooks| hooks.post_install.as_deref())
-    else {
-        return Ok(());
-    };
-    hooks
-        .run(&HookSpec {
-            id,
-            version: &manifest.version,
-            action: "post-install",
-            version_dir,
-            path,
-            timeout_ms: TIMEOUT_MS,
-        })
-        .map_err(|error| {
-            ProblemError::new(
-                error.problem,
-                format!("post-install hook failed: {}", error),
-            )
-        })
+    run_post_install_actions(manifest, id, version_dir, service, hooks)
 }
 
 fn run_post_install(
     package: &Package,
     id: &str,
     version_dir: &Path,
+    service: &Service,
     hooks: &mut dyn Hooks,
 ) -> Result<(), ProblemError> {
-    let Some(path) = package
-        .manifest
-        .hooks
-        .as_ref()
-        .and_then(|hooks| hooks.post_install.as_deref())
-    else {
+    run_post_install_actions(&package.manifest, id, version_dir, service, hooks)
+}
+
+fn run_post_install_actions(
+    manifest: &package::Manifest,
+    id: &str,
+    version_dir: &Path,
+    service: &Service,
+    hooks: &mut dyn Hooks,
+) -> Result<(), ProblemError> {
+    let actions = manifest
+        .post_install_actions()
+        .map_err(|error| Problem::Invalid.error(error))?;
+    if actions.is_empty() {
         return Ok(());
-    };
-    hooks
-        .run(&HookSpec {
-            id,
-            version: &package.manifest.version,
-            action: "post-install",
-            version_dir,
-            path,
-            timeout_ms: TIMEOUT_MS,
-        })
-        .map_err(|error| {
-            ProblemError::new(
-                error.problem,
-                format!("post-install hook failed: {}", error),
-            )
-        })
+    }
+    hooks.begin_post_install(service)?;
+    let result = (|| -> Result<(), ProblemError> {
+        for action in actions {
+            match action {
+                PostInstallActionKind::Script(path) => {
+                    hooks
+                        .run(&HookSpec {
+                            id,
+                            version: &manifest.version,
+                            action: "post-install",
+                            version_dir,
+                            path: &path,
+                            timeout_ms: TIMEOUT_MS,
+                        })
+                        .map_err(|error| {
+                            ProblemError::new(
+                                error.problem,
+                                format!("post-install hook failed: {}", error),
+                            )
+                        })?;
+                }
+                PostInstallActionKind::Call { call, arguments } => {
+                    hooks
+                        .call(&PostInstallCall {
+                            capability: &call,
+                            arguments: &arguments,
+                        })
+                        .map_err(|error| {
+                            ProblemError::new(
+                                error.problem,
+                                format!("post-install call {} failed: {}", call, error),
+                            )
+                        })?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        if let Err(abort) = hooks.abort_post_install(id) {
+            warn!("plugin {}: post-install abort failed: {}", id, abort);
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Remove stale staging directories. Called once at daemon startup.

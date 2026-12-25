@@ -322,11 +322,29 @@ pub(super) fn assemble_manifest(
         .get("hooks")
         .and_then(Value::as_object)
         .map(|hooks| {
-            hooks
-                .values()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
+            let mut paths = BTreeSet::new();
+            for (key, value) in hooks {
+                if key == "postInstall" {
+                    match value {
+                        Value::String(path) => {
+                            paths.insert(path.clone());
+                        }
+                        Value::Array(actions) => {
+                            for action in actions {
+                                if let Some(path) =
+                                    action.get("script").and_then(Value::as_str)
+                                {
+                                    paths.insert(path.to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if let Some(path) = value.as_str() {
+                    paths.insert(path.to_string());
+                }
+            }
+            paths
         })
         .unwrap_or_default();
     #[cfg(unix)]

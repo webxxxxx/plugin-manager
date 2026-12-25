@@ -496,10 +496,117 @@ pub struct FileEntry {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Hooks {
-    #[serde(rename = "postInstall")]
-    pub post_install: Option<String>,
+    #[serde(rename = "postInstall", default)]
+    pub post_install: Option<PostInstall>,
     #[serde(rename = "preRemove")]
     pub pre_remove: Option<String>,
+}
+
+/// `hooks.postInstall`: the original form is one script path; the extended
+/// form is an ordered list of post-install actions.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum PostInstall {
+    Script(String),
+    Actions(Vec<PostInstallAction>),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PostInstallAction {
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default, rename = "call")]
+    pub call: Option<String>,
+    #[serde(default)]
+    pub arguments: Option<serde_json::Value>,
+}
+
+/// A validated post-install action. Script actions execute a package file;
+/// call actions invoke a capability on the installed service itself.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PostInstallActionKind {
+    Script(String),
+    Call {
+        call: String,
+        arguments: serde_json::Value,
+    },
+}
+
+impl Hooks {
+    pub fn post_install_scripts(&self) -> Vec<String> {
+        self.post_install_actions()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|action| match action {
+                PostInstallActionKind::Script(path) => Some(path),
+                PostInstallActionKind::Call { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Script paths that must be validated as package executables.
+    pub fn script_paths(&self) -> Vec<String> {
+        let mut paths = self.post_install_scripts();
+        if let Some(pre) = self.pre_remove.as_deref() {
+            paths.push(pre.to_string());
+        }
+        paths
+    }
+
+    pub fn has_post_install(&self) -> bool {
+        self.post_install_actions()
+            .map(|actions| !actions.is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn post_install_actions(&self) -> Result<Vec<PostInstallActionKind>, String> {
+        let Some(raw) = self.post_install.as_ref() else {
+            return Ok(Vec::new());
+        };
+        match raw {
+            PostInstall::Script(path) => Ok(vec![PostInstallActionKind::Script(path.clone())]),
+            PostInstall::Actions(actions) => actions
+                .iter()
+                .enumerate()
+                .map(|(index, action)| match (&action.script, &action.call) {
+                    (Some(script), None) => {
+                        if action.arguments.is_some() {
+                            return Err(format!(
+                                "postInstall[{index}] script action cannot carry arguments"
+                            ));
+                        }
+                        Ok(PostInstallActionKind::Script(script.clone()))
+                    }
+                    (None, Some(call)) => Ok(PostInstallActionKind::Call {
+                        call: call.clone(),
+                        arguments: action
+                            .arguments
+                            .clone()
+                            .unwrap_or_else(|| serde_json::json!({})),
+                    }),
+                    _ => Err(format!(
+                        "postInstall[{index}] must declare exactly one of script or call"
+                    )),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Manifest {
+    pub fn post_install_actions(&self) -> Result<Vec<PostInstallActionKind>, String> {
+        match self.hooks.as_ref() {
+            Some(hooks) => hooks.post_install_actions(),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn has_post_install(&self) -> bool {
+        self.hooks
+            .as_ref()
+            .map(Hooks::has_post_install)
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

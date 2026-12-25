@@ -287,7 +287,8 @@ fn generates_a_minimal_manifest_and_detects_the_only_executable() {
         manifest
             .hooks
             .as_ref()
-            .and_then(|hooks| hooks.post_install.as_deref()),
+            .and_then(|hooks| hooks.post_install_scripts().first().cloned())
+            .as_deref(),
         Some("hooks/post-install")
     );
 }

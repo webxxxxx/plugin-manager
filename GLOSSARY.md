@@ -234,6 +234,18 @@ _Avoid_: 返回值、回调函数
 一次调用期间、`done` 之前投递的进度或数据块（`EventKind` 为 `progress` / `data`）。它不替代结果：结果仍由 `Reply` 一次性交付。flow step 通过 `Wire::call` 的 `events` sink 接收，按 `(step, attempt)` 记进 run 记录（有界、可截断、记录路径永不判失败）；管理面仍用原控制通道的 progress 投影。step 声明的 `stream` 策略（collect/fold）可以把数据事件折成单值，超限或表达式错误按 step 失败处理（#524）。首批真实生产者是 `url.sse` / `url.ws`（#521）。见 [ADR-0013](docs/adr/0013-service-contract-interface.md)。
 _Avoid_: 日志事件、流式回复（那是把无界流塞进 `Reply`；collect/fold 折成单值）
 
+**宿主事件（Host event）**:
+宿主拥有的状态变化通知，由宿主发布并通过事件总线广播给订阅者；它只作失效提示，不携带权威状态，也不替代调用期事件或 flow 事件。
+_Avoid_: 事件（调用期 `EventKind`）、通知（插件 UI 通知）、消息、日志
+
+**宿主事件总线（Host event bus）**:
+宿主进程内面向宿主事件的有界序列与订阅分发设施；不持久化、不做事件溯源，也不承载调用进度、flow 事件环或插件 UI 通知。
+_Avoid_: 消息队列、事件溯源、事件环（feed ring）
+
+**宿主事件订阅（Host event subscription）**:
+插件进程向宿主登记、从此只接收匹配 topic 的宿主事件的状态；订阅随插件进程结束而失效，不跨重启持久化。
+_Avoid_: 监听器、事件监听、推送通道、WebSocket 订阅
+
 **内存预算（Memory budget）**:
 svcd 每次启动从本机推导出的**进程峰值内存上限**：`auto` 取可用内存（打 25% 折扣）、容器 cgroup v2 额度、档位上限三者最小，再受 64 MiB 下限约束并向下量化到固定台阶；显式 `mem_budget_bytes` 写多少就是多少，只受档位上限约束，不做下限抬升与量化。与调用信封里的「调用预算」不是同一个词：调用预算是一次调用的时间与限流额度，内存预算属于整个进程。`MEM_LEVEL=low|middle|high` 只做 **edge 档**的天花板（128 MiB / 512 MiB / 8 GiB），pc/server 的上限换成运行时事实「可用内存 − 保留」（pc 留 25%、server 留 50%，provisional；见「容量模式」），它不再为任何单个键选默认值；`high` 是 8 GiB 而不是 2 GiB，因为 `auto` 是可用内存的 25%，2 GiB 的上限会让 ≥8 GiB 可用内存的机器上 `auto` 饱和、预算不再跟着机器走（ADR-0026 修订三）。显式尺寸也可以写成百分比：`mem_budget_percent = 1..100` 取同一个探测输入的份额，与 `mem_budget_bytes` 互斥。见 [ADR-0026](docs/adr/0026-the-memory-budget-is-the-truth.md)。
 探测的每一项都可以被 `svcd.conf` 的 `probe_*` 键取代：写了的项以配置为准，且不再读 OS（`0` 表示未知）。
@@ -458,6 +470,18 @@ _Avoid_: 自启、enabled、看护策略
 **started 钩子（Started hook）**:
 spawn 达到 Ready 之后、服务报 `Running` 之前跑一次的生命周期动作（`lifecycle.started`）：必须退出，非零或超时即本次启动失败；每次 spawn（`svc start`、`svc restart`、崩溃重试）都重跑，所以必须幂等。它补的是 `start`（spawn 之前）与 `stop`（进程消失之后）之间的空窗口——网关类插件用它「等端口 → 装 nat 规则」，因此不再需要看护 shell。
 _Avoid_: 启动后脚本、ready 钩子、ExecStartPost
+
+**安装后动作（Post-install action）**:
+安装或升级事务内、目标服务与组件实例可用之后按顺序执行的动作；`hooks.postInstall` 可以是单个脚本字符串或有序动作数组，元素只能是脚本动作或声明式能力调用。遇到第一个失败即停止并触发安装事务回滚；能力产生的数据副作用不回滚，动作必须幂等。见 [ADR-0073](docs/adr/0073-install-time-post-install-actions.md)。
+_Avoid_: 安装脚本（那是整个安装计划）、生命周期 afterInstall、启动钩子（那是 started 钩子）
+
+**安装后脚本（Post-install script）**:
+`hooks.postInstall` 的脚本动作（原字符串形式等价于一个脚本动作），是包内可执行文件，受 `allow_hooks` 约束；在安装事务中与服务临时可用的同一时机执行，而不是页面加载时。见 [ADR-0073](docs/adr/0073-install-time-post-install-actions.md)。
+_Avoid_: 应用初始化脚本（页面注入的旧兼容路径）、postInstall 钩子（会与能力调用混淆）
+
+**安装后调用（Post-install call）**:
+`hooks.postInstall` 的声明式动作 `{call, arguments}`：调用本次安装服务自己声明的能力（复合应用写 `<dep>.<cap>`），不需要 `allow_hooks`，不能调用其他插件或 `svcd.*`；宿主在调用前按服务契约校验。见 [ADR-0073](docs/adr/0073-install-time-post-install-actions.md)。
+_Avoid_: 能力 hook（那是单次能力调用的进程载体）、跨插件调用、安装后脚本
 
 **停止原因（Stop reason）**:
 `stop` 动作拿到的 `SVCD_STOP_REASON`：`stop`（显式停 / restart 的停止半程）、`shutdown`（daemon 整体退出）、`crash`（进程非正常结束，含启动期崩溃）、`exit`（正常结束且不重启）、`start-failed`（start/started 动作失败或 spawn 失败）。原因由触发事件决定，不靠推断状态；`SVCD_LAST_EXIT` 只在 `crash` / `exit` 时是退出码，其余为 `none`。一个钩子按原因分支，替代「每个状态一个回调」。

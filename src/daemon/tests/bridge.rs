@@ -280,6 +280,7 @@ fn the_host_capability_catalog_advances_with_registry_changes() {
             false,
             false,
             false,
+            false,
             &clock(),
         )
         .expect("the install path commits the plugin and bumps the catalog");
