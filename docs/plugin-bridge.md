@@ -46,6 +46,12 @@ allowlist 配置；能调什么由「你是谁」决定。
 {"jsonrpc":"2.0","id":7,"result":{"rows":[]}}
 ```
 
+`result` 是**能力值**，不是插件 wire 上的 MCP `tools/call` 信封。非 builtin 目标
+（插件、slot、tool-only hook、复合应用）返回的信封由宿主在这里按
+[ADR-0051](adr/0051-plugin-reply-projection.md) 的规则投影：`structuredContent` 优先，
+单 text 解析 JSON、否则字符串，多块保留为 `{"content":[…]}`。`isError:true` 投影为
+`-32000` 失败帧（`error.data.failure = implementation_error`）；builtin 目标直接回能力值。
+
 失败：
 
 ```json
@@ -73,7 +79,7 @@ allowlist 配置；能调什么由「你是谁」决定。
 - **并发**：不新开背压路径。调用走的是目标服务自己的有界队列，满了就是
   `busy`；桥自己的入站队列（64）满了回 `-32000 busy`，不阻塞插件的进程。
   调用作业的 `job_wait` 等待者表也有界（1024）；满了同样回 `-32000`，`error.data.failure=busy`。
-- **结果大小**：序列化后超过调用帧上限（1 MiB 减信封余量）的返回值落进 blob
+- **结果大小**：先按能力值投影，序列化后超过调用帧上限（1 MiB 减信封余量）的值落进 blob
   存储，帧里换成 `{"$blob":"<id>","size":N}`。读取方式与参数里的 `$blob` 一致
   （`docs/plugin-blob.md`）。
 

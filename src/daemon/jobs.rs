@@ -44,7 +44,7 @@ pub(crate) enum JobProjector {
 }
 
 impl JobProjector {
-    fn project(self, outcome: Result<Reply, Failure>) -> Result<Value, Failure> {
+    pub(crate) fn project(self, outcome: Result<Reply, Failure>) -> Result<Value, Failure> {
         match outcome {
             Ok(Reply::Value(value)) => match self {
                 JobProjector::Builtin => Ok(value),

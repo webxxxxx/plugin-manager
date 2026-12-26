@@ -609,3 +609,80 @@ fn an_oversized_management_reply_is_fitted_like_capability_results() {
         small
     );
 }
+
+#[test]
+fn bridge_sync_replies_project_slot_envelopes_to_capability_values() {
+    use crate::daemon::jobs::JobProjector;
+    use crate::kernel::contract::Reply;
+
+    fn encoded(
+        projector: JobProjector,
+        paths: &crate::platform::paths::Paths,
+        outcome: Result<Reply, crate::kernel::failure::Failure>,
+    ) -> Value {
+        let line = crate::daemon::bridge::bridge_reply_frame(projector, paths, json!(7), outcome);
+        serde_json::from_str(&line).expect("bridge reply frame")
+    }
+
+    let daemon = daemon();
+    let paths = daemon.config.paths.as_ref();
+
+    // 非 builtin 载体：MCP tools/call 信封 → 能力值。
+    let projected = encoded(
+        JobProjector::Slot,
+        paths,
+        Ok(Reply::Value(json!({
+            "content": [{"type": "text", "text": "{\"ok\":true}"}],
+            "isError": false
+        }))),
+    );
+    assert_eq!(projected["result"], json!({"ok": true}), "{projected}");
+
+    // structuredContent 优先于 content 文本。
+    let structured = encoded(
+        JobProjector::Slot,
+        paths,
+        Ok(Reply::Value(json!({
+            "content": [{"type": "text", "text": "ignored"}],
+            "structuredContent": {"ok": 2},
+            "isError": false
+        }))),
+    );
+    assert_eq!(structured["result"], json!({"ok": 2}), "{structured}");
+
+    // isError 是工具失败，不是成功结果；插件侧 Peer 应收到 JSON-RPC 错误。
+    let failed = encoded(
+        JobProjector::Slot,
+        paths,
+        Ok(Reply::Value(json!({
+            "content": [{"type": "text", "text": "disk full"}],
+            "isError": true
+        }))),
+    );
+    assert_eq!(failed["error"]["code"], -32000, "{failed}");
+    assert_eq!(failed["error"]["data"]["failure"], "implementation_error");
+    assert_eq!(failed["error"]["message"], "disk full");
+
+    // builtin 目标本来就是能力值，不能重复按信封投影。
+    let builtin = encoded(
+        JobProjector::Builtin,
+        paths,
+        Ok(Reply::Value(json!({"version": "1"}))),
+    );
+    assert_eq!(builtin["result"], json!({"version": "1"}), "{builtin}");
+
+    // 投影之后才判断帧预算：大的能力值落 blob，而不是把信封塞回帧里。
+    let big = json!({"data": "x".repeat(crate::wire::message::ipc::CALL_FRAME_MAX)}).to_string();
+    let oversized = encoded(
+        JobProjector::Slot,
+        paths,
+        Ok(Reply::Value(json!({
+            "content": [{"type": "text", "text": big}],
+            "isError": false
+        }))),
+    );
+    assert!(
+        oversized["result"]["$blob"].is_string(),
+        "expected blob after projection: {oversized}"
+    );
+}
