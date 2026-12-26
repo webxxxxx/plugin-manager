@@ -29,6 +29,7 @@ pub(super) fn execute<R: CapabilityRouter>(
     prepared: Prepared,
 ) -> Result<RunView, EngineError> {
     let frame = Frame {
+        run_id: log.view().run_id.clone(),
         input: log.view().input.clone().unwrap_or(Value::Null),
         params: log
             .view()
@@ -58,6 +59,7 @@ pub(super) fn execute<R: CapabilityRouter>(
         eval_limits: env.eval,
         recursion_max_depth: env.recursion_max_depth,
         deadline_ms: env.deadline_ms,
+        is_root: env.is_root,
     };
     let seed = seed_for_prefix(engine.log.view(), None, engine.log.store())?;
     let result = match engine.run_graph(

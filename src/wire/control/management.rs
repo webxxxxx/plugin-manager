@@ -490,8 +490,8 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
     },
     ManagementTool {
         name: "svcd.flow_run_signal",
-        description: "向暂停 run 的一个等待中节点投递信号 payload。",
-        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"wait_id":{"type":"string"},"payload":{}},"required":["id","wait_id"]}"#,
+        description: "向 run 投递信号：带 wait_id 定向当前等待；或按 name/signal（缺省取 payload.signal）投递 per-run 持久事件信箱（早到不丢、FIFO、key 去重）。",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"wait_id":{"type":"string"},"name":{"type":"string"},"signal":{"type":"string"},"key":{"type":"string"},"payload":{}},"required":["id"]}"#,
         method: "flow.runs.signal",
         tier: Endpoint::User,
         effect: ToolEffect::Write,

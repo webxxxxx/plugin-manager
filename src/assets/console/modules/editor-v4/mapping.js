@@ -26,7 +26,8 @@
     'state',
     'frame',
     'result',
-    'child'
+    'child',
+    'run_id'
   ];
 
   var isObject = global.FlowV4Util.isObject;

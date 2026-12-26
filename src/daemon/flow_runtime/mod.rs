@@ -1084,6 +1084,9 @@ mod fixed_bindings_tests;
 #[cfg(test)]
 mod job_tests;
 #[cfg(test)]
+#[cfg(test)]
+mod hooks_tests;
+#[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
 mod recovery_tests;

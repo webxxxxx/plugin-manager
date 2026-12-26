@@ -73,6 +73,8 @@ pub enum ControlError {
     },
     /// 运行中的 run 不能删除。
     Busy(String),
+    /// per-run 事件信箱已满，不能继续入队。
+    MailboxFull(String),
     /// 读写 journal 本身失败。
     Io(String),
 }

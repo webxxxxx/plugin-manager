@@ -286,7 +286,8 @@ fn flow_v4_methods_parse() {
             "flow.runs.signal",
             json!({"id": "r-1", "wait_id": "w-1", "payload": {"x": 1}}),
         ),
-        FlowCommand::RunSignal { id, wait_id, payload: Some(_) } if id == "r-1" && wait_id == "w-1"
+        FlowCommand::RunSignal { id, wait_id: Some(wait_id), name: None, key: None, payload: Some(_) }
+            if id == "r-1" && wait_id == "w-1"
     ));
     assert!(matches!(
         flow_command(

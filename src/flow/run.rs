@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::binding::ResolvedBinding;
-use super::event::{BlobRef, Event, EventKind, SCHEMA};
+use super::event::{BlobRef, Event, EventKind, MailboxEvent, SCHEMA};
 use super::journal::LimitHit;
 
 mod apply;
@@ -201,6 +201,12 @@ pub struct RunView {
     /// gate 已批准的节点：同一节点后续派发不再暂停。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub approved: BTreeSet<String>,
+    /// per-run 信号事件信箱（未消费的按 FIFO；重启从 journal 恢复）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mailbox: Vec<MailboxEvent>,
+    /// 已接受过的信号 key（全 run 生命周期去重）。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub signal_keys: BTreeSet<String>,
     /// 已经消费的暂停令牌；重复提交据此幂等。
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub closed_waits: BTreeSet<String>,
@@ -282,6 +288,8 @@ impl RunView {
             journal_limit: None,
             children: BTreeMap::new(),
             approved: BTreeSet::new(),
+            mailbox: Vec::new(),
+            signal_keys: BTreeSet::new(),
             closed_waits: BTreeSet::new(),
             input: queued.input.clone(),
             params: queued.params.clone(),

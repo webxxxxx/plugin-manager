@@ -89,6 +89,48 @@ impl FlowRuntime {
         Ok(WaitOutcome::Accepted)
     }
 
+    /// 按信号名投递事件到 per-run 持久信箱；key 已出现过时幂等返回当前视图。
+    pub fn signal_event(
+        &mut self,
+        run: &str,
+        name: &str,
+        key: Option<&str>,
+        payload: Option<Value>,
+    ) -> Result<WaitOutcome, ControlError> {
+        let view = self.view(run).ok_or_else(|| unknown_run(run))?;
+        if let Some(key) = key {
+            if view.signal_keys.contains(key) {
+                return Ok(WaitOutcome::Idempotent(Box::new(view)));
+            }
+        }
+        if view.status.is_terminal() {
+            return Err(ControlError::Finished(run.to_string()));
+        }
+        self.deliver(
+            run,
+            |view| {
+                if view.status.is_terminal() {
+                    return Err(ControlError::Finished(run.to_string()));
+                }
+                if view.mailbox.len() >= crate::flow::event::MAILBOX_CAPACITY {
+                    return Err(ControlError::MailboxFull(run.to_string()));
+                }
+                if let Some(key) = key {
+                    if view.signal_keys.contains(key) {
+                        return Ok(());
+                    }
+                }
+                Ok(())
+            },
+            Command::SignalEvent {
+                name: name.to_string(),
+                key: key.map(str::to_string),
+                payload,
+            },
+        )?;
+        Ok(WaitOutcome::Accepted)
+    }
+
     /// `flow.runs.input`：起跑时留下的完整输入（`run.queued` 的原样投影）。
     /// 未知 run 返回 `None`，由 HTTP 层投影成 404。
     pub fn input(&self, run: &str) -> Option<Value> {

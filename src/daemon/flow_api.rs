@@ -426,12 +426,39 @@ impl Daemon {
             FlowCommand::RunSignal {
                 id,
                 wait_id,
+                name,
+                key,
                 payload,
-            } => self
-                .flow
-                .signal(&id, &wait_id, payload)
-                .and_then(|outcome| wait_reply(&id, outcome))
-                .map_err(|error| control_error(&id, error)),
+            } => {
+                if let Some(wait_id) = wait_id {
+                    return self
+                        .flow
+                        .signal(&id, &wait_id, payload)
+                        .and_then(|outcome| wait_reply(&id, outcome))
+                        .map_err(|error| control_error(&id, error));
+                }
+                let payload_name = payload
+                    .as_ref()
+                    .and_then(|value| value.get("signal"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let Some(name) = name.or(payload_name) else {
+                    return Err(ProblemError::new(
+                        Problem::Invalid,
+                        "flow.runs.signal requires wait_id, name/signal, or payload.signal",
+                    ));
+                };
+                let payload_key = payload
+                    .as_ref()
+                    .and_then(|value| value.get("key"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let key = key.or(payload_key);
+                self.flow
+                    .signal_event(&id, &name, key.as_deref(), payload)
+                    .and_then(|outcome| wait_reply(&id, outcome))
+                    .map_err(|error| control_error(&id, error))
+            }
             FlowCommand::RunRecover {
                 id,
                 node,
@@ -613,6 +640,11 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
         ControlError::Busy(_) => {
             ProblemError::new(Problem::Conflict, format!("run {run} 还在运行"))
         }
+        ControlError::MailboxFull(_) => ProblemError::new(
+            Problem::Conflict,
+            format!("run {run} 的事件信箱已满，等待消费后再投递"),
+        )
+        .with_code("mailbox_full"),
         ControlError::Io(detail) => ProblemError::new(Problem::Internal, detail),
     }
 }

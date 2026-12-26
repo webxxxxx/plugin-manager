@@ -184,7 +184,17 @@
         values: ['fail', 'cancel'],
         default: 'fail'
       },
-      { key: 'out', label: '输出映射', type: 'mapping' }
+      { key: 'out', label: '输出映射', type: 'mapping' },
+      {
+        key: 'on_pause',
+        label: '暂停回调',
+        type: 'object',
+        help: 'run.paused 提交后注入暂停上下文调目标能力；v1 仅根 run，失败只记日志',
+        fields: [
+          { key: 'uses', label: '能力 uses', type: 'string', required: true },
+          { key: 'in', label: '附加输入', type: 'mapping' }
+        ]
+      }
     ],
     wait: [
       {
@@ -193,6 +203,17 @@
         type: 'wait_for',
         required: true,
         help: '{duration_ms} 或 {signal}'
+      },
+      { key: 'timeout_secs', label: '等待超时（秒，仅 signal）', type: 'integer', min: 1 },
+      {
+        key: 'on_pause',
+        label: '暂停回调',
+        type: 'object',
+        help: '仅 for.signal；run.paused 提交后调目标能力；v1 仅根 run',
+        fields: [
+          { key: 'uses', label: '能力 uses', type: 'string', required: true },
+          { key: 'in', label: '附加输入', type: 'mapping' }
+        ]
       }
     ],
     opaque: [

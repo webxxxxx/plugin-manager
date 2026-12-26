@@ -74,7 +74,12 @@ pub(crate) enum FlowCommand {
     },
     RunSignal {
         id: String,
-        wait_id: String,
+        /// 旧语义：定向到当前暂停令牌；与按 name 投递二选一。
+        wait_id: Option<String>,
+        /// 按 name 投递到 per-run 事件信箱（早到不丢）。
+        name: Option<String>,
+        /// 可选去重键（全 run 生命周期内）。
+        key: Option<String>,
         payload: Option<Value>,
     },
     RunRecover {
@@ -256,13 +261,28 @@ pub(crate) fn parse(
         }
         "flow.runs.signal" => {
             let id = required_string(id.clone(), params, "id", "flow.runs.signal requires id")?;
+            let optional = |key: &str| {
+                params
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            let wait_id = optional("wait_id");
+            let name = optional("name").or_else(|| optional("signal"));
+            let key = optional("key");
+            if wait_id.is_none() && name.is_none() {
+                return Err(rpc::err_data(
+                    rpc_id,
+                    -32602,
+                    "flow.runs.signal requires wait_id or name/signal",
+                    Problem::Invalid.error_data(),
+                ));
+            }
             Ok(v4(FlowCommand::RunSignal {
-                wait_id: required_string(
-                    rpc_id.clone(),
-                    params,
-                    "wait_id",
-                    "flow.runs.signal requires wait_id",
-                )?,
+                wait_id,
+                name,
+                key,
                 payload: params.get("payload").cloned(),
                 id,
             }))

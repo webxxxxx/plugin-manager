@@ -26,7 +26,8 @@ flow 的输入/输出映射、`when`、region/recursion 的终止条件、`$redu
 | `$map` | `[over, each]` | 逐项映射，`/item`/`/index` 可见；受集合上限约束 | `flow.expr` | `TypeMismatch`；超集合上限 → `Limit` |
 | `$filter` | `[over, predicate]` | 逐项过滤；受集合上限约束 | `flow.expr` | `TypeMismatch`；超集合上限 → `Limit` |
 
-`/item`、`/index` 只在逐项表达式里可见；`/acc` 只在 `$reduce.each` 与
+`/run_id` 是当前 run 的 id（字符串），在所有根作用域映射里可见（`on_pause.in`、
+`display`、`out`、`when` 等）；没有子路径。`/item`、`/index` 只在逐项表达式里可见；`/acc` 只在 `$reduce.each` 与
 `stream.fold` 的表达式里可见；`/reply` 只在 human 节点的 `out` 映射里可见；
 `/frame`、`/result`、`/child` 只在 recursion 的对应位置可见。嵌套时内层遮蔽
 外层。作用域总表见 [docs/flow-semantics.md](flow-semantics.md) §4.4。

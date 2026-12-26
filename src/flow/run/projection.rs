@@ -30,6 +30,8 @@ pub(super) fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::NodeRecovered(_) => "node.recovered",
         EventKind::OutputPruned(_) => "output.pruned",
         EventKind::JournalTruncated(_) => "journal.truncated",
+        EventKind::SignalQueued(_) => "signal.queued",
+        EventKind::SignalConsumed(_) => "signal.consumed",
     }
 }
 

@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 use super::Issue;
-use crate::flow::doc::{HumanNode, WaitFor, WaitNode};
+use crate::flow::doc::{HumanNode, OnPause, WaitFor, WaitNode};
 use crate::flow::form;
 
 pub(super) fn validate_human(human: &HumanNode, path: &str, issues: &mut Vec<Issue>) {
@@ -23,6 +23,9 @@ pub(super) fn validate_human(human: &HumanNode, path: &str, issues: &mut Vec<Iss
             "flow.human.timeout",
             "timeout_secs 必须大于 0",
         ));
+    }
+    if let Some(on_pause) = &human.on_pause {
+        validate_on_pause(on_pause, path, issues);
     }
 }
 
@@ -43,6 +46,20 @@ pub(super) fn validate_wait(wait: &WaitNode, path: &str, issues: &mut Vec<Issue>
                     "只有 for.signal 的 wait 可以声明 form.schema",
                 ));
             }
+            if wait.on_pause.is_some() {
+                issues.push(Issue::new(
+                    format!("{path}/on_pause"),
+                    "flow.wait.on_pause",
+                    "只有 for.signal 的 wait 可以声明 on_pause",
+                ));
+            }
+            if wait.timeout_secs.is_some() {
+                issues.push(Issue::new(
+                    format!("{path}/timeout_secs"),
+                    "flow.wait.timeout",
+                    "timeout_secs 只用于 for.signal 等待",
+                ));
+            }
         }
         WaitFor::Signal { signal } => {
             if signal.trim().is_empty() {
@@ -60,7 +77,45 @@ pub(super) fn validate_wait(wait: &WaitNode, path: &str, issues: &mut Vec<Issue>
                     issues,
                 );
             }
+            if wait.timeout_secs == Some(0) {
+                issues.push(Issue::new(
+                    format!("{path}/timeout_secs"),
+                    "flow.wait.timeout",
+                    "timeout_secs 必须大于 0",
+                ));
+            }
+            if let Some(on_pause) = &wait.on_pause {
+                validate_on_pause(on_pause, path, issues);
+            }
         }
+    }
+}
+
+fn validate_on_pause(on_pause: &OnPause, path: &str, issues: &mut Vec<Issue>) {
+    let Some((capability, major)) = on_pause.uses.rsplit_once('@') else {
+        issues.push(Issue::new(
+            format!("{path}/on_pause/uses"),
+            "flow.on_pause.uses",
+            "on_pause.uses 必须是 <capability>@<major>",
+        ));
+        return;
+    };
+    if capability.trim().is_empty()
+        || capability.chars().any(char::is_whitespace)
+        || major.parse::<u32>().is_err()
+    {
+        issues.push(Issue::new(
+            format!("{path}/on_pause/uses"),
+            "flow.on_pause.uses",
+            "on_pause.uses 必须是 <capability>@<major>",
+        ));
+    }
+    if !on_pause.input.is_object() {
+        issues.push(Issue::new(
+            format!("{path}/on_pause/in"),
+            "flow.on_pause.in",
+            "on_pause.in 必须是对象映射",
+        ));
     }
 }
 

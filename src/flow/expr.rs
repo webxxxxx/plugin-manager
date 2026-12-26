@@ -344,6 +344,8 @@ fn operands<const N: usize>(
 pub struct Scope<'a> {
     pub input: &'a Value,
     pub params: &'a Value,
+    /// 当前 run 的 id（`/run_id`）。
+    pub run_id: Option<&'a str>,
     pub consts: &'a BTreeMap<String, Value>,
     /// 节点 id → `{"out": ...}`（成功）或 `{"error": {...}}`（失败）。
     pub nodes: &'a BTreeMap<String, Value>,
@@ -395,6 +397,7 @@ pub fn eval_fold(
     let scope = Scope {
         input: &NULL,
         params: &NULL,
+        run_id: None,
         consts: &NO_CONSTS,
         nodes: &NO_NODES,
         reply: None,
@@ -706,6 +709,15 @@ fn resolve(tokens: &[String], scope: &Scope<'_>) -> Result<Value, EvalError> {
                 .get(name)
                 .ok_or_else(|| EvalError::missing(format!("/const/{name} 不存在")))?;
             walk(value, &rest[1..], "const")
+        }
+        "run_id" => {
+            let Some(run_id) = scope.run_id else {
+                return Err(EvalError::missing("/run_id 不在此作用域"));
+            };
+            if !rest.is_empty() {
+                return Err(EvalError::missing("/run_id 没有子路径"));
+            }
+            Ok(Value::String(run_id.to_string()))
         }
         "nodes" => {
             let Some(id) = rest.first() else {

@@ -31,7 +31,7 @@ pub(super) struct Harness {
     pub(super) host: Supervisor,
     pub(super) blocking: BoundedPool<HostTask>,
     pub(super) jobs: crate::daemon::jobs::CallJobs,
-    answered: Vec<String>,
+    pub(super) answered: Vec<String>,
 }
 
 impl Harness {
@@ -129,6 +129,26 @@ impl Harness {
                 "等不到期望状态；当前 {:?}",
                 self.runtime.raw_view(run).map(|view| view.status)
             );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// 回答宿主请求直到 predicate 成立（用于暂停提交后仍在飞的回调）。
+    pub(super) fn answer_until(&mut self, until: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let calls = self
+                .runtime
+                .pump(&mut self.host, &self.blocking, &self.jobs);
+            for call in calls {
+                self.answered.push(call.method.to_string());
+                (call.done)(Ok(Reply::Value(json!({"ok": true}))));
+            }
+            self.runtime.tick(&self.host);
+            if until(self) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "等不到宿主请求被回答");
             std::thread::sleep(Duration::from_millis(2));
         }
     }

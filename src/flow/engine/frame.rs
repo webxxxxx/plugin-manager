@@ -8,6 +8,8 @@ use serde_json::Value;
 /// 表达式作用域里的节点值 + 区域变量。
 #[derive(Clone)]
 pub(super) struct Frame {
+    /// 当前 run 的 id；`/run_id` 求值读它。
+    pub(super) run_id: String,
     pub(super) input: Value,
     pub(super) params: Value,
     pub(super) consts: BTreeMap<String, Value>,

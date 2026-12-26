@@ -1,0 +1,40 @@
+{
+  "ir": "flow/2.0",
+  "id": "on-pause-demo",
+  "version": "1.0.0",
+  "contract": {},
+  "interface": {},
+  "bindings": {
+    "wb_decisions_open@1": { "provider": "webxui:wb" }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "ask",
+        "kind": "human",
+        "form": {
+          "schema": {
+            "type": "object",
+            "properties": { "ok": { "type": "boolean" } }
+          }
+        },
+        "on_pause": {
+          "uses": "wb_decisions_open@1",
+          "in": { "stage": "requirement", "run": { "$from": "/run_id" } }
+        },
+        "out": { "ok": { "$from": "/reply/ok" } }
+      },
+      {
+        "id": "wait",
+        "kind": "wait",
+        "for": { "signal": "prototype.submitted" },
+        "timeout_secs": 3600,
+        "on_pause": {
+          "uses": "wb_decisions_open@1",
+          "in": { "stage": "prototype", "run": { "$from": "/run_id" } }
+        }
+      }
+    ],
+    "edges": [{ "from": "ask", "to": "wait" }]
+  }
+}

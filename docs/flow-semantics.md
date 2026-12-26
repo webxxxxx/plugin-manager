@@ -127,6 +127,35 @@ schema、不参与求值，也不改变 journal。`human` / `wait` 没有 `in` �
 与 run 起点按共享表单子集校验，不支持的断言关键字在 `flow validate` 就带路径
 拒绝；未声明时推导出的 `signal_schema` 直接由引擎生成使用。
 
+### 4.1 暂停回调 `on_pause`、`/run_id` 与事件信箱（票 06）
+
+`human` 与 `wait(for.signal)` 节点可声明 `on_pause: {uses, in}`：`run.paused` 事件 commit
+之后、引擎返回暂停视图之前，宿主调用一次 `uses` 能力（固定在 `bindings` 里解析；`in`
+是按当前作用域求值的对象映射，可引用 `/run_id` 等）。调用输入是 `in` 的求值结果再叠加
+宿主注入的暂停上下文：`{run_id, wait_id, node, attempt, resume_action, form, display}`；
+`form`/`display` 没有时为 `null`。`resume_action` 对 human 是 `submit`，对 signal wait 是
+`signal`。回调必须轻量（不要做 git 提交/LLM），宿主给 5s 协作式预算；**失败只记日志、
+不重试、不影响暂停**。`on_pause` 只支持根 run 自身节点（子流/子 run 的节点跳过）；回调
+失败/重启丢失不补发。旧宿主会把 `on_pause` 当未知节点字段拒绝（fail-closed）；它是
+flow/2.0 的向后兼容扩展，不提高 IR 版本。
+
+`/run_id` 是表达式根，值为当前 run 的 id（字符串，无子路径），见
+[flow-expressions.md](flow-expressions.md)。
+
+`wait(for.signal)` 除了用 `wait_id` 定向投递（`flow.runs.signal {id, wait_id, payload}`，
+兼容 `chat.notify`）外，还可以按信号名投递到 **per-run 持久事件信箱**：
+`flow.runs.signal {id, name|signal, key?, payload}`（缺省从 `payload.signal` 取名字、
+`payload.key` 取 key；`svcd.flow_run_signal` 同形）。语义：
+
+- 早到不丢：run 尚未到达等待节点时事件入信箱（journal 事件 `signal.queued` / `signal.consumed`，
+  重启从 journal 恢复），FIFO；到达同名等待时直接消费，不再暂停；
+- 暂停在同名 signal 等待上时立即校验并消费（校验失败返回错误、不消费）；等待超时可用
+  `timeout_secs`（仅 `for.signal`），到点节点以 `timeout` 失败；
+- `key` 在整个 run 生命周期内去重（重复 key 幂等返回当前视图，终态后仍幂等）；
+- 信箱容量 64；满后再投递返回 `mailbox_full`（不丢旧事件）；run 终态后按 name 投递
+  返回「已结束」错误；
+- 控制面仍同步校验，投递异步入 run 线程；`wait_id` 与按 name 两种形态二选一。
+
 ## 5. 取消与子流
 
 `flow.runs.cancel` 取消整条 run（含未结算节点）；取消是级联的：父 run 取消/超时会取消子 run，
