@@ -22,9 +22,32 @@ pub const HOST_EVENT_PAYLOAD_MAX_BYTES: usize = 16 * 1024;
 /// 第一版唯一发布的宿主事件：某个受管服务的配置写成功。
 pub const SERVICE_CONFIG_CHANGED: &str = "service.config_changed";
 
-/// 插件桥允许订阅的 topic 白名单。第一版只有配置变更事件。
+/// 插件命名的主题：`<plugin_id>.<event>`；`service.*` / `svcd.*` 为宿主保留。
+pub fn plugin_topic_namespaced(topic: &str) -> bool {
+    let Some((namespace, rest)) = topic.split_once('.') else {
+        return false;
+    };
+    !namespace.is_empty()
+        && !rest.is_empty()
+        && namespace != "service"
+        && namespace != "svcd"
+        && !namespace
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        && !topic.chars().any(char::is_whitespace)
+}
+
+/// 插件桥允许订阅的 topic 白名单：宿主配置事件 + 插件命名空间事件。
 pub fn plugin_topic_allowed(topic: &str) -> bool {
-    topic == SERVICE_CONFIG_CHANGED
+    topic == SERVICE_CONFIG_CHANGED || plugin_topic_namespaced(topic)
+}
+
+/// 插件只能发布自己命名空间下的主题。
+pub fn plugin_topic_publishable(plugin: &str, topic: &str) -> bool {
+    plugin_topic_namespaced(topic)
+        && topic
+            .strip_prefix(plugin)
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// 一条宿主事件；`seq` 在单个 daemon 进程内单调递增，重启归零。
@@ -303,5 +326,10 @@ mod tests {
     fn only_known_topics_are_open_to_plugin_subscriptions() {
         assert!(plugin_topic_allowed(SERVICE_CONFIG_CHANGED));
         assert!(!plugin_topic_allowed("service.state_changed"));
+        assert!(plugin_topic_allowed("agent.approval.requested"));
+        assert!(!plugin_topic_allowed("not a topic"));
+        assert!(plugin_topic_publishable("agent", "agent.approval.requested"));
+        assert!(!plugin_topic_publishable("agent", "webxui.approval.requested"));
+        assert!(!plugin_topic_publishable("agent", "service.config_changed"));
     }
 }

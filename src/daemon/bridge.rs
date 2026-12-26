@@ -9,7 +9,7 @@
 //!
 //! 宿主内置 `svcd` 向插件开放 `job_*` 五个调用作业能力（ADR-0070）、只读的
 //! `capability_catalog` 宿主能力目录查询（ADR-0071）、宿主事件订阅
-//! `events_subscribe` / `events_unsubscribe`（ADR-0074），以及宿主能力目录中的
+//! `events_subscribe` / `events_unsubscribe` / `events_publish`（ADR-0074/0078），以及宿主能力目录中的
 //! 非生命周期 `svcd.*` 管理工具（供 Agent 的 HostProvider 直连宿主工具）。
 //! 生命周期操作仍不允许经桥调用，插件始终以 `JobOwner::Plugin` 作为 owner。
 
@@ -331,6 +331,13 @@ impl Daemon {
             }
             "events_unsubscribe" => {
                 let frame = match self.host_events_unsubscribe(&plugin, &arguments) {
+                    Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
+                    Err(error) => rpc::to_line(&rpc::err(Some(id), -32602, error.detail())),
+                };
+                send_reply(&reply, frame, &plugin);
+            }
+            "events_publish" => {
+                let frame = match self.host_events_publish(&plugin, &arguments) {
                     Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
                     Err(error) => rpc::to_line(&rpc::err(Some(id), -32602, error.detail())),
                 };
