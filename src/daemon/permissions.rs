@@ -98,6 +98,8 @@ pub fn allowed_for(plugin: &str, tool: &ManagementTool) -> bool {
                 | "svcd.job_get"
                 | "svcd.job_cancel"
                 | "svcd.job_list"
+                // 发布装配：读取其他插件的 manifest（含传递依赖，只读）
+                | "svcd.plugin_manifest"
         ),
         _ => false,
     }

@@ -217,6 +217,7 @@ impl Endpoint {
             | "plugin_ui.job_get"
             | "plugin_ui.job_cancel"
             | "plugin.where"
+            | "plugin.manifest"
             | "plugin.config"
             | "app.components"
             | "auth.status"

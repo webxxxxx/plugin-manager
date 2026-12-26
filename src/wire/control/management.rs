@@ -185,6 +185,15 @@ pub const MANAGEMENT_TOOLS: &[ManagementTool] = &[
         idempotent: true,
     },
     ManagementTool {
+        name: "svcd.plugin_manifest",
+        description: "Read one plugin's manifest view, including its declared dependencies.",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+        method: "plugin.manifest",
+        tier: Endpoint::User,
+        effect: ToolEffect::Read,
+        idempotent: true,
+    },
+    ManagementTool {
         name: "svcd.config",
         description: "Read a plugin's active config text.",
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
