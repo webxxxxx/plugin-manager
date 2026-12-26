@@ -449,3 +449,133 @@ fn an_oversized_result_leaves_the_frame_as_a_blob() {
     assert!(fitted["$blob"].is_string(), "unexpected: {fitted}");
     assert!(fitted["size"].as_u64().expect("size") > 1024 * 1024);
 }
+
+fn svcd_as(
+    plugin: &str,
+    capability: &str,
+    arguments: Value,
+) -> (BridgeCall, mpsc::Receiver<String>) {
+    call_as(plugin, "svcd", capability, arguments)
+}
+
+fn minimal_flow(id: &str) -> Value {
+    json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "v", "kind": "value", "out": {"ok": true}}],
+            "edges": []
+        }
+    })
+}
+
+#[test]
+fn webxui_can_use_flow_controls_but_not_admin_tools() {
+    let mut daemon = daemon();
+    // flow_defs 是它的最小权限集，放行并返回数组。
+    let (request, rx) = svcd_as("webxui", "flow_defs", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert!(reply["result"].is_array(), "unexpected reply: {reply}");
+
+    // Admin/不可逆工具拒绝。
+    let (request, rx) = svcd_as("webxui", "install", json!({"path": "/tmp/no-such.spk"}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert_eq!(reply["error"]["code"], -32601, "unexpected reply: {reply}");
+
+    // 审计落点可查。
+    let entries = crate::daemon::permissions::audit_entries(&daemon.config.paths);
+    assert!(entries.iter().any(|entry| {
+        entry["tool"] == "svcd.install"
+            && entry["allowed"] == json!(false)
+            && entry["tier"] == "admin"
+            && entry["principal"] == "plugin:webxui"
+    }));
+}
+
+#[test]
+fn a_plugin_without_grant_cannot_use_svcd_tools() {
+    let mut daemon = daemon();
+    let (request, rx) = svcd_as("other", "flow_defs", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert_eq!(reply["error"]["code"], -32601, "unexpected reply: {reply}");
+}
+
+#[test]
+fn agent_keeps_its_existing_host_tool_access() {
+    let mut daemon = daemon();
+    let (request, rx) = svcd_as("agent", "flow_defs", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert!(reply["result"].is_array(), "unexpected reply: {reply}");
+    let (request, rx) = svcd_as("agent", "install", json!({"path": "/tmp/no-such.spk"}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert_eq!(reply["error"]["code"], -32601, "unexpected reply: {reply}");
+}
+
+#[test]
+fn a_plugin_owns_the_flows_it_writes_and_cannot_touch_user_flows() {
+    use crate::daemon::permissions::{flow_owner, Principal};
+    use crate::face::flow_control::FlowCommand;
+
+    let mut daemon = daemon();
+    let def = minimal_flow("webxui.flow1");
+    let (request, rx) = svcd_as(
+        "webxui",
+        "flow_def_put",
+        json!({"id": "webxui.flow1", "definition": def}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
+    assert_eq!(
+        flow_owner(&daemon.config.paths, "webxui.flow1").as_deref(),
+        Some("webxui")
+    );
+
+    // 用户自建 flow：webxui 覆盖被拒，且列表里看不到别人的 flow。
+    let user_def = minimal_flow("user.flow");
+    let saved = daemon
+        .flow_command(
+            FlowCommand::DefSave {
+                id: "user.flow".into(),
+                definition: user_def,
+                revision: None,
+            },
+            &Principal::Operator,
+        )
+        .expect("user flow saved");
+    assert!(saved.get("revision").is_some());
+    let (request, rx) = svcd_as(
+        "webxui",
+        "flow_def_put",
+        json!({"id": "user.flow", "definition": minimal_flow("user.flow")}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert!(reply.get("error").is_some(), "unexpected reply: {reply}");
+    let (request, rx) = svcd_as("webxui", "flow_defs", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    let rows = reply["result"].as_array().expect("array");
+    assert!(rows.iter().any(|row| row["id"] == "webxui.flow1"));
+    assert!(!rows.iter().any(|row| row["id"] == "user.flow"));
+
+    // 删除自己的 flow 后归属被清理。
+    let (request, rx) = svcd_as(
+        "webxui",
+        "flow_def_delete",
+        json!({"id": "webxui.flow1"}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
+    assert_eq!(flow_owner(&daemon.config.paths, "webxui.flow1"), None);
+}
+

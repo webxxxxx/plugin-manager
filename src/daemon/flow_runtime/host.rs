@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::daemon::blocking::{BoundedPool, HostTask};
+use crate::daemon::permissions;
 use crate::flow::binding::{
     Bindings, ResolvedBinding, CLASS_CONTRACT, CLASS_MISSING, CLASS_PROVIDER_UNKNOWN,
 };
@@ -231,6 +232,33 @@ pub(super) fn call(
             ))));
             return;
         };
+        let principal = permissions::principal_for_flow(&host.config.paths, &flow);
+        let allowed = permissions::svcd_tool_allowed(&principal, tool);
+        permissions::audit(
+            &host.config.paths,
+            &principal,
+            tool.name,
+            permissions::tier_label(tool),
+            allowed,
+            if allowed {
+                "flow_allowed"
+            } else {
+                "flow_denied"
+            },
+            Some(&flow),
+            Some(&run),
+        );
+        if !allowed {
+            let _ = reply.send(CallMessage::Done(Err(CallError::never(
+                "permission_denied",
+                format!(
+                    "flow {flow} 的作者无权调用 {}（{}）",
+                    tool.name,
+                    permissions::tier_label(tool)
+                ),
+            ))));
+            return;
+        }
         let done: ReplySink = Box::new(move |outcome| {
             let message = match outcome {
                 Ok(Reply::Value(value)) => CallMessage::Done(Ok(value)),
@@ -250,6 +278,7 @@ pub(super) fn call(
             } else {
                 None
             },
+            principal,
         });
         return;
     }

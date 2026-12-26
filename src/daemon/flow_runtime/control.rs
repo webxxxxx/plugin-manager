@@ -15,6 +15,8 @@ use crate::flow::run::{PauseReason, RunStatus, RunView};
 use crate::kernel::contract::{CancelToken, ReplySink};
 use crate::kernel::job::JobOwner;
 
+use crate::daemon::permissions::Principal;
+
 /// 一次等待控制队列的 `svcd.*` 步骤调用。
 pub(in crate::daemon) struct ControlCall {
     pub(in crate::daemon) method: &'static str,
@@ -25,6 +27,9 @@ pub(in crate::daemon) struct ControlCall {
     pub(in crate::daemon) owner: Option<JobOwner>,
     /// `svcd.job_wait` 的调用方等待预算（节点剩余 deadline，毫秒）。
     pub(in crate::daemon) wait_budget_ms: Option<u64>,
+    /// 这次调用的权限主体：插件桥调用是 `Plugin(plugin)`，flow 步骤调用按
+    /// flow owner 推导；控制面/用户自建 flow 是 `Operator`。
+    pub(in crate::daemon) principal: Principal,
 }
 
 /// 已交给 `Daemon::handle`、等待 JSON-RPC 回复行的控制调用。事件循环轮询
