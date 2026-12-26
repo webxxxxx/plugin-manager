@@ -23,9 +23,9 @@ use crate::kernel::contract::{Caller, CapabilityName, Invocation, ReplySink};
 use crate::kernel::failure::{Failure, Problem, ProblemError};
 use crate::kernel::job::JobOwner;
 use crate::platform::clock::Clock;
-use crate::wire::control::channel::FrameTransform;
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::supervise::ops::slot::BridgeCall;
+use crate::wire::control::channel::FrameTransform;
 use crate::wire::control::channel::{Endpoint, PendingCall, Reply};
 use crate::wire::control::management;
 use crate::wire::message::rpc;
@@ -390,7 +390,10 @@ impl Daemon {
                 .to_string();
                 let incoming = PendingCall {
                     line,
-                    reply: Reply::bridge_with_transform(reply, fitted_reply(self.config.paths.clone())),
+                    reply: Reply::bridge_with_transform(
+                        reply,
+                        fitted_reply(self.config.paths.clone()),
+                    ),
                     endpoint: Endpoint::for_method(tool.method),
                 };
                 let caller = JobCaller {

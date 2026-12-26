@@ -54,6 +54,17 @@ fn slot() -> Slot {
     )
 }
 
+impl Slot {
+    /// 测试读取宿主已排入、尚未写给插件的通知；仅用于断言桥的通知内容。
+    pub(crate) fn take_test_notifications(&mut self) -> Vec<SlotNotification> {
+        let mut notifications = Vec::new();
+        while let Ok(notification) = self.notification_rx.try_recv() {
+            notifications.push(notification);
+        }
+        notifications
+    }
+}
+
 #[test]
 fn host_notification_queue_is_bounded() {
     let slot = slot();
@@ -65,7 +76,10 @@ fn host_notification_queue_is_bounded() {
         );
     }
     assert!(
-        !handle.notify("notifications/host_event", json!({"seq": NOTIFICATION_QUEUE})),
+        !handle.notify(
+            "notifications/host_event",
+            json!({"seq": NOTIFICATION_QUEUE})
+        ),
         "the notification queue must reject an overflow"
     );
 }

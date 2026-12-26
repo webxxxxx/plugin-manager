@@ -205,7 +205,7 @@ src/
     jobs.rs                   调用作业表（ADR-0070）：状态、等待者、TTL/容量与持久化
     job_api.rs                svcd.job_* 能力：owner 隔离、执行预算、载体取消
     plugins.rs                install / uninstall / enable 的跨域编排
-    events.rs                宿主事件订阅适配器：白名单、进程身份、通知投递与 reset
+    events.rs                宿主与插件事件适配器：白名单、已知插件命名空间、进程身份、通知投递、reset 与插件发布
     shutdown.rs               多调用入口的 stop 客户端
     tests.rs                  装配点的行为测试（只在 cfg(test) 下编译）
 

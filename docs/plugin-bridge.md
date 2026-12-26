@@ -89,6 +89,36 @@ allowlist 配置；能调什么由「你是谁」决定。
 - 目标不存在 / 调用失败：daemon 日志带插件 id 与 `service.capability`。
 - 成功调用走既有的调用统计，不额外记流水。
 
+## 宿主事件发布与订阅（ADR-0074 / ADR-0078）
+
+任何已安装插件都可以经桥发布自己命名空间的失效提示，并订阅宿主配置事件或已知
+插件命名空间的事件。三个方法都只对持有服务票据的插件进程开放：
+
+```json
+{"jsonrpc":"2.0","id":9,"method":"svcd.call",
+ "params":{"token":"<SVCD_PLUGIN_TOKEN>","service":"svcd",
+           "capability":"events_publish",
+           "arguments":{"topic":"agent.approval.requested",
+                        "payload":{"session_id":"s1"}}}}
+```
+
+返回 `{"seq":42}`；没有订阅者时照样成功，事件只进入宿主的有界事件环。
+
+- `svcd.events_publish {topic, payload}`：主题必须形如
+  `<publisher_plugin_id>.<event>`，发布者只能发布自己 id 前缀下的主题；
+  `service.*`、`svcd.*` 为宿主保留。`payload` 序列化后不得超过 16 KiB。
+- `svcd.events_subscribe {topics:[...]}`：允许 `service.config_changed` 与
+  `<plugin_id>.<event>`；命名空间首段必须是已安装的插件 id，不支持通配符；
+  返回当前 `seq`，再次调用替换 topic 集合。
+- `svcd.events_unsubscribe {}`：移除本插件进程的订阅。插件停止或重启后旧订阅
+  自动失效，新进程必须重新订阅。
+- 宿主向订阅插件推送 `notifications/host_event {seq, topic, payload}`；订阅者
+  落后于事件环或通知队列满时推送 `notifications/host_event_reset {seq}`。
+
+事件是通知/失效提示，不是事实源：live-only、不持久化、不要求 ack、无离线重放；
+同一订阅在一个轮询周期内同一 topic 只投递最新事件。消费方在收到事件或 reset 后
+必须回源查询权威状态；payload 可能被任意本机插件订阅，不得放入密钥。
+
 ## 限制
 
 - **目标可以是 core 或插件服务**：不写死特定服务/能力，也没有 allowlist；

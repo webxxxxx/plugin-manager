@@ -215,10 +215,35 @@ fn host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts() {
 }
 
 #[test]
+fn host_event_subscriptions_reject_unknown_or_non_plugin_namespaces() {
+    let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
+    registry.insert(plugin("agent", &[])).expect("insert agent");
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry, receiver, None);
+    for topic in ["ghost.approval.requested", "file.changed"] {
+        let (request, rx) = call_as(
+            "agent",
+            "svcd",
+            "events_subscribe",
+            json!({"topics": [topic]}),
+        );
+        daemon.handle_bridge(&clock(), request);
+        let reply = frame(&rx);
+        assert_eq!(reply["error"]["code"], -32602, "unexpected reply: {reply}");
+        assert!(reply["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("not under a known plugin namespace"));
+    }
+}
+
+#[test]
 fn plugin_events_publish_is_namespaced_and_reaches_subscribers() {
     let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
     registry.insert(plugin("agent", &[])).expect("insert agent");
-    registry.insert(plugin("webxui", &[])).expect("insert webxui");
+    registry
+        .insert(plugin("webxui", &[]))
+        .expect("insert webxui");
     let (_sender, receiver) = mpsc::channel();
     let mut daemon = Daemon::new(registry, receiver, None);
     for id in ["agent", "webxui"] {
@@ -250,19 +275,78 @@ fn plugin_events_publish_is_namespaced_and_reaches_subscribers() {
         .unwrap()
         .contains("may only publish topics under webxui.*"));
 
+    let payload = json!({"session_id": "s1", "tool_call_id": "c1"});
+    let (request, rx) = call_as(
+        "agent",
+        "svcd",
+        "events_publish",
+        json!({"topic": "agent.approval.requested", "payload": payload.clone()}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let published = frame(&rx);
+    assert_eq!(
+        published["result"]["seq"], 1,
+        "unexpected reply: {published}"
+    );
+    assert!(daemon.dispatch_host_events(clock().now()));
+    let notifications = daemon
+        .host
+        .slots
+        .get_mut("webxui")
+        .expect("webxui slot")
+        .take_test_notifications();
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0].method, "notifications/host_event");
+    assert_eq!(
+        notifications[0].params,
+        json!({
+            "seq": 1,
+            "topic": "agent.approval.requested",
+            "payload": payload,
+        })
+    );
+}
+
+#[test]
+fn plugin_events_publish_succeeds_without_subscribers_and_rejects_oversized_payload() {
+    let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
+    registry.insert(plugin("agent", &[])).expect("insert agent");
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry, receiver, None);
+    let slot = daemon.host.slots.get_mut("agent").expect("agent slot");
+    slot.machine.state = State::Running;
+    slot.machine.pid = Some(4242);
+    slot.machine.since_ms = 9;
+
+    let (request, rx) = call_as(
+        "agent",
+        "svcd",
+        "events_publish",
+        json!({"topic": "agent.status.changed", "payload": {"ok": true}}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let published = frame(&rx);
+    assert_eq!(
+        published["result"]["seq"], 1,
+        "unexpected reply: {published}"
+    );
+
     let (request, rx) = call_as(
         "agent",
         "svcd",
         "events_publish",
         json!({
-            "topic": "agent.approval.requested",
-            "payload": {"session_id": "s1", "tool_call_id": "c1"}
+            "topic": "agent.status.changed",
+            "payload": {"text": "x".repeat(16 * 1024)}
         }),
     );
     daemon.handle_bridge(&clock(), request);
-    let published = frame(&rx);
-    assert_eq!(published["result"]["seq"], 1, "unexpected reply: {published}");
-    assert!(daemon.dispatch_host_events(clock().now()));
+    let rejected = frame(&rx);
+    assert_eq!(rejected["error"]["code"], -32602);
+    assert!(rejected["error"]["message"]
+        .as_str()
+        .expect("message")
+        .contains("at most 16 KiB"));
 }
 
 #[test]
@@ -556,16 +640,22 @@ fn a_job_bridge_call_is_audited_before_dispatch() {
     daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
-    assert!(reply["result"]["jobs"].is_array(), "unexpected reply: {reply}");
+    assert!(
+        reply["result"]["jobs"].is_array(),
+        "unexpected reply: {reply}"
+    );
 
     let entries = crate::daemon::permissions::audit_entries(&daemon.config.paths);
-    assert!(entries.iter().any(|entry| {
-        entry["tool"] == "svcd.job_list"
-            && entry["allowed"] == json!(true)
-            && entry["tier"] == "user"
-            && entry["reason"] == "bridge_job_allowed"
-            && entry["principal"] == "plugin:alpha"
-    }), "job bridge call must be audited: {entries:?}");
+    assert!(
+        entries.iter().any(|entry| {
+            entry["tool"] == "svcd.job_list"
+                && entry["allowed"] == json!(true)
+                && entry["tier"] == "user"
+                && entry["reason"] == "bridge_job_allowed"
+                && entry["principal"] == "plugin:alpha"
+        }),
+        "job bridge call must be audited: {entries:?}"
+    );
 }
 
 #[test]
@@ -639,11 +729,7 @@ fn a_plugin_owns_the_flows_it_writes_and_cannot_touch_user_flows() {
     assert!(!rows.iter().any(|row| row["id"] == "user.flow"));
 
     // 删除自己的 flow 后归属被清理。
-    let (request, rx) = svcd_as(
-        "webxui",
-        "flow_def_delete",
-        json!({"id": "webxui.flow1"}),
-    );
+    let (request, rx) = svcd_as("webxui", "flow_def_delete", json!({"id": "webxui.flow1"}));
     daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
@@ -655,10 +741,8 @@ fn an_oversized_management_reply_is_fitted_like_capability_results() {
     let daemon = daemon();
     let paths = daemon.config.paths.clone();
     let big = json!({"text": "x".repeat(1024 * 1024 + 1)});
-    let line = crate::wire::message::rpc::to_line(&crate::wire::message::rpc::ok(
-        Some(json!(7)),
-        big,
-    ));
+    let line =
+        crate::wire::message::rpc::to_line(&crate::wire::message::rpc::ok(Some(json!(7)), big));
     let fitted_line = crate::daemon::bridge::fit_bridge_reply_line(&paths, line);
     assert!(
         fitted_line.len() < 1024 * 1024,
