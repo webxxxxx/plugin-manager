@@ -39,6 +39,12 @@ pub(in crate::daemon) enum Command {
         wait_id: String,
         payload: Option<Value>,
     },
+    /// 按信号名投递到 per-run 事件信箱（早到入队；匹配当前等待时立即消费）。
+    SignalEvent {
+        name: String,
+        key: Option<String>,
+        payload: Option<Value>,
+    },
     Recover {
         node: String,
         action: RecoveryAction,
@@ -199,6 +205,18 @@ fn run(mut spec: RunSpec) {
                 &wait_id,
                 payload,
             )),
+            Wait::Command(Command::SignalEvent { name, key, payload }) => {
+                Some(engine::signal_event(
+                    &mut log,
+                    &spec.doc,
+                    &spec.plan,
+                    &mut bridge,
+                    &mut env,
+                    &name,
+                    key.as_deref(),
+                    payload,
+                ))
+            }
             Wait::Command(Command::Recover {
                 node,
                 action,

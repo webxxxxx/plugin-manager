@@ -67,3 +67,4 @@ fn pause_accepts_a_timer_wait_and_refuses_signal_wait_gate_and_finished() {
         ControlError::Finished(done.clone())
     );
 }
+

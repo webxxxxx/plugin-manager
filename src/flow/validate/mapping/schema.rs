@@ -226,6 +226,22 @@ pub(super) fn pointer_schema(pointer: &str, env: &Env, path: &str) -> PointerRes
             };
         }
     }
+    if root_name == "run_id" {
+        if tokens.len() > 1 {
+            return PointerResult {
+                schema: Value::Object(Map::new()),
+                issues: vec![issue(
+                    path,
+                    "flow.mapping.pointer",
+                    "/run_id 没有子路径",
+                )],
+            };
+        }
+        return PointerResult {
+            schema: serde_json::json!({"type": "string"}),
+            issues: Vec::new(),
+        };
+    }
     let root_schema = match root_name.as_str() {
         "input" => &env.roots.input,
         "params" => &env.roots.params,

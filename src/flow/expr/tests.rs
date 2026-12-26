@@ -12,6 +12,7 @@ fn scope<'a>(
     reply: Option<&'a Value>,
 ) -> Scope<'a> {
     Scope {
+        run_id: None,
         input,
         params: &NO_PARAMS,
         consts: &NO_CONSTS,

@@ -1,6 +1,6 @@
 //! run 视图的事件投影与状态机（从 `flow/run.rs` 拆出，文件预算见 #239）。
 
-use crate::flow::event::{Event, EventKind, RecoveryAction, SCHEMA};
+use crate::flow::event::{Event, EventKind, MailboxEvent, RecoveryAction, SCHEMA, MAILBOX_CAPACITY};
 
 use super::projection::kind_name;
 use super::{
@@ -377,6 +377,38 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
         EventKind::OutputPruned(pruned) => super::prune::apply(view, pruned)?,
         // compact 把旧段折叠成 snapshot 时写下的缺口标记；视图不消费它。
         EventKind::JournalTruncated(_) => {}
+        EventKind::SignalQueued(queued) => {
+            if view.mailbox.len() >= MAILBOX_CAPACITY {
+                return Err(ProjectionError::Unexpected {
+                    status: view.status,
+                    event: "signal.queued",
+                });
+            }
+            if let Some(key) = &queued.key {
+                if !view.signal_keys.insert(key.clone()) {
+                    return Err(ProjectionError::Unexpected {
+                        status: view.status,
+                        event: "signal.queued",
+                    });
+                }
+            }
+            view.mailbox.push(MailboxEvent {
+                seq: event.seq,
+                name: queued.name.clone(),
+                key: queued.key.clone(),
+                payload: queued.payload.clone(),
+            });
+        }
+        EventKind::SignalConsumed(consumed) => {
+            let before = view.mailbox.len();
+            view.mailbox.retain(|entry| entry.seq != consumed.seq);
+            if view.mailbox.len() == before {
+                return Err(ProjectionError::Unexpected {
+                    status: view.status,
+                    event: "signal.consumed",
+                });
+            }
+        }
     }
 
     view.last_seq = event.seq;

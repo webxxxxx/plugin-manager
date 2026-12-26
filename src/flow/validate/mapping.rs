@@ -35,9 +35,9 @@ use expr::{infer, validate_value};
 use schema::{compatible, literal_schema};
 
 /// 表达式可用的路径根；与 `src/flow/expr.rs::resolve` 的求值作用域一致。
-pub(super) const ROOTS: [&str; 11] = [
+pub(super) const ROOTS: [&str; 12] = [
     "input", "params", "const", "nodes", "reply", "item", "index", "state", "frame", "result",
-    "child",
+    "child", "run_id",
 ];
 
 pub(super) fn issue(path: &str, code: &str, detail: impl Into<String>) -> Issue {
@@ -427,6 +427,16 @@ fn node_mappings(node: &Node, node_path: &str, env: &Env, issues: &mut Vec<Issue
                 };
                 check_mapping(output, None, env, vars, &at("out"), issues);
             }
+            if let Some(on_pause) = &human.on_pause {
+                check_mapping(
+                    &on_pause.input,
+                    Some(&serde_json::json!({"type": "object"})),
+                    env,
+                    env.vars,
+                    &at("on_pause/in"),
+                    issues,
+                );
+            }
             for (field, expression) in &human.display {
                 let field_path = if field.trim().is_empty() {
                     issues.push(Issue::new(
@@ -441,7 +451,19 @@ fn node_mappings(node: &Node, node_path: &str, env: &Env, issues: &mut Vec<Issue
                 check_mapping(expression, None, env, env.vars, &field_path, issues);
             }
         }
-        Node::Wait(_) | Node::Opaque(_) => {}
+        Node::Wait(wait) => {
+            if let Some(on_pause) = &wait.on_pause {
+                check_mapping(
+                    &on_pause.input,
+                    Some(&serde_json::json!({"type": "object"})),
+                    env,
+                    env.vars,
+                    &at("on_pause/in"),
+                    issues,
+                );
+            }
+        }
+        Node::Opaque(_) => {}
     }
 }
 

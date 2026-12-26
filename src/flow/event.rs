@@ -30,6 +30,21 @@ pub const SCHEMA: u32 = 1;
 /// 判断，内联放不下就改走 blob，blob 事件的 preview 也按同一上限收缩（#798）。
 pub const MAX_EVENT_BYTES: usize = 64 * 1024;
 
+/// per-run 事件信箱容量。满了再投递返回明确错误（不丢旧事件）。
+pub const MAILBOX_CAPACITY: usize = 64;
+
+/// 事件信箱里尚未消费的一条信号。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MailboxEvent {
+    /// 入队时的 journal 事件序号（消费按它精确移除）。
+    pub seq: u64,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub payload: Value,
+}
+
 /// preview 的默认字节数：blob 投影时事件/视图里只保留完整序列化文本的前 8 KiB。
 /// 它是上限不是承诺：单条事件上限更小时，投影会把 preview 再缩短（#798）。
 pub const PREVIEW_BYTES: usize = 8 * 1024;
@@ -106,6 +121,8 @@ impl Event {
                 | EventKind::NodeSucceeded(_)
                 | EventKind::NodeFailed(_)
                 | EventKind::NodeRecovered(_)
+                | EventKind::SignalQueued(_)
+                | EventKind::SignalConsumed(_)
         )
     }
 }
@@ -154,6 +171,12 @@ pub enum EventKind {
     /// journal 内部事件：compact 后旧段被折算成 snapshot，缺口由它解释。
     #[serde(rename = "journal.truncated")]
     JournalTruncated(JournalTruncated),
+    /// 信号按 name 进入 per-run 持久事件信箱（早到不丢、FIFO）。
+    #[serde(rename = "signal.queued")]
+    SignalQueued(SignalQueued),
+    /// 一条信箱事件被等待节点消费（按入队 seq 移除）。
+    #[serde(rename = "signal.consumed")]
+    SignalConsumed(SignalConsumed),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -254,6 +277,20 @@ pub struct RunFailed {
 pub struct RunCancelled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignalQueued {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignalConsumed {
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

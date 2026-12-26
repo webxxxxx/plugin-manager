@@ -131,6 +131,16 @@ fn collect(graph: &Graph, found: &mut BTreeSet<String>) {
             Node::Task(task) => {
                 found.insert(task.uses.clone());
             }
+            Node::Human(human) => {
+                if let Some(on_pause) = &human.on_pause {
+                    found.insert(on_pause.uses.clone());
+                }
+            }
+            Node::Wait(wait) => {
+                if let Some(on_pause) = &wait.on_pause {
+                    found.insert(on_pause.uses.clone());
+                }
+            }
             Node::Region(region) => collect(&region.body, found),
             Node::Recursion(recursion) => collect(&recursion.body, found),
             _ => {}

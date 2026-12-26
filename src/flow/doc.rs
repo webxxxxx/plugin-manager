@@ -444,6 +444,15 @@ pub enum RecursionMode {
     Recurse,
 }
 
+/// 暂停回调：`run.paused` commit 后宿主注入暂停上下文调用 `uses` 能力。
+/// 回调是 side effect，必须轻量；失败只记日志不影响暂停。v1 仅根 run。
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct OnPause {
+    pub uses: String,
+    #[serde(default = "empty_object", rename = "in")]
+    pub input: Value,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct HumanNode {
     #[serde(flatten)]
@@ -458,6 +467,9 @@ pub struct HumanNode {
     pub on_timeout: OnTimeout,
     #[serde(default, rename = "out")]
     pub output: Option<Value>,
+    /// 暂停回调（`run.paused` commit 后调用）；v1 仅根 run 自身节点生效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_pause: Option<OnPause>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -483,6 +495,12 @@ pub struct WaitNode {
     /// 声明后 signal payload 按它校验，未声明沿用下游引用推导的 `signal_schema`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<HumanForm>,
+    /// `for.signal` 的可选等待超时；到点按 `timeout` 失败节点。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// 暂停回调（仅 `for.signal`；v1 仅根 run 自身节点生效）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_pause: Option<OnPause>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

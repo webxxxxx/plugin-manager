@@ -30,6 +30,7 @@ pub(super) fn human_output(
         return Ok(values.clone());
     };
     let frame = Frame {
+        run_id: view.run_id.clone(),
         input: view.input.clone().unwrap_or(Value::Null),
         params: json!({}),
         consts: doc.constants.clone(),

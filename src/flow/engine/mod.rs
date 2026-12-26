@@ -32,14 +32,16 @@ use serde_json::{json, Map, Value};
 use super::binding::{self, Bindings, ResolvedBinding};
 use super::compile::{compile, Plan};
 use super::doc::{
-    Edge, EdgeOn, Effect, FlowDoc, Graph, HumanNode, Join, Node, OnError, OnTimeout, RecursionDecl,
-    RecursionMode, RecursionNode, RegionMode, RegionNode, SubflowNode, TaskNode, WaitFor,
+    Edge, EdgeOn, Effect, FlowDoc, Graph, HumanNode, Join, Node, OnError, OnPause, OnTimeout,
+    RecursionDecl, RecursionMode, RecursionNode, RegionMode, RegionNode, SubflowNode, TaskNode,
+    WaitFor,
 };
 use frame::Frame;
 
 use super::event::{
-    EventKind, NodeAttemptFailed, NodeFailed, NodeRecovered, NodeSkipped, NodeStarted,
-    NodeSucceeded, RecoveryAction, RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
+    EventKind, NodeAttemptFailed, NodeFailed, NodeRecovered, NodeSkipped,
+    NodeStarted, NodeSucceeded, RecoveryAction, RunCancelled, RunFailed, RunPaused, RunQueued,
+    RunSucceeded, SignalConsumed, SignalQueued, MAILBOX_CAPACITY,
 };
 use super::expr::{self, EvalErrorKind, Expr, Limits, Scope};
 use super::form;
@@ -64,6 +66,9 @@ use execute::execute;
 pub use limit::compact_journal;
 pub(crate) use recovery::downstream_nodes;
 use recovery::enter_running;
+mod pause_hooks;
+pub use pause_hooks::signal_event;
+use pause_hooks::{drain_paused_mailbox, wait_wake};
 pub use retention::prune_terminal;
 use scope::human_output;
 use subflow::{child_doc_for_run, child_document, child_run_id, open_child_log, reattached_child};
@@ -269,6 +274,8 @@ pub struct Drive<'a> {
     deadline_ms: Option<u64>,
     /// 跨 flow 递归组上下文；只有父 subflow 在组内时才设置。
     recursion: Option<RecursionCtx>,
+    /// 是否根 run（子流派生的子 run 为 false）；v1 on_pause 只对根 run 生效。
+    pub is_root: bool,
 }
 
 impl<'a> Drive<'a> {
@@ -283,6 +290,7 @@ impl<'a> Drive<'a> {
             recursion_max_depth: u32::MAX,
             deadline_ms: None,
             recursion: None,
+            is_root: true,
         }
     }
 
@@ -300,6 +308,7 @@ impl<'a> Drive<'a> {
             recursion_max_depth: self.recursion_max_depth,
             deadline_ms: None,
             recursion: None,
+            is_root: self.is_root,
         }
     }
 }
@@ -330,6 +339,14 @@ pub fn drive<R: CapabilityRouter>(
 
     let resolved = resolved_bindings(log, doc, router)?;
     let prepared = prepare(doc, &resolved, env.catalog)?;
+    // 恢复/重启时：暂停在 signal 等待上而信箱已有事件 → 先消费再推进。
+    if log.view().status == RunStatus::Paused
+        && log.view().pause_reason == Some(PauseReason::Wait)
+        && log.view().signal.is_some()
+        && log.view().child_run.is_none()
+    {
+        drain_paused_mailbox(log, doc, env.clock.now_ms())?;
+    }
     if log.view().status == RunStatus::Paused && log.view().child_run.is_some() {
         if !limit::advance_child_or_interrupt(log, doc, router, env)? {
             return Ok(log.view().clone());
@@ -385,57 +402,6 @@ fn human_timeout(
             Ok(false)
         }
     }
-}
-
-/// wait：duration 到点自动结算；signal 等 `signal()`。
-fn wait_wake(
-    log: &mut RunLog,
-    doc: &FlowDoc,
-    env: &mut Drive<'_>,
-    epoch_ms: u64,
-) -> Result<bool, EngineError> {
-    if log.view().signal.is_some() {
-        return Ok(false);
-    }
-    let Some(deadline) = log.view().deadline_ms else {
-        return Ok(false);
-    };
-    if env.clock.now_ms() < deadline {
-        return Ok(false);
-    }
-    let node = log
-        .view()
-        .pause_node
-        .clone()
-        .ok_or_else(|| EngineError::Invalid("wait 暂停没有节点".into()))?;
-    let duration_ms = match wait_node(doc, &node)?.wait_for {
-        WaitFor::Duration { duration_ms } => duration_ms,
-        WaitFor::Signal { .. } => return Ok(false),
-    };
-    settle_wait(log, &node, duration_ms, epoch_ms)?;
-    Ok(true)
-}
-
-fn settle_wait(
-    log: &mut RunLog,
-    node: &str,
-    duration_ms: u64,
-    epoch_ms: u64,
-) -> Result<(), EngineError> {
-    let attempt = view_attempt(log.view(), node);
-    log.append(
-        EventKind::NodeSucceeded(NodeSucceeded {
-            node: node.to_string(),
-            attempt,
-            output: Some(json!({"waited_ms": duration_ms})),
-            blob: None,
-            preview: None,
-            cached: false,
-        }),
-        epoch_ms,
-    )?;
-    log.commit()?;
-    Ok(())
 }
 
 /// human 表单提交；同一个 `wait_id` 重复投递只返回当前视图。
@@ -1170,6 +1136,8 @@ struct Engine<'a, R: CapabilityRouter> {
     recursion_max_depth: u32,
     /// 子 run 的协作式 deadline（父 subflow 的 timeout）；派发边界检查。
     deadline_ms: Option<u64>,
+    /// 根 run 才执行 on_pause 回调；子流派生的子 run 为 false。
+    is_root: bool,
 }
 
 impl<'a, R: CapabilityRouter> Engine<'a, R> {
@@ -1614,7 +1582,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 })
             }
             Node::Human(_) => self.exec_human(node, frame, nodes, admission),
-            Node::Wait(_) => self.exec_wait(doc, node, frame, admission),
+            Node::Wait(_) => self.exec_wait(doc, node, frame, nodes, admission),
             Node::Region(region) => {
                 self.exec_region(doc, prepared, region, frame, nodes, admission)
             }
@@ -1628,94 +1596,6 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 other.id()
             )))),
         }
-    }
-
-    fn exec_human(
-        &mut self,
-        node: &Node,
-        frame: &Frame,
-        nodes: &BTreeMap<String, Value>,
-        admission: Value,
-    ) -> Result<NodeOutput, NodeError> {
-        let Node::Human(human) = node else {
-            return Err(NodeError::Fatal(EngineError::Invalid(
-                "exec_human 收到的不是 human".into(),
-            )));
-        };
-        let id = human.common.id.clone();
-        let attempt = self.start_node(&id, admission, None, Some(frame))?;
-        let event = self.event_id(&id);
-        let wait_id = format!("{event}#{attempt}");
-        let display = match human_display(human, frame, nodes, &self.eval_limits) {
-            Ok(display) => display,
-            Err(error) => {
-                self.fail_node(&id, attempt, error.clone())?;
-                return Err(NodeError::Run(error));
-            }
-        };
-        let deadline_ms = human.timeout_secs.map(|secs| {
-            self.clock
-                .now_ms()
-                .saturating_add(secs.saturating_mul(1_000))
-        });
-        self.pause(
-            PauseReason::WaitInput,
-            &event,
-            Some(wait_id),
-            Some(human.form.schema.clone()),
-            display,
-            deadline_ms,
-            None,
-            None,
-        )?;
-        Err(NodeError::Paused)
-    }
-
-    fn exec_wait(
-        &mut self,
-        doc: &FlowDoc,
-        node: &Node,
-        frame: &Frame,
-        admission: Value,
-    ) -> Result<NodeOutput, NodeError> {
-        let Node::Wait(wait) = node else {
-            return Err(NodeError::Fatal(EngineError::Invalid(
-                "exec_wait 收到的不是 wait".into(),
-            )));
-        };
-        let id = wait.common.id.clone();
-        let attempt = self.start_node(&id, admission, None, Some(frame))?;
-        let event = self.event_id(&id);
-        let wait_id = format!("{event}#{attempt}");
-        match &wait.wait_for {
-            WaitFor::Duration { duration_ms } => {
-                let deadline = self.clock.now_ms().saturating_add(*duration_ms);
-                self.pause(
-                    PauseReason::Wait,
-                    &event,
-                    Some(wait_id),
-                    None,
-                    None,
-                    Some(deadline),
-                    None,
-                    None,
-                )?;
-            }
-            WaitFor::Signal { signal } => {
-                let (form, signal_schema) = schema::pause_schema(doc, &id, wait);
-                self.pause(
-                    PauseReason::Wait,
-                    &event,
-                    Some(wait_id),
-                    form,
-                    None,
-                    None,
-                    Some(signal.clone()),
-                    signal_schema,
-                )?;
-            }
-        }
-        Err(NodeError::Paused)
     }
 
     fn exec_region(
@@ -2530,6 +2410,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 recursion_max_depth: self.recursion_max_depth,
                 recursion,
                 deadline_ms: deadline,
+                is_root: false,
             };
             drive(
                 &mut child_log,
@@ -2717,6 +2598,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
     /// recursion 的 `out` 只读 `/result`（规格 §7.4.10 作用域表）。
     fn eval_out(&self, mapping: &Value, result: Value) -> Result<Value, RunError> {
         let frame = Frame {
+            run_id: self.log.view().run_id.clone(),
             input: Value::Null,
             params: json!({}),
             consts: BTreeMap::new(),
@@ -3203,6 +3085,7 @@ fn measure_of(
         }));
     };
     let frame = Frame {
+        run_id: String::new(),
         input: input.clone(),
         params: json!({}),
         consts: doc.constants.clone(),
@@ -3254,6 +3137,7 @@ fn eval(
     let scope = Scope {
         input: &frame.input,
         params: &frame.params,
+        run_id: Some(frame.run_id.as_str()),
         consts: &frame.consts,
         nodes,
         reply,
@@ -3312,6 +3196,8 @@ mod manual_pause_tests;
 mod pause_child_tests;
 #[cfg(test)]
 mod pause_tests;
+#[cfg(test)]
+mod on_pause_tests;
 
 #[cfg(test)]
 mod frame_tests;

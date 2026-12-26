@@ -97,7 +97,8 @@
       input: (doc.contract && doc.contract.input) || {},
       params: paramSchemas(doc),
       const: constSchemas(doc),
-      nodes: nodeRoots(doc, catalog)
+      nodes: nodeRoots(doc, catalog),
+      run_id: { type: 'string' }
     };
     // 额外根的可见性由调用方决定；undefined 表示「不在此作用域」。
     ['reply', 'item', 'index', 'state', 'frame', 'result', 'child'].forEach(function (name) {
