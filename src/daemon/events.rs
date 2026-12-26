@@ -6,7 +6,10 @@
 
 use serde_json::{json, Value};
 
-use crate::kernel::events::{plugin_topic_allowed, Polled, SubscribeError, SERVICE_CONFIG_CHANGED};
+use crate::kernel::events::{
+    plugin_topic_allowed, plugin_topic_publishable, Polled, PublishError, SubscribeError,
+    SERVICE_CONFIG_CHANGED,
+};
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::platform::clock::Clock;
 
@@ -43,7 +46,7 @@ fn parse_subscribe_topics(arguments: &Value) -> Result<Vec<String>, ProblemError
             .ok_or_else(|| Problem::Invalid.error("topics must contain non-empty strings"))?;
         if !plugin_topic_allowed(topic) {
             return Err(Problem::Invalid.error(format!(
-                "topic {topic:?} is not open to plugin subscriptions; available topics: {SERVICE_CONFIG_CHANGED}"
+                "topic {topic:?} is not open to plugin subscriptions; use service.config_changed or <plugin>.<event>"
             )));
         }
         if !parsed.iter().any(|existing| existing == topic) {
@@ -54,6 +57,54 @@ fn parse_subscribe_topics(arguments: &Value) -> Result<Vec<String>, ProblemError
         return Err(Problem::Invalid.error("events_subscribe requires at least one topic"));
     }
     Ok(parsed)
+}
+
+
+fn parse_publish_arguments(arguments: &Value) -> Result<(String, Value), ProblemError> {
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| Problem::Invalid.error("events_publish arguments must be an object"))?;
+    for key in object.keys() {
+        if !matches!(key.as_str(), "topic" | "payload") {
+            return Err(Problem::Invalid.error(format!(
+                "unknown events_publish argument: {key}"
+            )));
+        }
+    }
+    let topic = object
+        .get("topic")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Problem::Invalid.error("events_publish requires a non-empty topic"))?
+        .to_string();
+    let payload = object.get("payload").cloned().unwrap_or(Value::Null);
+    Ok((topic, payload))
+}
+
+impl Daemon {
+    pub(super) fn host_events_publish(
+        &mut self,
+        plugin: &str,
+        arguments: &Value,
+    ) -> Result<Value, ProblemError> {
+        let (topic, payload) = parse_publish_arguments(arguments)?;
+        if !plugin_topic_publishable(plugin, &topic) {
+            return Err(Problem::Invalid.error(format!(
+                "plugin {plugin} may only publish topics under {plugin}.*; got {topic:?}"
+            )));
+        }
+        let seq = self
+            .host_events
+            .publish(&topic, payload)
+            .map_err(|error| match error {
+                PublishError::EmptyTopic => Problem::Invalid.error("topic must not be empty"),
+                PublishError::InvalidPayload => {
+                    Problem::Invalid.error("payload must serialize to at most 16 KiB")
+                }
+            })?;
+        Ok(json!({ "seq": seq }))
+    }
 }
 
 impl Daemon {

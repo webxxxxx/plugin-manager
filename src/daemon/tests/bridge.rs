@@ -177,7 +177,7 @@ fn host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts() {
     assert!(reply["error"]["message"]
         .as_str()
         .expect("message")
-        .contains("available topics"));
+        .contains("not open to plugin subscriptions"));
 
     {
         let slot = daemon.host.slots.get_mut("agent").expect("slot");
@@ -212,6 +212,57 @@ fn host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts() {
     daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
     assert_eq!(reply["result"]["ok"], true);
+}
+
+#[test]
+fn plugin_events_publish_is_namespaced_and_reaches_subscribers() {
+    let mut registry = Registry::with_builtin(&crate::platform::limits::test_default());
+    registry.insert(plugin("agent", &[])).expect("insert agent");
+    registry.insert(plugin("webxui", &[])).expect("insert webxui");
+    let (_sender, receiver) = mpsc::channel();
+    let mut daemon = Daemon::new(registry, receiver, None);
+    for id in ["agent", "webxui"] {
+        let slot = daemon.host.slots.get_mut(id).expect("slot");
+        slot.machine.state = State::Running;
+        slot.machine.pid = Some(4242);
+        slot.machine.since_ms = 9;
+    }
+    let (request, rx) = call_as(
+        "webxui",
+        "svcd",
+        "events_subscribe",
+        json!({"topics": ["agent.approval.requested"]}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    assert_eq!(frame(&rx)["result"]["seq"], 0);
+
+    let (request, rx) = call_as(
+        "webxui",
+        "svcd",
+        "events_publish",
+        json!({"topic": "agent.approval.requested", "payload": {}}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let denied = frame(&rx);
+    assert_eq!(denied["error"]["code"], -32602);
+    assert!(denied["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("may only publish topics under webxui.*"));
+
+    let (request, rx) = call_as(
+        "agent",
+        "svcd",
+        "events_publish",
+        json!({
+            "topic": "agent.approval.requested",
+            "payload": {"session_id": "s1", "tool_call_id": "c1"}
+        }),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let published = frame(&rx);
+    assert_eq!(published["result"]["seq"], 1, "unexpected reply: {published}");
+    assert!(daemon.dispatch_host_events(clock().now()));
 }
 
 #[test]
