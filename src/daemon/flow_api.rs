@@ -16,22 +16,48 @@ use crate::flow::validate;
 use crate::kernel::failure::{Problem, ProblemError};
 
 use super::flow_runtime::{ControlError, StartError, StartRequest};
+use super::permissions::{self, Principal};
 use super::Daemon;
 
 impl Daemon {
     pub(in crate::daemon) fn flow_command(
         &mut self,
         command: FlowCommand,
+        principal: &Principal,
     ) -> Result<Value, ProblemError> {
+        let guard = plugin_guard(principal);
+        if let Some(plugin) = guard {
+            if let Some(flow_id) = denied_flow(&self.flow, &self.config.paths, plugin, &command) {
+                permissions::audit(
+                    &self.config.paths,
+                    principal,
+                    "svcd.flow_control",
+                    "user",
+                    false,
+                    "flow_not_owned",
+                    Some(&flow_id),
+                    None,
+                );
+                return Err(Problem::Conflict.error(format!(
+                    "flow {flow_id} 不属于插件 {plugin}，插件只能操作自有 flow"
+                )));
+            }
+        }
         match command {
             FlowCommand::Defs => {
                 let owners = crate::manage::ops::component::app_flow_owners(&self.config.paths);
+                let mut entries = self.flow_store().list(
+                    &self.config.deployment,
+                    &super::flow_targets::capabilities(&self.host),
+                );
+                if let Some(plugin) = guard {
+                    entries.retain(|entry| {
+                        permissions::flow_owner(&self.config.paths, &entry.id).as_deref()
+                            == Some(plugin)
+                    });
+                }
                 Ok(Value::Array(
-                    self.flow_store()
-                        .list(
-                            &self.config.deployment,
-                            &super::flow_targets::capabilities(&self.host),
-                        )
+                    entries
                         .into_iter()
                         .map(|entry| {
                             // 开关是旁路状态：`FlowStore::list` 不读它，投影时补上。
@@ -104,6 +130,47 @@ impl Daemon {
                         owner.app
                     )));
                 }
+                if let Some(plugin) = guard {
+                    let exists = self.flow_store().exists(&id).map_err(store_error)?;
+                    let owner = permissions::flow_owner(&self.config.paths, &id);
+                    let allowed_target = if exists {
+                        owner.as_deref() == Some(plugin)
+                    } else {
+                        owner.is_none()
+                    };
+                    if !allowed_target {
+                        permissions::audit(
+                            &self.config.paths,
+                            principal,
+                            "svcd.flow_def_put",
+                            "admin",
+                            false,
+                            "flow_not_owned",
+                            Some(&id),
+                            None,
+                        );
+                        return Err(Problem::Conflict.error(format!(
+                            "flow {id} 不属于插件 {plugin}（或为用户/应用 flow），不能写入"
+                        )));
+                    }
+                    if let Ok(doc) = validate::parse(definition.clone()) {
+                        if let Some(bindings) = &doc.bindings {
+                            if let Err(reason) = permissions::check_bindings(plugin, bindings) {
+                                permissions::audit(
+                                    &self.config.paths,
+                                    principal,
+                                    "svcd.flow_def_put",
+                                    "admin",
+                                    false,
+                                    "target_not_allowed",
+                                    Some(&id),
+                                    None,
+                                );
+                                return Err(Problem::Conflict.error(reason));
+                            }
+                        }
+                    }
+                }
                 let stored = self
                     .flow_store()
                     .write(
@@ -114,6 +181,11 @@ impl Daemon {
                         &super::flow_targets::capabilities(&self.host),
                     )
                     .map_err(store_error)?;
+                if let Some(plugin) = guard {
+                    permissions::set_flow_owner(&self.config.paths, &id, plugin).map_err(|error| {
+                        ProblemError::new(Problem::Internal, format!("记录 flow owner 失败：{error}"))
+                    })?;
+                }
                 // 定义变了：让调度器下一轮 tick 重扫触发器并重新武装。
                 self.flow.flows_changed();
                 Ok(json!({
@@ -134,6 +206,20 @@ impl Daemon {
                         "flow {from} is installed by app {} and is read-only; copy it to the root before renaming",
                         owner.app
                     )));
+                }
+                if let Some(plugin) = guard {
+                    if permissions::flow_owner(&self.config.paths, &from).as_deref() != Some(plugin) {
+                        return Err(Problem::Conflict.error(format!(
+                            "flow {from} 不属于插件 {plugin}，不能改名"
+                        )));
+                    }
+                    if let Some(owner) = permissions::flow_owner(&self.config.paths, &to) {
+                        if owner != plugin {
+                            return Err(Problem::Conflict.error(format!(
+                                "目标 flow {to} 属于插件 {owner}"
+                            )));
+                        }
+                    }
                 }
                 if let Some(owner) = owners.get(&to) {
                     return Err(
@@ -178,6 +264,9 @@ impl Daemon {
                         &format!("flow {from} 改名后旁路配置没搬过去：{error}"),
                     );
                 }
+                permissions::rename_flow_owner(&self.config.paths, &from, &to).map_err(|error| {
+                    ProblemError::new(Problem::Internal, format!("迁移 flow owner 失败：{error}"))
+                })?;
                 self.flow.flows_changed();
                 Ok(json!({
                     "id": to,
@@ -224,6 +313,9 @@ impl Daemon {
                     }
                 }
                 store.delete(&id).map_err(store_error)?;
+                permissions::remove_flow_owner(&self.config.paths, &id).map_err(|error| {
+                    ProblemError::new(Problem::Internal, format!("清理 flow owner 失败：{error}"))
+                })?;
                 self.flow.flows_changed();
                 Ok(json!({ "deleted": true, "runs_deleted": runs_deleted }))
             }
@@ -261,6 +353,21 @@ impl Daemon {
                 bindings,
                 trigger,
             } => {
+                if let Some(plugin) = guard {
+                    if let Err(reason) = permissions::check_bindings_value(plugin, Some(&bindings)) {
+                        permissions::audit(
+                            &self.config.paths,
+                            principal,
+                            "svcd.flow_runs_start",
+                            "user",
+                            false,
+                            "target_not_allowed",
+                            Some(&flow),
+                            None,
+                        );
+                        return Err(Problem::Conflict.error(reason));
+                    }
+                }
                 // 校验、绑定解析与参数解析全部在 `FlowRuntime::start` 里：
                 // HTTP 与触发器只有这一条起跑路径，这里只转成原始请求。
                 let request = StartRequest {
@@ -275,10 +382,25 @@ impl Daemon {
                 Ok(json!({ "run_id": run_id }))
             }
             FlowCommand::RunsList { flow, limit } => {
-                let rows = self.flow.runs(
+                let mut rows = self.flow.runs(
                     flow.as_deref(),
                     limit.unwrap_or(super::flow_runtime::RUNS_PAGE),
                 );
+                if let Some(plugin) = guard {
+                    if let Some(flow_id) = flow.as_deref() {
+                        if permissions::flow_owner(&self.config.paths, flow_id).as_deref()
+                            != Some(plugin)
+                        {
+                            return Err(Problem::Conflict.error(format!(
+                                "flow {flow_id} 不属于插件 {plugin}"
+                            )));
+                        }
+                    }
+                    rows.retain(|row| {
+                        permissions::flow_owner(&self.config.paths, &row.flow).as_deref()
+                            == Some(plugin)
+                    });
+                }
                 serde_json::to_value(rows)
                     .map_err(|error| ProblemError::new(Problem::Internal, error.to_string()))
             }
@@ -492,6 +614,52 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
             ProblemError::new(Problem::Conflict, format!("run {run} 还在运行"))
         }
         ControlError::Io(detail) => ProblemError::new(Problem::Internal, detail),
+    }
+}
+
+/// 需要 flow 归属校验的主体：用户/操作员与 Agent（旧行为）返回 None。
+fn plugin_guard(principal: &Principal) -> Option<&str> {
+    match principal {
+        Principal::Plugin(plugin) if plugin != "agent" => Some(plugin.as_str()),
+        _ => None,
+    }
+}
+
+/// 集中判定一个 flow 命令是否触碰了不属于该插件的 flow（返回 flow id 用于
+/// 审计/报错）；`DefSave`（新 flow/自有 flow）与 `DefRename` 在各自分支里
+/// 另做更细的校验，这里不拦。
+fn denied_flow(
+    flow: &super::flow_runtime::FlowRuntime,
+    paths: &crate::platform::paths::Paths,
+    plugin: &str,
+    command: &FlowCommand,
+) -> Option<String> {
+    use FlowCommand::*;
+    let owned = |flow_id: &str| {
+        permissions::flow_owner(paths, flow_id).as_deref() == Some(plugin)
+    };
+    match command {
+        Def { id } | DefDelete { id } | DefArm { id, .. } => {
+            (!owned(id)).then(|| id.clone())
+        }
+        RunsStart { flow, .. } => (!owned(flow)).then(|| flow.clone()),
+        Run { id }
+        | RunSubmit { id, .. }
+        | RunApprove { id, .. }
+        | RunSignal { id, .. }
+        | RunRecover { id, .. }
+        | RunRetry { id, .. }
+        | RunCancel { id, .. }
+        | RunPause { id }
+        | RunContinue { id }
+        | RunCompact { id }
+        | RunDelete { id }
+        | RunInput { id }
+        | RunDefinition { id } => match flow.view(id) {
+            Some(view) => (!owned(&view.flow)).then(|| view.flow),
+            None => None,
+        },
+        _ => None,
     }
 }
 

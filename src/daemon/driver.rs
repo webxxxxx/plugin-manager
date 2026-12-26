@@ -173,7 +173,7 @@ impl Daemon {
     }
 
     pub(super) fn handle(&mut self, clock: &Clock, incoming: channel::PendingCall) {
-        self.handle_with_job_caller(clock, incoming, None);
+        self.handle_with_job_caller(clock, incoming, None, crate::daemon::permissions::Principal::Operator);
     }
 
     /// `handle` 的内部版本：flow 注入的 `svcd.job_*` 调用带着 run owner 与节点
@@ -183,6 +183,7 @@ impl Daemon {
         clock: &Clock,
         incoming: channel::PendingCall,
         job_caller: Option<JobCaller>,
+        principal: crate::daemon::permissions::Principal,
     ) {
         let started = Instant::now();
         // One request, one number, allocated before anything can fail: a
@@ -320,7 +321,7 @@ impl Daemon {
                 self.handle_tool_call(clock, call, id, tool, incoming.reply)
             }
             command => {
-                let response = self.dispatch(clock, call, id, command);
+                let response = self.dispatch(clock, call, id, command, &principal);
                 incoming
                     .reply
                     .send(rpc::to_line(&stamp_call(response, call)));

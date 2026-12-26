@@ -21,6 +21,7 @@ impl Daemon {
         call: CallId,
         id: Option<Value>,
         command: control::Command,
+        principal: &crate::daemon::permissions::Principal,
     ) -> rpc::Response {
         let now = clock.now();
         match command {
@@ -125,7 +126,7 @@ impl Daemon {
                 status_response(id, -32005, self.host.set_enabled(&service, false, clock))
             }
             #[cfg(feature = "flow")]
-            control::Command::FlowV4(command) => match self.flow_command(*command) {
+            control::Command::FlowV4(command) => match self.flow_command(*command, principal) {
                 Ok(value) => rpc::ok(id, value),
                 Err(error) => problem_response(id, -32023, error),
             },
@@ -412,6 +413,7 @@ impl Daemon {
                     endpoint,
                 },
                 job_caller,
+                call.principal,
             );
         }
         self.pump_control();
@@ -620,6 +622,7 @@ mod tests {
                 cancel: CancelToken::default(),
                 owner: None,
                 wait_budget_ms: None,
+                principal: crate::daemon::permissions::Principal::Operator,
             }],
         );
         let failure = done_rx
@@ -660,6 +663,7 @@ mod tests {
                 cancel: CancelToken::default(),
                 owner: None,
                 wait_budget_ms: None,
+                principal: crate::daemon::permissions::Principal::Operator,
             }],
         );
         let outcome = done_rx

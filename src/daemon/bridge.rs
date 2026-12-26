@@ -30,6 +30,7 @@ use crate::wire::message::rpc;
 
 use super::job_api::{projector_for, JobCaller, JobReplyTarget};
 use super::jobs::JobSpec;
+use super::permissions::{self, Principal};
 use super::Daemon;
 
 /// 结果超过这个字节数就离开帧、变成 `$blob`。预算取工具调用帧上限减去
@@ -209,6 +210,55 @@ impl Daemon {
         reply: std::sync::mpsc::SyncSender<String>,
     ) {
         let id = json!(request);
+        let method = format!("svcd.{capability}");
+        let principal = Principal::Plugin(plugin.clone());
+        if let Some(tool) = management::named(&method) {
+            // `job_*` 五个调用作业能力从 ADR-0070 起就对所有插件开放（owner
+            // 隔离由 JobOwner::Plugin 保证）；权限模型只收窄非 job 管理工具。
+            if capability.starts_with("job_") {
+                let command = match parse_job_command(&capability, &arguments) {
+                    Ok(command) => command,
+                    Err(error) => {
+                        reply_error(reply, id, -32602, error.detail(), None);
+                        return;
+                    }
+                };
+                let caller = JobCaller {
+                    owner: JobOwner::Plugin(plugin),
+                    wait_budget_ms: timeout_ms,
+                };
+                let target = JobReplyTarget::Bridge { request, reply };
+                self.dispatch_job_command(command, &caller, &target);
+                return;
+            }
+            let allowed = permissions::svcd_tool_allowed(&principal, tool);
+            permissions::audit(
+                &self.config.paths,
+                &principal,
+                tool.name,
+                permissions::tier_label(tool),
+                allowed,
+                if allowed {
+                    "bridge_allowed"
+                } else {
+                    "bridge_denied"
+                },
+                None,
+                None,
+            );
+            if !allowed {
+                reply_error(
+                    reply,
+                    id,
+                    -32601,
+                    &format!(
+                        "the svcd.call bridge does not expose svcd.{capability} to plugin {plugin}"
+                    ),
+                    None,
+                );
+                return;
+            }
+        }
         let command = match capability.as_str() {
             "job_start" | "job_wait" | "job_get" | "job_cancel" | "job_list" => {
                 match parse_job_command(&capability, &arguments) {
@@ -264,38 +314,33 @@ impl Daemon {
                 return;
             }
             _ => {
-                let method = format!("svcd.{capability}");
-                if plugin == AGENT_TOOL_PLUGIN {
-                    if let Some(tool) = management::named(&method) {
-                        if super::tools::host_catalog_tool_allowed(&method) {
-                            let line = json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "method": tool.method,
-                                "params": arguments,
-                            })
-                            .to_string();
-                            let incoming = PendingCall {
-                                line,
-                                reply: Reply::bridge(reply),
-                                endpoint: Endpoint::for_method(tool.method),
-                            };
-                            let caller = JobCaller {
-                                owner: JobOwner::Plugin(plugin),
-                                wait_budget_ms: timeout_ms,
-                            };
-                            self.handle_with_job_caller(clock, incoming, Some(caller));
-                            return;
-                        }
-                    }
-                }
-                reply_error(
-                    reply,
-                    id,
-                    -32601,
-                    &format!("the svcd.call bridge does not expose svcd.{capability}"),
-                    None,
-                );
+                let Some(tool) = management::named(&method) else {
+                    reply_error(
+                        reply,
+                        id,
+                        -32601,
+                        &format!("the svcd.call bridge does not expose svcd.{capability}"),
+                        None,
+                    );
+                    return;
+                };
+                let line = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": tool.method,
+                    "params": arguments,
+                })
+                .to_string();
+                let incoming = PendingCall {
+                    line,
+                    reply: Reply::bridge(reply),
+                    endpoint: Endpoint::for_method(tool.method),
+                };
+                let caller = JobCaller {
+                    owner: JobOwner::Plugin(plugin),
+                    wait_budget_ms: timeout_ms,
+                };
+                self.handle_with_job_caller(clock, incoming, Some(caller), principal);
                 return;
             }
         };

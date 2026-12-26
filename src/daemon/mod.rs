@@ -58,6 +58,7 @@ mod install_bridge;
 mod job_api;
 mod jobs;
 mod pending;
+mod permissions;
 mod plugins;
 mod shutdown;
 mod tools;
