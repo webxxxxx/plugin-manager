@@ -481,7 +481,7 @@ fn webxui_can_use_flow_controls_but_not_admin_tools() {
     let reply = frame(&rx);
     assert!(reply["result"].is_array(), "unexpected reply: {reply}");
 
-    // Admin/不可逆工具拒绝。
+    // 本地未签名安装：路径不存在/不在允许根内，仍按 -32601 拒绝并落审计。
     let (request, rx) = svcd_as("webxui", "install", json!({"path": "/tmp/no-such.spk"}));
     daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
@@ -493,8 +493,28 @@ fn webxui_can_use_flow_controls_but_not_admin_tools() {
         entry["tool"] == "svcd.install"
             && entry["allowed"] == json!(false)
             && entry["tier"] == "admin"
+            && entry["reason"] == "bridge_install_denied"
             && entry["principal"] == "plugin:webxui"
     }));
+}
+
+#[test]
+fn a_job_bridge_call_is_audited_before_dispatch() {
+    let mut daemon = daemon();
+    let (request, rx) = svcd_as("alpha", "job_list", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let reply = frame(&rx);
+    assert!(reply.get("error").is_none(), "unexpected reply: {reply}");
+    assert!(reply["result"]["jobs"].is_array(), "unexpected reply: {reply}");
+
+    let entries = crate::daemon::permissions::audit_entries(&daemon.config.paths);
+    assert!(entries.iter().any(|entry| {
+        entry["tool"] == "svcd.job_list"
+            && entry["allowed"] == json!(true)
+            && entry["tier"] == "user"
+            && entry["reason"] == "bridge_job_allowed"
+            && entry["principal"] == "plugin:alpha"
+    }), "job bridge call must be audited: {entries:?}");
 }
 
 #[test]

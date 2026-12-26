@@ -212,8 +212,20 @@ impl Daemon {
         let principal = Principal::Plugin(plugin.clone());
         if let Some(tool) = management::named(&method) {
             // `job_*` 五个调用作业能力从 ADR-0070 起就对所有插件开放（owner
-            // 隔离由 JobOwner::Plugin 保证）；权限模型只收窄非 job 管理工具。
+            // 隔离由 JobOwner::Plugin 保证），每次桥调用都先落审计再派发。
             if capability.starts_with("job_") {
+                permissions::audit(
+                    &self.config.paths,
+                    permissions::AuditEvent {
+                        principal: &principal,
+                        tool: tool.name,
+                        tier: permissions::tier_label(tool),
+                        allowed: true,
+                        reason: "bridge_job_allowed",
+                        flow: None,
+                        run: None,
+                    },
+                );
                 let command = match parse_job_command(&capability, &arguments) {
                     Ok(command) => command,
                     Err(error) => {
@@ -234,21 +246,19 @@ impl Daemon {
                 return;
             }
             let allowed = permissions::svcd_tool_allowed(&principal, tool);
-            permissions::audit(
-                &self.config.paths,
-                &principal,
-                tool.name,
-                permissions::tier_label(tool),
-                allowed,
-                if allowed {
-                    "bridge_allowed"
-                } else {
-                    "bridge_denied"
-                },
-                None,
-                None,
-            );
             if !allowed {
+                permissions::audit(
+                    &self.config.paths,
+                    permissions::AuditEvent {
+                        principal: &principal,
+                        tool: tool.name,
+                        tier: permissions::tier_label(tool),
+                        allowed: false,
+                        reason: "bridge_denied",
+                        flow: None,
+                        run: None,
+                    },
+                );
                 reply_error(
                     reply,
                     id,
@@ -260,24 +270,64 @@ impl Daemon {
                 );
                 return;
             }
-        }
-        let command = match capability.as_str() {
-            "job_start" | "job_wait" | "job_get" | "job_cancel" | "job_list" => {
-                match parse_job_command(&capability, &arguments) {
-                    Ok(command) => command,
-                    Err(error) => {
-                        reply_error(reply, id, -32602, error.detail(), None);
-                        return;
-                    }
+            if plugin == "webxui" && tool.name == "svcd.install" {
+                // webxui 的未签名本地安装：允许清单放行后，运行期还要按
+                // `allow_insecure_install` 与本地根策略校验安装包路径。
+                let decision = permissions::install_allowed(
+                    &self.config.paths,
+                    &arguments,
+                    self.config.settings.allow_insecure_install,
+                );
+                permissions::audit(
+                    &self.config.paths,
+                    permissions::AuditEvent {
+                        principal: &principal,
+                        tool: tool.name,
+                        tier: permissions::tier_label(tool),
+                        allowed: decision.is_ok(),
+                        reason: if decision.is_ok() {
+                            "bridge_install_allowed"
+                        } else {
+                            "bridge_install_denied"
+                        },
+                        flow: None,
+                        run: None,
+                    },
+                );
+                if let Err(reason) = decision {
+                    reply_error(
+                        reply,
+                        id,
+                        -32601,
+                        &format!(
+                            "the svcd.call bridge does not allow svcd.{capability} for plugin {plugin}: {reason}"
+                        ),
+                        None,
+                    );
+                    return;
                 }
+            } else {
+                permissions::audit(
+                    &self.config.paths,
+                    permissions::AuditEvent {
+                        principal: &principal,
+                        tool: tool.name,
+                        tier: permissions::tier_label(tool),
+                        allowed: true,
+                        reason: "bridge_allowed",
+                        flow: None,
+                        run: None,
+                    },
+                );
             }
+        }
+        match capability.as_str() {
             "events_subscribe" => {
                 let frame = match self.host_events_subscribe(clock, &plugin, &arguments) {
                     Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
                     Err(error) => rpc::to_line(&rpc::err(Some(id), -32602, error.detail())),
                 };
                 send_reply(&reply, frame, &plugin);
-                return;
             }
             "events_unsubscribe" => {
                 let frame = match self.host_events_unsubscribe(&plugin, &arguments) {
@@ -285,7 +335,6 @@ impl Daemon {
                     Err(error) => rpc::to_line(&rpc::err(Some(id), -32602, error.detail())),
                 };
                 send_reply(&reply, frame, &plugin);
-                return;
             }
             "capability_catalog" => {
                 if plugin != AGENT_TOOL_PLUGIN {
@@ -313,7 +362,6 @@ impl Daemon {
                     Err(error) => rpc::to_line(&rpc::err(Some(id), -32602, error.detail())),
                 };
                 send_reply(&reply, frame, &plugin);
-                return;
             }
             _ => {
                 let Some(tool) = management::named(&method) else {
@@ -343,19 +391,8 @@ impl Daemon {
                     wait_budget_ms: timeout_ms,
                 };
                 self.handle_with_job_caller(clock, incoming, Some(caller), principal);
-                return;
             }
-        };
-        let caller = JobCaller {
-            owner: JobOwner::Plugin(plugin),
-            wait_budget_ms: timeout_ms,
-        };
-        let target = JobReplyTarget::Bridge {
-            request,
-            reply,
-            transform: Some(fitted_reply(self.config.paths.clone())),
-        };
-        self.dispatch_job_command(command, &caller, &target);
+        }
     }
 }
 

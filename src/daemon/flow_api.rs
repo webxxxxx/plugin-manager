@@ -28,19 +28,15 @@ impl Daemon {
         let guard = plugin_guard(principal);
         if let Some(plugin) = guard {
             if let Some(flow_id) = denied_flow(&self.flow, &self.config.paths, plugin, &command) {
-                permissions::audit(
+                return Err(deny_flow(
                     &self.config.paths,
                     principal,
                     "svcd.flow_control",
                     "user",
-                    false,
                     "flow_not_owned",
-                    Some(&flow_id),
-                    None,
-                );
-                return Err(Problem::Conflict.error(format!(
-                    "flow {flow_id} 不属于插件 {plugin}，插件只能操作自有 flow"
-                )));
+                    &flow_id,
+                    format!("flow {flow_id} 不属于插件 {plugin}，插件只能操作自有 flow"),
+                ));
             }
         }
         match command {
@@ -132,39 +128,34 @@ impl Daemon {
                 }
                 if let Some(plugin) = guard {
                     let exists = self.flow_store().exists(&id).map_err(store_error)?;
-                    let owner = permissions::flow_owner(&self.config.paths, &id);
                     let allowed_target = if exists {
-                        owner.as_deref() == Some(plugin)
+                        flow_owned_by(&self.config.paths, &id, plugin)
                     } else {
-                        owner.is_none()
+                        permissions::flow_owner(&self.config.paths, &id).is_none()
                     };
                     if !allowed_target {
-                        permissions::audit(
+                        return Err(deny_flow(
                             &self.config.paths,
                             principal,
                             "svcd.flow_def_put",
                             "admin",
-                            false,
                             "flow_not_owned",
-                            Some(&id),
-                            None,
-                        );
-                        return Err(Problem::Conflict.error(format!(
-                            "flow {id} 不属于插件 {plugin}（或为用户/应用 flow），不能写入"
-                        )));
+                            &id,
+                            format!(
+                                "flow {id} 不属于插件 {plugin}（或为用户/应用 flow），不能写入"
+                            ),
+                        ));
                     }
                     if let Ok(doc) = validate::parse(definition.clone()) {
                         if let Some(bindings) = &doc.bindings {
                             if let Err(reason) = permissions::check_bindings(plugin, bindings) {
-                                permissions::audit(
+                                audit_flow_denial(
                                     &self.config.paths,
                                     principal,
                                     "svcd.flow_def_put",
                                     "admin",
-                                    false,
                                     "target_not_allowed",
-                                    Some(&id),
-                                    None,
+                                    &id,
                                 );
                                 return Err(Problem::Conflict.error(reason));
                             }
@@ -208,16 +199,28 @@ impl Daemon {
                     )));
                 }
                 if let Some(plugin) = guard {
-                    if permissions::flow_owner(&self.config.paths, &from).as_deref() != Some(plugin) {
-                        return Err(Problem::Conflict.error(format!(
-                            "flow {from} 不属于插件 {plugin}，不能改名"
-                        )));
+                    if !flow_owned_by(&self.config.paths, &from, plugin) {
+                        return Err(deny_flow(
+                            &self.config.paths,
+                            principal,
+                            "svcd.flow_def_rename",
+                            "admin",
+                            "flow_not_owned",
+                            &from,
+                            format!("flow {from} 不属于插件 {plugin}，不能改名"),
+                        ));
                     }
                     if let Some(owner) = permissions::flow_owner(&self.config.paths, &to) {
                         if owner != plugin {
-                            return Err(Problem::Conflict.error(format!(
-                                "目标 flow {to} 属于插件 {owner}"
-                            )));
+                            return Err(deny_flow(
+                                &self.config.paths,
+                                principal,
+                                "svcd.flow_def_rename",
+                                "admin",
+                                "flow_not_owned",
+                                &to,
+                                format!("目标 flow {to} 属于插件 {owner}"),
+                            ));
                         }
                     }
                 }
@@ -355,15 +358,13 @@ impl Daemon {
             } => {
                 if let Some(plugin) = guard {
                     if let Err(reason) = permissions::check_bindings_value(plugin, Some(&bindings)) {
-                        permissions::audit(
+                        audit_flow_denial(
                             &self.config.paths,
                             principal,
                             "svcd.flow_runs_start",
                             "user",
-                            false,
                             "target_not_allowed",
-                            Some(&flow),
-                            None,
+                            &flow,
                         );
                         return Err(Problem::Conflict.error(reason));
                     }
@@ -388,18 +389,13 @@ impl Daemon {
                 );
                 if let Some(plugin) = guard {
                     if let Some(flow_id) = flow.as_deref() {
-                        if permissions::flow_owner(&self.config.paths, flow_id).as_deref()
-                            != Some(plugin)
-                        {
+                        if !flow_owned_by(&self.config.paths, flow_id, plugin) {
                             return Err(Problem::Conflict.error(format!(
                                 "flow {flow_id} 不属于插件 {plugin}"
                             )));
                         }
                     }
-                    rows.retain(|row| {
-                        permissions::flow_owner(&self.config.paths, &row.flow).as_deref()
-                            == Some(plugin)
-                    });
+                    rows.retain(|row| flow_owned_by(&self.config.paths, &row.flow, plugin));
                 }
                 serde_json::to_value(rows)
                     .map_err(|error| ProblemError::new(Problem::Internal, error.to_string()))
@@ -657,6 +653,48 @@ fn plugin_guard(principal: &Principal) -> Option<&str> {
     }
 }
 
+/// 插件是否拥有这条 flow（归属表里登记的作者就是它）。
+fn flow_owned_by(paths: &crate::platform::paths::Paths, id: &str, plugin: &str) -> bool {
+    permissions::flow_owner(paths, id).as_deref() == Some(plugin)
+}
+
+/// 记录一条 flow 控制面的拒绝审计（不带 run）。
+fn audit_flow_denial(
+    paths: &crate::platform::paths::Paths,
+    principal: &Principal,
+    tool: &str,
+    tier: &str,
+    reason: &str,
+    flow: &str,
+) {
+    permissions::audit(
+        paths,
+        permissions::AuditEvent {
+            principal,
+            tool,
+            tier,
+            allowed: false,
+            reason,
+            flow: Some(flow),
+            run: None,
+        },
+    );
+}
+
+/// 审计一次拒绝并返回统一的归属冲突错误。
+fn deny_flow(
+    paths: &crate::platform::paths::Paths,
+    principal: &Principal,
+    tool: &str,
+    tier: &str,
+    reason: &str,
+    flow_id: &str,
+    detail: String,
+) -> ProblemError {
+    audit_flow_denial(paths, principal, tool, tier, reason, flow_id);
+    Problem::Conflict.error(detail)
+}
+
 /// 集中判定一个 flow 命令是否触碰了不属于该插件的 flow（返回 flow id 用于
 /// 审计/报错）；`DefSave`（新 flow/自有 flow）与 `DefRename` 在各自分支里
 /// 另做更细的校验，这里不拦。
@@ -667,9 +705,7 @@ fn denied_flow(
     command: &FlowCommand,
 ) -> Option<String> {
     use FlowCommand::*;
-    let owned = |flow_id: &str| {
-        permissions::flow_owner(paths, flow_id).as_deref() == Some(plugin)
-    };
+    let owned = |flow_id: &str| flow_owned_by(paths, flow_id, plugin);
     match command {
         // 发布装配需要读取被引用 flow 的定义；webxui 只被放开只读 Def，
         // 写/删/运行仍然只能操作自有 flow。

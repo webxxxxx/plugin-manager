@@ -35,4 +35,13 @@ fn a_job_management_step_is_owned_by_its_run() {
     }
     let view = harness.terminal(&run);
     assert_eq!(view.status, RunStatus::Succeeded);
+    // flow 派发的 job_* 调用也要在同一份审计里，带 flow/run 定位。
+    let entries = crate::daemon::permissions::audit_entries(&harness.config.paths);
+    assert!(entries.iter().any(|entry| {
+        entry["tool"] == "svcd.job_list"
+            && entry["allowed"] == json!(true)
+            && entry["reason"] == "flow_allowed"
+            && entry["flow"] == "jobs"
+            && entry["run"] == run
+    }), "flow job call must be audited: {entries:?}");
 }
