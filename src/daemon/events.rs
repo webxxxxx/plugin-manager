@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 
 use crate::kernel::events::{
     plugin_topic_allowed, plugin_topic_publishable, Polled, PublishError, SubscribeError,
-    SERVICE_CONFIG_CHANGED,
 };
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::platform::clock::Clock;
