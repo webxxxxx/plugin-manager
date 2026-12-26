@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted（2026-12-25）。实施跟踪 #1176。
+Accepted（2026-12-25）。实施跟踪 #1176。2026-12-27 由 [ADR-0078](0078-plugin-event-publish-and-subscriptions.md) 扩展：插件可发布自身命名空间，订阅白名单加入已知插件命名空间。
 
 ## Context
 

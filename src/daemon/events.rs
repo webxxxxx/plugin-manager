@@ -1,15 +1,18 @@
-//! 宿主事件订阅适配器：校验插件桥的订阅请求，并在事件循环里把事件推给插件。
+//! 宿主与插件事件适配器：校验插件桥的发布/订阅请求，并在事件循环里把事件
+//! 推给插件。
 //!
-//! 事件总线本身在 [`crate::kernel::events`]；这里只处理插件桥的白名单、进程
-//! 身份校验、通知投递与溢出时的 reset。订阅随插件进程结束失效，新进程必须
-//! 重新订阅。
+//! 事件总线本身在 [`crate::kernel::events`]；这里只处理插件桥的白名单、已知
+//! 插件命名空间校验、进程身份校验、通知投递与溢出时的 reset。订阅随插件进程
+//! 结束失效，新进程必须重新订阅。
 
 use serde_json::{json, Value};
 
 use crate::kernel::events::{
     plugin_topic_allowed, plugin_topic_publishable, Polled, PublishError, SubscribeError,
+    SERVICE_CONFIG_CHANGED,
 };
 use crate::kernel::failure::{Problem, ProblemError};
+use crate::kernel::registry::Kind;
 use crate::platform::clock::Clock;
 
 use super::Daemon;
@@ -22,17 +25,24 @@ pub(super) struct PluginEventSub {
     pending_reset: bool,
 }
 
-fn parse_subscribe_topics(arguments: &Value) -> Result<Vec<String>, ProblemError> {
+fn arguments_object<'a>(
+    arguments: &'a Value,
+    method: &str,
+    allowed: &[&str],
+) -> Result<&'a serde_json::Map<String, Value>, ProblemError> {
     let object = arguments
         .as_object()
-        .ok_or_else(|| Problem::Invalid.error("events_subscribe arguments must be an object"))?;
+        .ok_or_else(|| Problem::Invalid.error(format!("{method} arguments must be an object")))?;
     for key in object.keys() {
-        if key != "topics" {
-            return Err(Problem::Invalid.error(format!(
-                "unknown events_subscribe argument: {key}"
-            )));
+        if !allowed.contains(&key.as_str()) {
+            return Err(Problem::Invalid.error(format!("unknown {method} argument: {key}")));
         }
     }
+    Ok(object)
+}
+
+fn parse_subscribe_topics(arguments: &Value) -> Result<Vec<String>, ProblemError> {
+    let object = arguments_object(arguments, "events_subscribe", &["topics"])?;
     let topics = object
         .get("topics")
         .and_then(Value::as_array)
@@ -45,7 +55,7 @@ fn parse_subscribe_topics(arguments: &Value) -> Result<Vec<String>, ProblemError
             .ok_or_else(|| Problem::Invalid.error("topics must contain non-empty strings"))?;
         if !plugin_topic_allowed(topic) {
             return Err(Problem::Invalid.error(format!(
-                "topic {topic:?} is not open to plugin subscriptions; use service.config_changed or <plugin>.<event>"
+                "topic {topic:?} is not open to plugin subscriptions; use {SERVICE_CONFIG_CHANGED} or <plugin>.<event>"
             )));
         }
         if !parsed.iter().any(|existing| existing == topic) {
@@ -58,18 +68,8 @@ fn parse_subscribe_topics(arguments: &Value) -> Result<Vec<String>, ProblemError
     Ok(parsed)
 }
 
-
 fn parse_publish_arguments(arguments: &Value) -> Result<(String, Value), ProblemError> {
-    let object = arguments
-        .as_object()
-        .ok_or_else(|| Problem::Invalid.error("events_publish arguments must be an object"))?;
-    for key in object.keys() {
-        if !matches!(key.as_str(), "topic" | "payload") {
-            return Err(Problem::Invalid.error(format!(
-                "unknown events_publish argument: {key}"
-            )));
-        }
-    }
+    let object = arguments_object(arguments, "events_publish", &["topic", "payload"])?;
     let topic = object
         .get("topic")
         .and_then(Value::as_str)
@@ -82,6 +82,28 @@ fn parse_publish_arguments(arguments: &Value) -> Result<(String, Value), Problem
 }
 
 impl Daemon {
+    /// 订阅白名单里除宿主配置事件外，只接受已安装插件自己的命名空间。
+    fn known_plugin_namespaces(&self, topics: &[String]) -> Result<(), ProblemError> {
+        for topic in topics
+            .iter()
+            .filter(|topic| *topic != SERVICE_CONFIG_CHANGED)
+        {
+            let namespace = topic.split_once('.').map(|(namespace, _)| namespace);
+            let known = namespace.is_some_and(|namespace| {
+                self.host
+                    .registry
+                    .get(namespace)
+                    .is_some_and(|service| service.kind == Kind::Plugin)
+            });
+            if !known {
+                return Err(Problem::Invalid.error(format!(
+                    "topic {topic:?} is not under a known plugin namespace"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn host_events_publish(
         &mut self,
         plugin: &str,
@@ -104,9 +126,7 @@ impl Daemon {
             })?;
         Ok(json!({ "seq": seq }))
     }
-}
 
-impl Daemon {
     pub(super) fn host_events_subscribe(
         &mut self,
         clock: &Clock,
@@ -114,11 +134,10 @@ impl Daemon {
         arguments: &Value,
     ) -> Result<Value, ProblemError> {
         let topics = parse_subscribe_topics(arguments)?;
+        self.known_plugin_namespaces(&topics)?;
         let now = clock.now();
         let Some(status) = self.host.status_for_id(plugin, now) else {
-            return Err(Problem::Invalid.error(format!(
-                "plugin {plugin} is not a managed service"
-            )));
+            return Err(Problem::Invalid.error(format!("plugin {plugin} is not a managed service")));
         };
         if !self.host.is_live(plugin, now) {
             return Err(Problem::Invalid.error(format!(
@@ -128,11 +147,14 @@ impl Daemon {
         if let Some(old) = self.plugin_event_subs.remove(plugin) {
             self.host_events.unsubscribe(old.id);
         }
-        let subscription = self.host_events.subscribe(&topics).map_err(|error| match error {
-            SubscribeError::EmptyTopics => {
-                Problem::Invalid.error("events_subscribe requires at least one topic")
-            }
-        })?;
+        let subscription = self
+            .host_events
+            .subscribe(&topics)
+            .map_err(|error| match error {
+                SubscribeError::EmptyTopics => {
+                    Problem::Invalid.error("events_subscribe requires at least one topic")
+                }
+            })?;
         self.plugin_event_subs.insert(
             plugin.to_string(),
             PluginEventSub {
@@ -154,9 +176,9 @@ impl Daemon {
             .as_object()
             .is_some_and(|object| object.is_empty());
         if !empty {
-            return Err(Problem::Invalid.error(
-                "events_unsubscribe arguments must be an empty object",
-            ));
+            return Err(
+                Problem::Invalid.error("events_unsubscribe arguments must be an empty object")
+            );
         }
         if let Some(subscription) = self.plugin_event_subs.remove(plugin) {
             self.host_events.unsubscribe(subscription.id);
@@ -166,10 +188,7 @@ impl Daemon {
 
     /// 事件循环每次醒来时调用：清理已停止/已重启插件的订阅，把新事件排进
     /// 对应插件的通知队列。返回是否排入了通知（调用方随后 pump 一次）。
-    pub(super) fn dispatch_host_events(
-        &mut self,
-        now: crate::platform::clock::Now,
-    ) -> bool {
+    pub(super) fn dispatch_host_events(&mut self, now: crate::platform::clock::Now) -> bool {
         let plugins: Vec<String> = self.plugin_event_subs.keys().cloned().collect();
         let mut sent = false;
         for plugin in plugins {
@@ -227,7 +246,10 @@ impl Daemon {
                             "topic": event.topic,
                             "payload": event.payload,
                         });
-                        if !self.host.notify_plugin(&plugin, "notifications/host_event", params) {
+                        if !self
+                            .host
+                            .notify_plugin(&plugin, "notifications/host_event", params)
+                        {
                             failed = true;
                             break;
                         }

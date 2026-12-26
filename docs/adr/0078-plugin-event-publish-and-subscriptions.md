@@ -26,7 +26,7 @@ ADR-0074 的宿主事件总线已经支持订阅、有界环、`Reset` 和宿主
    - 每个插件一个订阅，重新调用 `events_subscribe` 替换 topic 集合；插件停止/重启后旧订阅作废。
 3. 沿用 ADR-0074 的投递语义：live-only、不持久化、无 ack、游标落后 `Reset`、同一订阅在轮询周期内按 topic 合并最新事件。事件是通知/失效提示，不是事实源；审批、question 等状态仍以 agent 的 pending/audit 查询为准，消费方在刷新或 Reset 时对账。
 4. 权限边界：v1 不引入 manifest 声明；发布权限由发布者身份 + 命名空间前缀强制，订阅仅对已知插件命名空间开放。本机插件共享同一用户权限，事件内容按“可能被任意本机插件订阅”处理，不得放入密钥。
-5. SDK 提供 `Peer::publish_event(topic, payload)`、`Peer::subscribe_events(topics)`、`Peer::unsubscribe_events()` 封装；具体 topic  schema 由领域插件定义并在文档记录。
+5. 插件 SDK（`plugins` 仓库）提供 `Peer::publish_event(topic, payload)`、`Peer::subscribe_events(topics)`、`Peer::unsubscribe_events()` 封装；具体 topic schema 由领域插件定义并在文档记录。
 
 ## Consequences
 

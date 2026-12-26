@@ -1,12 +1,13 @@
-//! 宿主事件总线：宿主拥有的状态变化通知，面向宿主内部组件与插件桥订阅者。
+//! 宿主与插件事件总线：宿主状态变化与插件命名空间通知，面向宿主内部组件与
+//! 插件桥订阅者。
 //!
 //! 事件只是失效提示：不持久化、不做事件溯源、不要求 ack。总线保留一段有界
 //! 环形历史用于检测订阅者落后；订阅只接收建立之后的实时事件，落后时返回
 //! `Reset`，订阅者应重新读取权威来源。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
@@ -22,7 +23,8 @@ pub const HOST_EVENT_PAYLOAD_MAX_BYTES: usize = 16 * 1024;
 /// 第一版唯一发布的宿主事件：某个受管服务的配置写成功。
 pub const SERVICE_CONFIG_CHANGED: &str = "service.config_changed";
 
-/// 插件命名的主题：`<plugin_id>.<event>`；`service.*` / `svcd.*` 为宿主保留。
+/// 符合插件命名空间形状的主题：`<plugin_id>.<event>`；`service.*` / `svcd.*`
+/// 为宿主保留。首段是否为已知插件由宿主桥结合注册表校验。
 pub fn plugin_topic_namespaced(topic: &str) -> bool {
     let Some((namespace, rest)) = topic.split_once('.') else {
         return false;
@@ -71,7 +73,9 @@ pub enum Polled {
     /// 每个匹配 topic 最多一条最新事件，按 `seq` 升序。
     Events(Vec<HostEvent>),
     /// 订阅者落后于事件环；游标已跳到最新，订阅者应回源刷新全部 topic。
-    Reset { seq: u64 },
+    Reset {
+        seq: u64,
+    },
     Empty,
 }
 
@@ -206,9 +210,13 @@ impl HostEventBus {
         let mut state = self.lock();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let seq = state.next_seq;
-        state
-            .subscriptions
-            .insert(id, SubscriptionState { topics: set, cursor: seq });
+        state.subscriptions.insert(
+            id,
+            SubscriptionState {
+                topics: set,
+                cursor: seq,
+            },
+        );
         Ok(HostSubscription { id, seq })
     }
 
@@ -328,8 +336,14 @@ mod tests {
         assert!(!plugin_topic_allowed("service.state_changed"));
         assert!(plugin_topic_allowed("agent.approval.requested"));
         assert!(!plugin_topic_allowed("not a topic"));
-        assert!(plugin_topic_publishable("agent", "agent.approval.requested"));
-        assert!(!plugin_topic_publishable("agent", "webxui.approval.requested"));
+        assert!(plugin_topic_publishable(
+            "agent",
+            "agent.approval.requested"
+        ));
+        assert!(!plugin_topic_publishable(
+            "agent",
+            "webxui.approval.requested"
+        ));
         assert!(!plugin_topic_publishable("agent", "service.config_changed"));
     }
 }
