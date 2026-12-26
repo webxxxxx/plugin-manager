@@ -97,7 +97,7 @@ pub enum Command {
     Location {
         service: String,
     },
-    /// Manifest view (with declared dependencies) of one installed plugin.
+    /// 一个已安装插件的 manifest 视图（含声明的依赖）。
     Manifest {
         service: String,
     },

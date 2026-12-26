@@ -439,8 +439,8 @@ impl Daemon {
         Ok(location.to_json())
     }
 
-    /// `plugin.manifest`: the installed manifest view (including dependencies),
-    /// used by publish assembly instead of the browser fetching it.
+    /// `plugin.manifest`：一个已安装插件的 manifest 视图（含声明的依赖），
+    /// 供发布装配读取，不再由浏览器自行拉取。
     pub(super) fn plugin_manifest(&self, id: &str) -> Result<Value, ProblemError> {
         if !crate::kernel::registry::valid_id(id) {
             return Err(Problem::Invalid.error(format!("invalid plugin id: {id}")));

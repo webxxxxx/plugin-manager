@@ -14,9 +14,10 @@
 //! - `<data>/audit/svcd-calls.jsonl`：每次经桥或 flow 派发的 `svcd.*` 调用
 //!   的授权决定（谁、何时、flow/run、工具、tier、结果、原因）。
 //!
-//! 受限本地安装（未签名 `allow_insecure_install` 要 Admin 级 `svcd.install`）
-//! 不在本 spike 的默认授权里：S3 接入工作区发布装配时再以工作区根 + 显式
-//! 授权的方式开放，默认保持拒绝。
+//! 受限本地安装：`webxui` 可以调用 `svcd.install`，但宿主必须开启
+//! `allow_insecure_install`，且安装包路径必须落在允许的本地根内（catalog、
+//! webxui 数据目录或工作台登记的工作区），具体见 [`install_allowed`]。
+//! Admin 的其它工具（卸载、配置写入、关停等）仍对插件拒绝。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -100,6 +101,9 @@ pub fn allowed_for(plugin: &str, tool: &ManagementTool) -> bool {
                 | "svcd.job_list"
                 // 发布装配：读取其他插件的 manifest（含传递依赖，只读）
                 | "svcd.plugin_manifest"
+                // 受限本地安装：是否放行由运行期 [`install_allowed`] 再按路径
+                // 与 `allow_insecure_install` 判定（桥与 flow 派发都校验）。
+                | "svcd.install"
         ),
         _ => false,
     }
@@ -194,18 +198,28 @@ pub fn audit_path(paths: &Paths) -> PathBuf {
     paths.data_dir.join(AUDIT_DIR).join(AUDIT_FILE)
 }
 
+/// 一条授权/派发审计事件。字段一一对应审计 JSONL 的键。
+pub struct AuditEvent<'a> {
+    pub principal: &'a Principal,
+    pub tool: &'a str,
+    pub tier: &'a str,
+    pub allowed: bool,
+    pub reason: &'a str,
+    pub flow: Option<&'a str>,
+    pub run: Option<&'a str>,
+}
+
 /// 追加一条授权/派发审计。写失败不改变授权结果（平台日志另有错误轨迹）。
-#[allow(clippy::too_many_arguments)]
-pub fn audit(
-    paths: &Paths,
-    principal: &Principal,
-    tool: &str,
-    tier: &str,
-    allowed: bool,
-    reason: &str,
-    flow: Option<&str>,
-    run: Option<&str>,
-) {
+pub fn audit(paths: &Paths, event: AuditEvent<'_>) {
+    let AuditEvent {
+        principal,
+        tool,
+        tier,
+        allowed,
+        reason,
+        flow,
+        run,
+    } = event;
     let path = audit_path(paths);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -228,6 +242,77 @@ pub fn audit(
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "{entry}");
     }
+}
+
+/// webxui 插件数据目录：`<data>/plugins/webxui/data`。
+fn webxui_data_dir(paths: &Paths) -> PathBuf {
+    paths
+        .data_dir
+        .join("plugins")
+        .join("webxui")
+        .join("data")
+}
+
+/// 读 webxui 工作台项目注册表（`<data>/plugins/webxui/data/workbench/projects.json`），
+/// 返回已登记的工作区根。注册表缺失或不可解析时视为没有额外根（失败即收紧）。
+fn workspace_roots(paths: &Paths) -> Vec<PathBuf> {
+    let registry = webxui_data_dir(paths)
+        .join("workbench")
+        .join("projects.json");
+    let Ok(bytes) = fs::read(&registry) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    let Some(projects) = value.get("projects").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    projects
+        .values()
+        .filter_map(|project| project.get("workspace").and_then(Value::as_str))
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// webxui 的受限本地安装策略。
+///
+/// 未签名/开发验证包只在宿主显式开启 `allow_insecure_install` 时才允许安装。
+/// 安装参数 `path` 必须是存在的字符串路径，canonicalize 后必须位于以下允许的
+/// 本地根之内（根同样先 canonicalize 再比较，拒绝 `..` 穿越与根外路径）：
+/// - `<data>/catalog`：宿主本地发布产物；
+/// - `<data>/plugins/webxui/data`：webxui 插件自己的数据目录（本地构建输出）；
+/// - 工作台项目注册表里登记的每个 `workspace` 根（JSON 形如
+///   `{version:1, projects:{<id>:{workspace:"..."}}}`）。
+///
+/// 桥与 flow 派发共用这一份判定；返回 `Err` 的文本就是拒绝原因。
+pub fn install_allowed(
+    paths: &Paths,
+    arguments: &Value,
+    allow_insecure_install: bool,
+) -> Result<(), String> {
+    if !allow_insecure_install {
+        return Err("宿主未开启 allow_insecure_install，拒绝未签名本地安装".to_string());
+    }
+    let Some(raw) = arguments.get("path").and_then(Value::as_str) else {
+        return Err("svcd.install 需要字符串参数 path".to_string());
+    };
+    let canonical = PathBuf::from(raw)
+        .canonicalize()
+        .map_err(|error| format!("安装包路径 {raw} 不存在或不可用：{error}"))?;
+    let mut roots = vec![paths.data_dir.join("catalog"), webxui_data_dir(paths)];
+    roots.extend(workspace_roots(paths));
+    let allowed = roots
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .any(|root| canonical.starts_with(root));
+    if allowed {
+        return Ok(());
+    }
+    Err(format!(
+        "安装包路径 {} 不在 webxui 允许的本地安装根内（catalog、webxui 数据目录或已登记工作区）",
+        canonical.display()
+    ))
 }
 
 /// 读回审计条目（按写入顺序）；坏行跳过。测试与运营查询共用。
@@ -325,11 +410,12 @@ mod tests {
             "svcd.flow_run_signal",
             "svcd.job_start",
             "svcd.job_list",
+            // svcd.install 在允许清单里，但运行期还要过本地安装路径策略。
+            "svcd.install",
         ] {
             assert!(svcd_tool_allowed(&principal, tool(name)), "{name}");
         }
         for name in [
-            "svcd.install",
             "svcd.uninstall",
             "svcd.config_write",
             "svcd.shutdown",
@@ -373,8 +459,9 @@ mod tests {
         let paths = temp_paths();
         set_flow_owner(&paths, "webxui.workbench_flow", "webxui").unwrap();
         let owned = principal_for_flow(&paths, "webxui.workbench_flow");
-        // 自有 flow 调 Admin target 与桥一致地被拒；自有控制面 target 允许。
-        assert!(!svcd_tool_allowed(&owned, tool("svcd.install")));
+        // 自有 flow 调 svcd.install 在允许清单里（路径策略由 host 派发时另查），
+        // 其它 Admin target 与桥一致地被拒；自有控制面 target 允许。
+        assert!(svcd_tool_allowed(&owned, tool("svcd.install")));
         assert!(!svcd_tool_allowed(&owned, tool("svcd.shutdown")));
         assert!(svcd_tool_allowed(&owned, tool("svcd.flow_run_signal")));
         assert!(svcd_tool_allowed(&owned, tool("svcd.flow_def_put")));
@@ -400,11 +487,18 @@ mod tests {
 
     #[test]
     fn bindings_with_admin_svcd_targets_are_refused_for_plugins() {
-        let admin = serde_json::json!({
+        // webxui 可以绑定 svcd.install（运行期再按本地安装路径策略校验）；
+        // Agent 仍然在绑定期就被拒。
+        let install = serde_json::json!({
             "svcd.install@1": {"provider": "svcd"}
         });
+        assert!(check_bindings_value("webxui", Some(&install)).is_ok());
+        assert!(check_bindings_value("agent", Some(&install)).is_err());
+
+        let admin = serde_json::json!({
+            "svcd.uninstall@1": {"provider": "svcd"}
+        });
         assert!(check_bindings_value("webxui", Some(&admin)).is_err());
-        assert!(check_bindings_value("agent", Some(&admin)).is_err());
 
         let own = serde_json::json!({
             "svcd.flow_run_signal@1": {"provider": "svcd"}
@@ -415,29 +509,142 @@ mod tests {
         assert!(check_bindings_value("webxui", Some(&serde_json::Value::Null)).is_ok());
     }
 
+    fn write_package(path: &std::path::Path) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, b"spk").unwrap();
+    }
+
+    fn write_project_registry(paths: &Paths, workspaces: &[(&str, &std::path::Path)]) {
+        let projects: serde_json::Map<String, Value> = workspaces
+            .iter()
+            .map(|(id, workspace)| {
+                (
+                    (*id).to_string(),
+                    json!({ "workspace": workspace.to_string_lossy() }),
+                )
+            })
+            .collect();
+        let registry = paths
+            .data_dir
+            .join("plugins")
+            .join("webxui")
+            .join("data")
+            .join("workbench")
+            .join("projects.json");
+        fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        fs::write(
+            &registry,
+            serde_json::to_vec(&json!({ "version": 1, "projects": projects })).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn local_install_is_allowed_inside_catalog_and_registered_workspaces() {
+        let paths = temp_paths();
+        let catalog_pkg = paths.data_dir.join("catalog").join("app.spk");
+        write_package(&catalog_pkg);
+        assert!(install_allowed(
+            &paths,
+            &json!({"path": catalog_pkg.to_string_lossy()}),
+            true
+        )
+        .is_ok());
+
+        // webxui 自己的数据目录（本地构建输出）也在允许根内。
+        let data_pkg = paths
+            .data_dir
+            .join("plugins")
+            .join("webxui")
+            .join("data")
+            .join("build")
+            .join("app.spk");
+        write_package(&data_pkg);
+        assert!(install_allowed(
+            &paths,
+            &json!({"path": data_pkg.to_string_lossy()}),
+            true
+        )
+        .is_ok());
+
+        let workspace = paths.data_dir.join("workspace");
+        let workspace_pkg = workspace.join("build").join("app.spk");
+        write_package(&workspace_pkg);
+        // 工作区还没登记时不在允许根内。
+        assert!(install_allowed(
+            &paths,
+            &json!({"path": workspace_pkg.to_string_lossy()}),
+            true
+        )
+        .is_err());
+        write_project_registry(&paths, &[("proj", &workspace)]);
+        assert!(install_allowed(
+            &paths,
+            &json!({"path": workspace_pkg.to_string_lossy()}),
+            true
+        )
+        .is_ok());
+
+        // 用 `..` 穿越出工作区后仍然被拒。
+        let outside = paths.data_dir.join("outside.spk");
+        write_package(&outside);
+        let traversal = workspace.join("..").join("outside.spk");
+        assert!(install_allowed(
+            &paths,
+            &json!({"path": traversal.to_string_lossy()}),
+            true
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn local_install_requires_the_host_flag_and_an_existing_package() {
+        let paths = temp_paths();
+        let pkg = paths.data_dir.join("catalog").join("app.spk");
+        write_package(&pkg);
+        let error = install_allowed(&paths, &json!({"path": pkg.to_string_lossy()}), false)
+            .expect_err("未签名安装必须要求 allow_insecure_install");
+        assert!(error.contains("allow_insecure_install"), "{error}");
+
+        let missing = paths.data_dir.join("catalog").join("missing.spk");
+        assert!(install_allowed(
+            &paths,
+            &json!({"path": missing.to_string_lossy()}),
+            true
+        )
+        .is_err());
+        assert!(install_allowed(&paths, &json!({}), true).is_err());
+    }
+
     #[test]
     fn audit_appends_readable_entries() {
         let paths = temp_paths();
         let principal = Principal::Plugin("webxui".into());
         audit(
             &paths,
-            &principal,
-            "svcd.install",
-            "admin",
-            false,
-            "denied",
-            None,
-            None,
+            AuditEvent {
+                principal: &principal,
+                tool: "svcd.install",
+                tier: "admin",
+                allowed: false,
+                reason: "denied",
+                flow: None,
+                run: None,
+            },
         );
         audit(
             &paths,
-            &principal,
-            "svcd.flow_def_put",
-            "admin",
-            true,
-            "allowed",
-            Some("webxui.workbench_flow"),
-            None,
+            AuditEvent {
+                principal: &principal,
+                tool: "svcd.flow_def_put",
+                tier: "admin",
+                allowed: true,
+                reason: "allowed",
+                flow: Some("webxui.workbench_flow"),
+                run: None,
+            },
         );
         let entries = audit_entries(&paths);
         assert_eq!(entries.len(), 2);

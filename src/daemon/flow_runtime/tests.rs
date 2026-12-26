@@ -1174,3 +1174,26 @@ fn a_step_calls_a_tool_only_provider_through_its_hook() {
     assert_eq!(node.state, NodeState::Succeeded, "{node:?}");
     assert_eq!(node.output, Some(json!({})), "{node:?}");
 }
+
+#[test]
+fn a_webxui_flow_install_denial_is_audited() {
+    let mut harness = Harness::with_settings(Settings {
+        allow_insecure_install: true,
+        ..Settings::default()
+    });
+    let flow = "webxui.install_flow";
+    crate::daemon::permissions::set_flow_owner(&harness.config.paths, flow, "webxui")
+        .expect("flow owner");
+    let run = harness.start(task_doc(flow, "install@1"), svcd("install@1"));
+    let view = harness.terminal(&run);
+    assert_eq!(view.status, RunStatus::Failed, "{view:?}");
+    let entries = crate::daemon::permissions::audit_entries(&harness.config.paths);
+    assert!(entries.iter().any(|entry| {
+        entry["tool"] == "svcd.install"
+            && entry["allowed"] == json!(false)
+            && entry["reason"] == "flow_install_denied"
+            && entry["principal"] == "plugin:webxui"
+            && entry["flow"] == flow
+            && entry["run"] == run
+    }), "flow install denial must be audited: {entries:?}");
+}

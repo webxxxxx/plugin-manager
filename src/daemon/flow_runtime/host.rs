@@ -233,29 +233,57 @@ pub(super) fn call(
             return;
         };
         let principal = permissions::principal_for_flow(&host.config.paths, &flow);
-        let allowed = permissions::svcd_tool_allowed(&principal, tool);
+        let mut allowed = permissions::svcd_tool_allowed(&principal, tool);
+        let mut reason = if allowed {
+            "flow_allowed"
+        } else {
+            "flow_denied"
+        };
+        let mut denial = None;
+        if allowed && principal.plugin() == Some("webxui") && tool.name == "svcd.install" {
+            // 与桥同一份受限本地安装策略：未签名安装只在宿主开启
+            // allow_insecure_install 且包路径在允许的本地根内时放行。
+            match permissions::install_allowed(
+                &host.config.paths,
+                &input,
+                host.config.settings.allow_insecure_install,
+            ) {
+                Ok(()) => reason = "flow_install_allowed",
+                Err(detail) => {
+                    allowed = false;
+                    reason = "flow_install_denied";
+                    denial = Some(detail);
+                }
+            }
+        }
         permissions::audit(
             &host.config.paths,
-            &principal,
-            tool.name,
-            permissions::tier_label(tool),
-            allowed,
-            if allowed {
-                "flow_allowed"
-            } else {
-                "flow_denied"
+            permissions::AuditEvent {
+                principal: &principal,
+                tool: tool.name,
+                tier: permissions::tier_label(tool),
+                allowed,
+                reason,
+                flow: Some(&flow),
+                run: Some(&run),
             },
-            Some(&flow),
-            Some(&run),
         );
         if !allowed {
-            let _ = reply.send(CallMessage::Done(Err(CallError::never(
-                "permission_denied",
-                format!(
+            let detail = match denial {
+                Some(detail) => format!(
+                    "flow {flow} 的作者无权调用 {}（{}）：{detail}",
+                    tool.name,
+                    permissions::tier_label(tool)
+                ),
+                None => format!(
                     "flow {flow} 的作者无权调用 {}（{}）",
                     tool.name,
                     permissions::tier_label(tool)
                 ),
+            };
+            let _ = reply.send(CallMessage::Done(Err(CallError::never(
+                "permission_denied",
+                detail,
             ))));
             return;
         }
