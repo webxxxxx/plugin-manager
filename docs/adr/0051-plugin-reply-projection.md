@@ -38,3 +38,10 @@ Accepted（2026-12-05）。决议 #612；投影收敛见 #620，MCP 出站按本
 [ADR-0070](0070-call-jobs-and-wait-budget.md) 的 job 视图把 `result` 定义为同一条投影后的
 能力值（大值仍走 `$blob`），失败保留 `{class, retry, detail}`；同步调用的投影规则与
 `outputSchema` 语义不变。
+
+## 修订（2026-12-26，#1178）
+
+`svcd.call` 的同步回复也执行同一投影：`bridge.rs` 的同步 sink 在 `fit_result` 之前
+调用 `JobProjector`，非 builtin 目标的 MCP 信封转成能力值，`isError:true` 变成
+`ImplementationError` 错误帧；builtin 目标仍是直接能力值。此前该路径漏投影，导致
+`Peer::call` 在 builtin 与插件目标之间返回两种形状，插件侧各自写了 `peer_json` 等解包。

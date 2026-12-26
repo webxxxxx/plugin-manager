@@ -31,7 +31,7 @@ use crate::wire::control::management;
 use crate::wire::message::rpc;
 
 use super::job_api::{projector_for, JobCaller, JobReplyTarget};
-use super::jobs::JobSpec;
+use super::jobs::{JobProjector, JobSpec};
 use super::permissions::{self, Principal};
 use super::Daemon;
 
@@ -140,16 +140,12 @@ impl Daemon {
         let caller_reply = reply.clone();
         let caller = plugin.clone();
         let done_id = id.clone();
+        // 插件桥的同步回复也是能力值：非 builtin 载体返回 MCP 信封，
+        // 必须与作业视图、flow 与 MCP 面共用同一投影规则。投影只在这里做一次，
+        // 之后 fit_result 按能力值判断是否落 blob。
+        let projector = projector_for(&target);
         let done: ReplySink = Box::new(move |outcome| {
-            let frame = match outcome {
-                Ok(crate::kernel::contract::Reply::Value(value)) => {
-                    match fit_result(&paths, value) {
-                        Ok(value) => rpc::to_line(&rpc::ok(Some(done_id.clone()), value)),
-                        Err(message) => error_frame(done_id.clone(), -32603, &message, None),
-                    }
-                }
-                Err(failure) => failure_frame(done_id.clone(), &failure),
-            };
+            let frame = bridge_reply_frame(projector, &paths, done_id, outcome);
             send_reply(&caller_reply, frame, &caller);
         });
         let spec = JobSpec {
@@ -159,7 +155,7 @@ impl Daemon {
             purpose: None,
             timeout: invocation.timeout,
             persist: false,
-            projector: projector_for(&target),
+            projector,
         };
         let handle = self.jobs.start_sync(spec, done);
         invocation.cancel = handle.cancel.clone();
@@ -385,6 +381,23 @@ fn parse_catalog_query(arguments: &Value) -> Result<(Option<String>, Option<usiz
         }
     };
     Ok((cursor, limit))
+}
+
+/// 把一次桥调用的结果编码成插件可见的 JSON-RPC 帧：先按载体投影成能力值，
+/// 再判断是否超过帧预算并转 `$blob`。与 job 视图、flow step 使用同一投影规则。
+pub(super) fn bridge_reply_frame(
+    projector: JobProjector,
+    paths: &crate::platform::paths::Paths,
+    id: Value,
+    outcome: Result<crate::kernel::contract::Reply, Failure>,
+) -> String {
+    match projector.project(outcome) {
+        Ok(value) => match fit_result(paths, value) {
+            Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
+            Err(message) => error_frame(id, -32603, &message, None),
+        },
+        Err(failure) => failure_frame(id, &failure),
+    }
 }
 
 /// 只计数、不保留序列化字节的 writer，用来判断结果是否超过帧上限。
