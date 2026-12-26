@@ -58,6 +58,7 @@ pub(crate) enum JobReplyTarget {
     Bridge {
         request: u64,
         reply: SyncSender<String>,
+        transform: Option<crate::wire::control::channel::FrameTransform>,
     },
 }
 
@@ -65,7 +66,13 @@ impl JobReplyTarget {
     fn send_line(&self, line: String) {
         match self {
             JobReplyTarget::Control { reply, .. } => reply.send(line),
-            JobReplyTarget::Bridge { reply, .. } => {
+            JobReplyTarget::Bridge {
+                reply, transform, ..
+            } => {
+                let line = match transform {
+                    Some(transform) => transform(line),
+                    None => line,
+                };
                 if reply.try_send(line).is_err() {
                     warn!("svcd.call reply dropped: the slot is gone");
                 }

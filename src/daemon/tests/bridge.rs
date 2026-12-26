@@ -579,3 +579,33 @@ fn a_plugin_owns_the_flows_it_writes_and_cannot_touch_user_flows() {
     assert_eq!(flow_owner(&daemon.config.paths, "webxui.flow1"), None);
 }
 
+#[test]
+fn an_oversized_management_reply_is_fitted_like_capability_results() {
+    let daemon = daemon();
+    let paths = daemon.config.paths.clone();
+    let big = json!({"text": "x".repeat(1024 * 1024 + 1)});
+    let line = crate::wire::message::rpc::to_line(&crate::wire::message::rpc::ok(
+        Some(json!(7)),
+        big,
+    ));
+    let fitted_line = crate::daemon::bridge::fit_bridge_reply_line(&paths, line);
+    assert!(
+        fitted_line.len() < 1024 * 1024,
+        "fitted reply must fit the frame budget, got {} bytes",
+        fitted_line.len()
+    );
+    let frame: Value = serde_json::from_str(&fitted_line).expect("fitted frame");
+    assert_eq!(frame["id"], json!(7));
+    assert!(frame["result"]["$blob"].is_string(), "unexpected: {frame}");
+    assert!(frame["result"]["size"].as_u64().expect("size") > 1024 * 1024);
+
+    // 小结果原样通过，不重复序列化/改写。
+    let small = crate::wire::message::rpc::to_line(&crate::wire::message::rpc::ok(
+        Some(json!(8)),
+        json!({"ok": true}),
+    ));
+    assert_eq!(
+        crate::daemon::bridge::fit_bridge_reply_line(&paths, small.clone()),
+        small
+    );
+}
