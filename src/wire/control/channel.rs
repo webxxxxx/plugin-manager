@@ -55,13 +55,19 @@ pub struct Reply {
     target: ReplyTarget,
 }
 
+/// 帧变换：桥转发最终响应前应用（例如把超大结果换成 `$blob`）。
+pub(crate) type FrameTransform = Arc<dyn Fn(String) -> String + Send + Sync>;
+
 #[derive(Clone)]
 enum ReplyTarget {
     Control {
         sender: Sender<String>,
         notify: Option<Notify>,
     },
-    Bridge(SyncSender<String>),
+    Bridge {
+        reply: SyncSender<String>,
+        transform: Option<FrameTransform>,
+    },
 }
 
 impl Reply {
@@ -85,10 +91,13 @@ impl Reply {
         }
     }
 
-    /// 把管理调用的最终响应写回发起 `svcd.call` 的插件槽。
-    pub fn bridge(reply: SyncSender<String>) -> Self {
+    /// 同 [`Reply::bridge`]，发送前先经过帧变换（超长管理结果 → `$blob`）。
+    pub fn bridge_with_transform(reply: SyncSender<String>, transform: FrameTransform) -> Self {
         Reply {
-            target: ReplyTarget::Bridge(reply),
+            target: ReplyTarget::Bridge {
+                reply,
+                transform: Some(transform),
+            },
         }
     }
 
@@ -101,7 +110,11 @@ impl Reply {
                     }
                 }
             }
-            ReplyTarget::Bridge(reply) => {
+            ReplyTarget::Bridge { reply, transform } => {
+                let response = match transform {
+                    Some(transform) => transform(response),
+                    None => response,
+                };
                 let _ = reply.try_send(response);
             }
         }

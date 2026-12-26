@@ -13,6 +13,7 @@
 //! 非生命周期 `svcd.*` 管理工具（供 Agent 的 HostProvider 直连宿主工具）。
 //! 生命周期操作仍不允许经桥调用，插件始终以 `JobOwner::Plugin` 作为 owner。
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -22,6 +23,7 @@ use crate::kernel::contract::{Caller, CapabilityName, Invocation, ReplySink};
 use crate::kernel::failure::{Failure, Problem, ProblemError};
 use crate::kernel::job::JobOwner;
 use crate::platform::clock::Clock;
+use crate::wire::control::channel::FrameTransform;
 use crate::supervise::ops::invoke::{self, Outcome};
 use crate::supervise::ops::slot::BridgeCall;
 use crate::wire::control::channel::{Endpoint, PendingCall, Reply};
@@ -227,7 +229,11 @@ impl Daemon {
                     owner: JobOwner::Plugin(plugin),
                     wait_budget_ms: timeout_ms,
                 };
-                let target = JobReplyTarget::Bridge { request, reply };
+                let target = JobReplyTarget::Bridge {
+                    request,
+                    reply,
+                    transform: Some(fitted_reply(self.config.paths.clone())),
+                };
                 self.dispatch_job_command(command, &caller, &target);
                 return;
             }
@@ -333,7 +339,7 @@ impl Daemon {
                 .to_string();
                 let incoming = PendingCall {
                     line,
-                    reply: Reply::bridge(reply),
+                    reply: Reply::bridge_with_transform(reply, fitted_reply(self.config.paths.clone())),
                     endpoint: Endpoint::for_method(tool.method),
                 };
                 let caller = JobCaller {
@@ -348,7 +354,11 @@ impl Daemon {
             owner: JobOwner::Plugin(plugin),
             wait_budget_ms: timeout_ms,
         };
-        let target = JobReplyTarget::Bridge { request, reply };
+        let target = JobReplyTarget::Bridge {
+            request,
+            reply,
+            transform: Some(fitted_reply(self.config.paths.clone())),
+        };
         self.dispatch_job_command(command, &caller, &target);
     }
 }
@@ -413,6 +423,36 @@ pub(super) fn fit_result(
         )
     })?;
     Ok(json!({ "$blob": meta.id, "size": meta.size }))
+}
+
+/// 管理调用/调用作业经桥回复的帧变换：结果超过安全帧预算时交给
+/// `fit_result` 落成 `$blob`（与能力调用结果同一语义），避免超 1MiB 帧把
+/// 插件 SDK 的读循环打断。
+fn fitted_reply(paths: Arc<crate::platform::paths::Paths>) -> FrameTransform {
+    Arc::new(move |line| fit_bridge_reply_line(&paths, line))
+}
+
+pub(super) fn fit_bridge_reply_line(paths: &crate::platform::paths::Paths, line: String) -> String {
+    if line.len() <= RESULT_MAX {
+        return line;
+    }
+    let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+        return error_frame(
+            Value::Null,
+            -32603,
+            "reply exceeds the frame budget and is not valid JSON",
+            None,
+        );
+    };
+    let id = frame.get("id").cloned().unwrap_or(Value::Null);
+    let Some(result) = frame.get("result").cloned() else {
+        // 错误帧通常很小；仍超限时给一个明确的错误，不把超大帧发给插件。
+        return error_frame(id, -32603, "reply exceeds the svcd.call frame budget", None);
+    };
+    match fit_result(paths, result) {
+        Ok(fitted) => rpc::to_line(&rpc::ok(Some(id), fitted)),
+        Err(message) => error_frame(id, -32603, &message, None),
+    }
 }
 
 fn failure_frame(id: Value, failure: &Failure) -> String {
