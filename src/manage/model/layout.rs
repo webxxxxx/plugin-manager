@@ -193,6 +193,7 @@ fn build_manifest_view(
         })),
         "size": size,
         "capabilities": capabilities,
+        "dependencies": manifest.dependencies,
     });
     if let Some(extensions) = agent_extensions {
         view.as_object_mut()

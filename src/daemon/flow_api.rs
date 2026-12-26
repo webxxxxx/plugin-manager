@@ -671,6 +671,12 @@ fn denied_flow(
         permissions::flow_owner(paths, flow_id).as_deref() == Some(plugin)
     };
     match command {
+        // 发布装配需要读取被引用 flow 的定义；webxui 只被放开只读 Def，
+        // 写/删/运行仍然只能操作自有 flow。
+        Def { id } if plugin == "webxui" => {
+            let _ = id;
+            None
+        }
         Def { id } | DefDelete { id } | DefArm { id, .. } => {
             (!owned(id)).then(|| id.clone())
         }

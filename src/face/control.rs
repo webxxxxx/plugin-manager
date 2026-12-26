@@ -97,6 +97,10 @@ pub enum Command {
     Location {
         service: String,
     },
+    /// Manifest view (with declared dependencies) of one installed plugin.
+    Manifest {
+        service: String,
+    },
     /// The active config text of one plugin.
     ConfigRead {
         service: String,
@@ -282,6 +286,9 @@ pub fn parse(request: rpc::Request) -> Result<Call, rpc::Response> {
             crate::face::flow_control::parse(method, id.clone(), params)?
         }
         "plugin.where" => Command::Location {
+            service: required_service(id.clone(), params)?,
+        },
+        "plugin.manifest" => Command::Manifest {
             service: required_service(id.clone(), params)?,
         },
         "plugin.config" => Command::ConfigRead {

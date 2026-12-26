@@ -438,6 +438,19 @@ impl Daemon {
         }
         Ok(location.to_json())
     }
+
+    /// `plugin.manifest`: the installed manifest view (including dependencies),
+    /// used by publish assembly instead of the browser fetching it.
+    pub(super) fn plugin_manifest(&self, id: &str) -> Result<Value, ProblemError> {
+        if !crate::kernel::registry::valid_id(id) {
+            return Err(Problem::Invalid.error(format!("invalid plugin id: {id}")));
+        }
+        match crate::manage::manifest_view_with_agent_extensions(&self.config.paths, id, None) {
+            Some(view) => Ok(view),
+            None => Err(Problem::UnknownPlugin
+                .error(format!("plugin {id} has no readable manifest"))),
+        }
+    }
 }
 
 /// 纯 I/O：读一个插件当前生效的配置文本。宿主阻塞池直接调它（#551）。

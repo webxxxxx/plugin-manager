@@ -185,6 +185,10 @@ impl Daemon {
                 Ok(value) => rpc::ok(id, value),
                 Err(error) => problem_response(id, -32014, error),
             },
+            control::Command::Manifest { service } => match self.plugin_manifest(&service) {
+                Ok(value) => rpc::ok(id, value),
+                Err(error) => problem_response(id, -32014, error),
+            },
             control::Command::ConfigRead { service } => blocking::Job::ConfigRead {
                 config: self.config.clone(),
                 service,
