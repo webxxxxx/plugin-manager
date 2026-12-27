@@ -47,6 +47,7 @@ use crate::flow::trigger::{self, TriggerPlan};
 use crate::flow::validate::describe_issues;
 use crate::flow::{config, doc::FlowDoc};
 use crate::kernel::contract::CapabilityName;
+use crate::kernel::events::HostEventBus;
 use crate::kernel::registry::Registry;
 use crate::platform::config::Config;
 use crate::platform::host::wake::Wake;
@@ -132,6 +133,8 @@ pub struct FlowRuntime {
     deployment: DeploymentCaps,
     /// 表达式求值上限（`flow_eval_*`）；每条 run 的 worker 都拿这一份。
     eval: Limits,
+    /// 宿主事件总线；run worker 用它发布 `service.flow_run_changed`。
+    events: Option<Arc<HostEventBus>>,
 }
 
 struct ActiveRun {
@@ -236,7 +239,14 @@ impl FlowRuntime {
             triggers_scan_at_ms: None,
             deployment: config.deployment,
             eval: config.flow.eval.into(),
+            events: None,
         }
+    }
+
+    /// 注入宿主事件总线；测试 harness 可不调用，生产装配点会接上。
+    pub fn with_host_events(mut self, events: Arc<HostEventBus>) -> Self {
+        self.events = Some(events);
+        self
     }
 
     /// 起一条 run：按 id 读文档，然后走 [`FlowRuntime::start_doc`]。
@@ -972,6 +982,7 @@ impl FlowRuntime {
             wake: self.wake.clone(),
             commands: command_rx,
             done,
+            events: self.events.clone(),
         };
         match worker::spawn(spec) {
             Ok(handle) => {

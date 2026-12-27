@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed（2026-12-27；实施票待开）。补充 [ADR-0074](0074-host-event-bus-and-plugin-subscriptions.md) 与 [ADR-0078](0078-plugin-event-publish-and-subscriptions.md)：在宿主事件总线上增加 flow run 的状态失效提示。
+Accepted（2026-12-27；实施票 [#1180](https://github.com/webxxxxx/plugin-manager/issues/1180)，已本地与真实宿主验证）。补充 [ADR-0074](0074-host-event-bus-and-plugin-subscriptions.md) 与 [ADR-0078](0078-plugin-event-publish-and-subscriptions.md)：在宿主事件总线上增加 flow run 的状态失效提示。
 
 ## Context
 
@@ -61,11 +61,23 @@ Proposed（2026-12-27；实施票待开）。补充 [ADR-0074](0074-host-event-b
 - 主机增加一个 host 主题白名单条目和 worker 的轻量发布点；事件环容量与投递语义沿用 ADR-0074/0078。
 - 不改变 `flow.cancel` 的语义：取消只写 run 终态并终止 flow worker；agent 会话与插件后台任务的级联停止由消费方按该事件协调。
 
+## Implementation
+
+- 实施分支 `feat/1180`（#1180），宿主版本 0.2.17。
+- `src/kernel/events.rs` 新增 `SERVICE_FLOW_RUN_CHANGED`，并加入 `plugin_topic_allowed`；插件发布 `service.*` 仍被 `plugin_topic_publishable` 拒绝；`src/daemon/events.rs` 的订阅错误信息同步列出该主题。`known_plugin_namespaces` 的宿主主题豁免从只排除 `service.config_changed` 扩为同时排除 `service.flow_run_changed`，否则桥会把它当未知插件命名空间拒绝（live 验证发现并已补测试 `host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts` 同时订阅两个宿主主题）。
+- `FlowRuntime` 增加可选 `events: Option<Arc<HostEventBus>>` 与 `with_host_events` 构造器；`src/daemon/mod.rs` 在 daemon 装配点注入 `host_events`；`RunSpec` 把同一总线传给每个 run worker。
+- `worker.rs` 的 `RunLog::watch` 回调在投影/hub 之后调用 `publish_run_changed`：`run.succeeded` → `succeeded`，`run.failed` → `failed`（`error.detail`），`run.cancelled` → `cancelled`（`reason`），`run.paused(interrupted)` → `paused` + `pause_reason=interrupted`；`gate/wait/wait_input/manual/journal_limit` 与其他事件不发布。reason/detail 截断到 1024 字，避免超过 16 KiB 事件上限。发布失败静默忽略，不影响 run。
+- `worker.rs` 单测 `run_changed_payload_covers_terminal_and_interrupted_events` 覆盖取消/失败/中断与正常 gate 暂停不发布；`flow_runtime` 测试 `a_flow_run_terminal_event_is_published_but_gate_pause_is_not` 覆盖真实 worker 回调 + HostEventBus 订阅与 payload。
+- `docs/plugin-bridge.md` 同步主题契约；`docs/adr/0079` 保留 live-only / 无重放 / 权威查询语义。
+
 ## Verification
 
-- `kernel::events` 白名单测试：`service.flow_run_changed` 可订阅，插件发布仍被拒绝。
-- flow runtime 测试：取消/失败/成功/`paused(interrupted)` 发布一次事件，payload 含 run_id/flow/status；正常 `paused(gate/wait)` 不发布；无订阅者不影响 run；订阅者收到后能按 run_id 查到终态。
-- 现有 flow 测试、bridge 事件测试、host 测试通过；启动/`Reset` 补查与其他宿主事件主题不回归。
+- `kernel::events` 白名单测试 `only_known_topics_are_open_to_plugin_subscriptions`：`service.flow_run_changed` 可订阅，插件发布 `service.*` 仍被拒绝。
+- `worker.rs` 单测 `run_changed_payload_covers_terminal_and_interrupted_events`：取消/失败/成功 payload、`paused(interrupted)` payload、正常 `paused(gate)` 不发布、2000 个 ASCII/CJK 字符的 reason 被截断到 1025 字符以内。
+- `flow_runtime` 测试 `a_flow_run_terminal_event_is_published_but_gate_pause_is_not`：真实 worker 取消发布一次事件，payload 含 run_id/flow/status/reason；gate 暂停不发布；收到事件后按 run_id 查到 `cancelled`；无订阅者时 run 仍正常结束为 `cancelled`。
+- `host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts`：桥订阅同时包含 `service.config_changed` 与 `service.flow_run_changed` 被接受，进程重启后订阅清理，非法宿主/插件命名空间仍拒绝。
+- 宿主单元测试：`cargo test --bin svcd -- --test-threads=1` 2186 项全部通过；默认并行模式下 `supervise::ops::slot::tests::hooks::a_full_set_of_hook_calls_reports_busy` 偶发时序失败、单跑通过（本轮修改前已有）。`tests/http` 的两个既有失败（`ui::plugin_web_ui_serves_assets_with_base_and_etag` 的 Vary 头期望、`composite::a_fat_composite_package_installs_runs_configures_flows_and_uninstalls_cleanly` 的聚合工具列表）已在未修改的 `origin/main` 上复现，与本票 diff 无关。
+- 真实宿主（2026-12-27）：宿主 0.2.17 部署后重启；WebXUI 0.3.168 日志确认“已订阅 agent 审批/提问/会话/中断与 flow run 事件”。外部取消 workbench run `run-1798359355701-1` 后 WebXUI 收到 `service.flow_run_changed` 并执行停止协调；flow 失败 run `run-1798359341857-0` 同样收到事件并记录 `flow.run.stopped`。
 - 文档：`docs/plugin-bridge.md` 补充主题契约，ADR-0074/0078 保留原有语义。
 
 ## Out of scope

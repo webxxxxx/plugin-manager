@@ -22,6 +22,8 @@ pub const HOST_EVENT_PAYLOAD_MAX_BYTES: usize = 16 * 1024;
 
 /// 第一版唯一发布的宿主事件：某个受管服务的配置写成功。
 pub const SERVICE_CONFIG_CHANGED: &str = "service.config_changed";
+/// flow run 进入终态或 `paused(interrupted)` 时的宿主状态失效提示。
+pub const SERVICE_FLOW_RUN_CHANGED: &str = "service.flow_run_changed";
 
 /// 符合插件命名空间形状的主题：`<plugin_id>.<event>`；`service.*` / `svcd.*`
 /// 为宿主保留。首段是否为已知插件由宿主桥结合注册表校验。
@@ -39,9 +41,11 @@ pub fn plugin_topic_namespaced(topic: &str) -> bool {
         && !topic.chars().any(char::is_whitespace)
 }
 
-/// 插件桥允许订阅的 topic 白名单：宿主配置事件 + 插件命名空间事件。
+/// 插件桥允许订阅的 topic 白名单：宿主配置/flow 状态事件 + 插件命名空间事件。
 pub fn plugin_topic_allowed(topic: &str) -> bool {
-    topic == SERVICE_CONFIG_CHANGED || plugin_topic_namespaced(topic)
+    topic == SERVICE_CONFIG_CHANGED
+        || topic == SERVICE_FLOW_RUN_CHANGED
+        || plugin_topic_namespaced(topic)
 }
 
 /// 插件只能发布自己命名空间下的主题。
@@ -333,6 +337,7 @@ mod tests {
     #[test]
     fn only_known_topics_are_open_to_plugin_subscriptions() {
         assert!(plugin_topic_allowed(SERVICE_CONFIG_CHANGED));
+        assert!(plugin_topic_allowed(SERVICE_FLOW_RUN_CHANGED));
         assert!(!plugin_topic_allowed("service.state_changed"));
         assert!(plugin_topic_allowed("agent.approval.requested"));
         assert!(!plugin_topic_allowed("not a topic"));
