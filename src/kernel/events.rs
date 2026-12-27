@@ -24,6 +24,8 @@ pub const HOST_EVENT_PAYLOAD_MAX_BYTES: usize = 16 * 1024;
 pub const SERVICE_CONFIG_CHANGED: &str = "service.config_changed";
 /// flow run 进入终态或 `paused(interrupted)` 时的宿主状态失效提示。
 pub const SERVICE_FLOW_RUN_CHANGED: &str = "service.flow_run_changed";
+/// flow run 步骤可见投影变化时的进度失效提示。
+pub const SERVICE_FLOW_RUN_PROGRESS: &str = "service.flow_run_progress";
 
 /// 符合插件命名空间形状的主题：`<plugin_id>.<event>`；`service.*` / `svcd.*`
 /// 为宿主保留。首段是否为已知插件由宿主桥结合注册表校验。
@@ -45,6 +47,7 @@ pub fn plugin_topic_namespaced(topic: &str) -> bool {
 pub fn plugin_topic_allowed(topic: &str) -> bool {
     topic == SERVICE_CONFIG_CHANGED
         || topic == SERVICE_FLOW_RUN_CHANGED
+        || topic == SERVICE_FLOW_RUN_PROGRESS
         || plugin_topic_namespaced(topic)
 }
 
@@ -338,6 +341,7 @@ mod tests {
     fn only_known_topics_are_open_to_plugin_subscriptions() {
         assert!(plugin_topic_allowed(SERVICE_CONFIG_CHANGED));
         assert!(plugin_topic_allowed(SERVICE_FLOW_RUN_CHANGED));
+        assert!(plugin_topic_allowed(SERVICE_FLOW_RUN_PROGRESS));
         assert!(!plugin_topic_allowed("service.state_changed"));
         assert!(plugin_topic_allowed("agent.approval.requested"));
         assert!(!plugin_topic_allowed("not a topic"));

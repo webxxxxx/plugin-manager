@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed（2026-12-27；实施票待开）。补充 [ADR-0079](0079-flow-run-changed-event.md)：在保持停止事件契约不变的前提下，为步骤条提供事件驱动的 run 进度失效提示。
+Accepted（2026-12-27；实施票 [#1181](https://github.com/webxxxxx/plugin-manager/issues/1181)，已本地与真实宿主验证）。补充 [ADR-0079](0079-flow-run-changed-event.md)：在保持停止事件契约不变的前提下，为步骤条提供事件驱动的 run 进度失效提示。
 
 ## Context
 
@@ -53,9 +53,18 @@ Proposed（2026-12-27；实施票待开）。补充 [ADR-0079](0079-flow-run-cha
 - 停止事件订阅方不受影响；新增主题只对显式订阅的插件可见。
 - 不解决 flow 控制 UI 本身的权限/交互；WebXUI 仍需接入 pause/continue 并加确认。
 
+## Implementation
+
+- 实施分支 `feat/1181`（#1181），宿主版本 0.2.18。
+- `src/kernel/events.rs` 新增 `SERVICE_FLOW_RUN_PROGRESS` 并加入 `plugin_topic_allowed`；`src/daemon/events.rs` 的 `known_plugin_namespaces` 豁免 host 主题列表同步加入该项，订阅错误文案列出三个宿主主题；`src/daemon/tests/bridge.rs` 的订阅测试同时订阅 config/changed/progress 三个宿主主题。
+- `src/daemon/flow_runtime/worker.rs` 在 `RunLog::watch` 中 `apply` 后计算 `RunProgressKey`（status、pause_reason/pause_node/wait_id、排序的 nodes (id,state)），与上次签名比较；变化才发布 `service.flow_run_progress`，payload 为 `{run_id,flow,status,pause_reason?,pause_node?,wait_id?}`。`publish_run_changed` 停止事件路径不变；发布失败忽略。
+- 测试：`kernel::events` 白名单断言；`worker::tests::progress_key_tracks_status_pause_and_node_states` 覆盖状态/暂停/节点状态签名变化与 payload 字段；`flow_runtime` 集成测试 `a_flow_run_progress_event_tracks_pause_and_terminal_projection` 用真实 worker 覆盖暂停（wait_input）与成功终态的进度事件、payload 无 input/输出字段。
+
 ## Verification
 
-- kernel 白名单与 bridge 测试：`service.flow_run_progress` 可订阅、插件发布 `service.*` 仍拒绝、`known_plugin_namespaces` 豁免。
-- worker 单测：运行开始/节点状态变化/门暂停/继续/取消分别产生进度事件，签名不变的事件不重复发布，payload 只含约定字段。
-- flow_runtime 集成测试：真实 run 节点推进/暂停时订阅者收到进度事件；按 run_id 查到权威 RunView；无订阅者不影响 run。
-- 宿主单元测试通过；真实宿主部署后 WebXUI 日志确认收到进度事件。详细宿主验证记录写入 ADR 与合并前结果。
+- kernel 白名单测试 `only_known_topics_are_open_to_plugin_subscriptions` 断言 `service.flow_run_progress` 可订阅；bridge 测试 `host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts` 同时订阅 config/changed/progress 三个宿主主题（known namespace 豁免生效），非法命名空间仍拒绝。
+- `worker::tests::progress_key_tracks_status_pause_and_node_states`：状态、pause 字段、节点状态变化改变签名；仅 output/last_seq 变化时签名不变（watch 路径据此去重、不重复发布）；payload 只含约定字段（running/paused 两例精确比较）。
+- `flow_runtime` 集成测试 `a_flow_run_progress_event_tracks_pause_and_terminal_projection`：真实 worker 在 wait_input 暂停、succeeded、cancelled 时发布进度事件；payload 含 run_id/status/pause_reason/pause_node/wait_id 且无 `input`；无订阅者的旧 flow 测试继续通过（发布可选）。
+- 宿主单元测试 `cargo test --bin svcd -- --test-threads=1`：**2188 passed**（新增进度测试 2 项）。已知并行负载下 `supervise::ops::slot::tests::hooks::a_full_set_of_hook_calls_reports_busy` 偶发时序失败、单跑通过（本轮修改前已有）；既有 `tests/http` 基线失败见 ADR-0079。
+- 真实宿主（2026-12-27；host 0.2.18 / webxui 0.3.170）：部署后对临时需求启动 requirement run；WebXUI 日志连续收到 `service.flow_run_progress`（running 节点推进、paused/wait、cancelled），`flow.run.progress` 事件与需求视图 `flow_run.steps` 同步；临时需求随后删除，当前无活跃 run/任务。
+- 文档：`docs/plugin-bridge.md` 已同步主题契约；本 ADR 记录实现与验证。
