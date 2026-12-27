@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted（2026-12-27；实施票 [#1180](https://github.com/webxxxxx/plugin-manager/issues/1180)，已本地与真实宿主验证）。补充 [ADR-0074](0074-host-event-bus-and-plugin-subscriptions.md) 与 [ADR-0078](0078-plugin-event-publish-and-subscriptions.md)：在宿主事件总线上增加 flow run 的状态失效提示。
+Accepted（2026-12-27；实施票 [#1180](https://github.com/webxxxxx/plugin-manager/issues/1180)，已本地与真实宿主验证）。补充 [ADR-0074](0074-host-event-bus-and-plugin-subscriptions.md) 与 [ADR-0078](0078-plugin-event-publish-and-subscriptions.md)：在宿主事件总线上增加 flow run 的状态失效提示。[ADR-0080](0080-flow-run-progress-event.md) 另增进度事件，不改变本 ADR 的停止事件语义。
 
 ## Context
 
