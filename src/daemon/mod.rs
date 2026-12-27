@@ -226,7 +226,8 @@ impl Daemon {
             &config,
             host.wake.clone(),
             flow.hub.clone().unwrap_or_default(),
-        );
+        )
+        .with_host_events(host_events.clone());
         // 宿主阻塞池：tiny 一条、其余两条 worker，队列上限由池自己钉住；空闲时停在 condvar 上。
         let (completion_tx, completion_rx) =
             std::sync::mpsc::sync_channel(blocking::QUEUE_CAPACITY);

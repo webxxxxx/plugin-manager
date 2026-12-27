@@ -372,6 +372,58 @@ fn a_cancel_on_a_paused_run_terminates_it() {
     assert_eq!(view.status, RunStatus::Cancelled);
 }
 
+#[test]
+fn a_flow_run_terminal_event_is_published_but_gate_pause_is_not() {
+    use crate::kernel::events::{HostEventBus, Polled, SERVICE_FLOW_RUN_CHANGED};
+
+    let mut harness = Harness::new();
+    let events = Arc::new(HostEventBus::new());
+    let subscription = events
+        .subscribe(&[SERVICE_FLOW_RUN_CHANGED.to_string()])
+        .expect("subscribe");
+    harness.runtime = harness.runtime.with_host_events(events.clone());
+    let run = harness.start(human_doc("gate"), json!({}));
+    harness.paused(&run);
+    assert_eq!(
+        events.poll(subscription.id),
+        Polled::Empty,
+        "正常 gate 暂停不应发布 flow run 停止事件"
+    );
+    harness
+        .runtime
+        .cancel(&run, Some("测试取消".to_string()))
+        .expect("cancel");
+    assert_eq!(harness.terminal(&run).status, RunStatus::Cancelled);
+    let Polled::Events(rows) = events.poll(subscription.id) else {
+        panic!("缺少 flow_run_changed 事件");
+    };
+    let row = rows
+        .iter()
+        .find(|event| event.topic == SERVICE_FLOW_RUN_CHANGED)
+        .expect("flow run event");
+    assert_eq!(row.payload["run_id"], json!(run));
+    assert_eq!(row.payload["flow"], json!("gate"));
+    assert_eq!(row.payload["status"], json!("cancelled"));
+    assert_eq!(row.payload["reason"], json!("测试取消"));
+    assert_eq!(
+        harness.runtime.view(&run).expect("view").status,
+        RunStatus::Cancelled,
+        "收到事件后应能按 run_id 查到权威终态"
+    );
+
+    // 没有任何订阅者时发布仍不应影响 run 推进。
+    harness.runtime = harness
+        .runtime
+        .with_host_events(Arc::new(HostEventBus::new()));
+    let run2 = harness.start(human_doc("gate"), json!({}));
+    harness.paused(&run2);
+    harness
+        .runtime
+        .cancel(&run2, Some("无订阅者".to_string()))
+        .expect("cancel");
+    assert_eq!(harness.terminal(&run2).status, RunStatus::Cancelled);
+}
+
 /// 扣住第一次管理调用不回答：worker 停在这条调用上，run 保持 `Running`，
 /// 暂停请求因此一定落在第一次派发之后、第二次派发之前。
 fn hold_first_call(harness: &mut Harness) -> crate::kernel::contract::ReplySink {

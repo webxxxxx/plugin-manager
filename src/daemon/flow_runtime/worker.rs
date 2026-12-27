@@ -8,20 +8,21 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::flow::binding::{Bindings, ResolvedBinding};
 use crate::flow::catalog::Catalog;
 use crate::flow::compile::Plan;
 use crate::flow::doc::FlowDoc;
 use crate::flow::engine::{self, CapabilityRouter, Drive, EngineError};
-use crate::flow::event::{Event, RecoveryAction};
+use crate::flow::event::{Event, EventKind, RecoveryAction};
 use crate::flow::expr::Limits;
 use crate::flow::feed::Hub;
 use crate::flow::policy::{CallCache, Clock, SystemClock};
 use crate::flow::provider::{CallContext, CallError, Retry};
-use crate::flow::run::RunView;
+use crate::flow::run::{PauseReason, RunView};
 use crate::flow::runlog::RunLog;
+use crate::kernel::events::{HostEventBus, SERVICE_FLOW_RUN_CHANGED};
 use crate::platform::host::wake::Wake;
 
 use super::host::{CallMessage, CallRequest, HostRequest};
@@ -86,6 +87,7 @@ pub(in crate::daemon) struct RunSpec {
     pub wake: Arc<Wake>,
     pub commands: Receiver<Command>,
     pub done: Sender<()>,
+    pub events: Option<Arc<HostEventBus>>,
 }
 
 pub(in crate::daemon) fn spawn(spec: RunSpec) -> std::io::Result<std::thread::JoinHandle<()>> {
@@ -104,11 +106,14 @@ fn run(mut spec: RunSpec) {
     let run_id = spec.run_id.clone();
     let shared = spec.view.clone();
     let hub = spec.hub.clone();
+    let events = spec.events.clone();
+    let flow_id = spec.flow.clone();
     spec.log.watch(move |event: &Event| {
         if let Ok(mut view) = shared.lock() {
             let _ = crate::flow::run::apply(&mut view, event);
         }
         hub.publish(&run_id, event);
+        publish_run_changed(&events, &run_id, &flow_id, event);
     });
 
     let mut log = spec.log;
@@ -254,6 +259,166 @@ fn run(mut spec: RunSpec) {
     }
     spec.hub.close(&spec.run_id);
     let _ = spec.done.send(());
+}
+
+/// 把 flow run 的终态/中断暂停转成宿主事件；事件只是失效提示，不携带 input/输出。
+fn publish_run_changed(
+    events: &Option<Arc<HostEventBus>>,
+    run_id: &str,
+    flow: &str,
+    event: &Event,
+) {
+    let Some(events) = events else {
+        return;
+    };
+    if let Some(payload) = run_changed_payload(run_id, flow, event) {
+        let _ = events.publish(SERVICE_FLOW_RUN_CHANGED, payload);
+    }
+}
+
+fn truncate_reason(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    let mut text: String = value.chars().take(max_chars).collect();
+    text.push('…');
+    text
+}
+
+fn run_changed_payload(run_id: &str, flow: &str, event: &Event) -> Option<Value> {
+    let (status, pause_reason, reason) = match &event.kind {
+        EventKind::RunSucceeded(_) => ("succeeded", None, None),
+        EventKind::RunFailed(failed) => (
+            "failed",
+            None,
+            Some(truncate_reason(&failed.error.detail, 1024)),
+        ),
+        EventKind::RunCancelled(cancelled) => (
+            "cancelled",
+            None,
+            cancelled
+                .reason
+                .as_deref()
+                .map(|reason| truncate_reason(reason, 1024)),
+        ),
+        EventKind::RunPaused(paused) if paused.reason == PauseReason::Interrupted => {
+            ("paused", Some("interrupted"), None)
+        }
+        _ => return None,
+    };
+    let mut payload = json!({
+        "run_id": run_id,
+        "flow": flow,
+        "status": status,
+    });
+    if let Some(pause_reason) = pause_reason {
+        payload["pause_reason"] = json!(pause_reason);
+    }
+    if let Some(reason) = reason {
+        payload["reason"] = json!(reason);
+    }
+    Some(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(value: serde_json::Value) -> Event {
+        serde_json::from_value(value).expect("event json")
+    }
+
+    #[test]
+    fn run_changed_payload_covers_terminal_and_interrupted_events() {
+        let base = |kind: serde_json::Value| {
+            let mut value = json!({
+                "v": crate::flow::event::SCHEMA,
+                "seq": 1,
+                "at": "2026-12-27T00:00:00Z",
+                "run_id": "run-1",
+            });
+            value["type"] = kind["type"].clone();
+            value["payload"] = kind["payload"].clone();
+            event(value)
+        };
+        assert_eq!(
+            run_changed_payload(
+                "run-1",
+                "flow-1",
+                &base(json!({"type": "run.cancelled", "payload": {"reason": "stop"}})),
+            ),
+            Some(json!({
+                "run_id": "run-1",
+                "flow": "flow-1",
+                "status": "cancelled",
+                "reason": "stop",
+            }))
+        );
+        assert_eq!(
+            run_changed_payload(
+                "run-1",
+                "flow-1",
+                &base(json!({"type": "run.succeeded", "payload": {}})),
+            ),
+            Some(json!({
+                "run_id": "run-1",
+                "flow": "flow-1",
+                "status": "succeeded",
+            }))
+        );
+        assert_eq!(
+            run_changed_payload(
+                "run-1",
+                "flow-1",
+                &base(
+                    json!({"type": "run.failed", "payload": {"error": {"class": "x", "detail": "boom"}}})
+                ),
+            ),
+            Some(json!({
+                "run_id": "run-1",
+                "flow": "flow-1",
+                "status": "failed",
+                "reason": "boom",
+            }))
+        );
+        assert_eq!(
+            run_changed_payload(
+                "run-1",
+                "flow-1",
+                &base(json!({"type": "run.paused", "payload": {"reason": "interrupted"}})),
+            ),
+            Some(json!({
+                "run_id": "run-1",
+                "flow": "flow-1",
+                "status": "paused",
+                "pause_reason": "interrupted",
+            }))
+        );
+        assert_eq!(
+            run_changed_payload(
+                "run-1",
+                "flow-1",
+                &base(json!({"type": "run.paused", "payload": {"reason": "gate"}})),
+            ),
+            None
+        );
+        let long_reason = "x".repeat(2000);
+        let payload = run_changed_payload(
+            "run-1",
+            "flow-1",
+            &base(json!({"type": "run.cancelled", "payload": {"reason": long_reason}})),
+        )
+        .expect("payload");
+        assert!(payload["reason"].as_str().unwrap().chars().count() <= 1025);
+        let wide_reason = "界".repeat(2000);
+        let payload = run_changed_payload(
+            "run-1",
+            "flow-1",
+            &base(json!({"type": "run.cancelled", "payload": {"reason": wide_reason}})),
+        )
+        .expect("payload");
+        assert!(payload["reason"].as_str().unwrap().chars().count() <= 1025);
+    }
 }
 
 /// 等控制动作或到点。`deadline` 是 run 内的绝对毫秒。
