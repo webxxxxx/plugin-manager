@@ -107,13 +107,18 @@ allowlist 配置；能调什么由「你是谁」决定。
 - `svcd.events_publish {topic, payload}`：主题必须形如
   `<publisher_plugin_id>.<event>`，发布者只能发布自己 id 前缀下的主题；
   `service.*`、`svcd.*` 为宿主保留。`payload` 序列化后不得超过 16 KiB。
-- `svcd.events_subscribe {topics:[...]}`：允许 `service.config_changed`、`service.flow_run_changed` 与
-  `<plugin_id>.<event>`；命名空间首段必须是已安装的插件 id，不支持通配符；
-  返回当前 `seq`，再次调用替换 topic 集合。
+- `svcd.events_subscribe {topics:[...]}`：允许 `service.config_changed`、`service.flow_run_changed`、
+  `service.flow_run_progress` 与 `<plugin_id>.<event>`；命名空间首段必须是已安装的插件 id，
+  不支持通配符；返回当前 `seq`，再次调用替换 topic 集合。
   `service.flow_run_changed` 只由宿主发布，payload 为
   `{run_id, flow, status, pause_reason?, reason?}`，在 flow run 进入终态
   （`succeeded`/`failed`/`cancelled`）或 `paused(interrupted)` 时发出；订阅方
   必须按 `run_id` 回查 `flow_run` 的权威状态与 input，不能把该事件当事实源。
+  `service.flow_run_progress` 只由宿主发布，payload 为
+  `{run_id, flow, status, pause_reason?, pause_node?, wait_id?}`，在 run 状态的
+  步骤可见投影（status/pause/node 状态集合）变化时发出；不包含 input、节点输出或
+  错误 detail，订阅方必须按 `run_id` 回查 `flow_run`；不保证每次节点变化都有事件
+  （相同投影去重），但每个变化都会有一条实时失效提示。
 - `svcd.events_unsubscribe {}`：移除本插件进程的订阅。插件停止或重启后旧订阅
   自动失效，新进程必须重新订阅。
 - 宿主向订阅插件推送 `notifications/host_event {seq, topic, payload}`；订阅者
