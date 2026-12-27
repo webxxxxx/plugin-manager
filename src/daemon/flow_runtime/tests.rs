@@ -373,6 +373,71 @@ fn a_cancel_on_a_paused_run_terminates_it() {
 }
 
 #[test]
+fn a_flow_run_progress_event_tracks_pause_and_terminal_projection() {
+    use crate::kernel::events::{HostEventBus, Polled, SERVICE_FLOW_RUN_PROGRESS};
+
+    let mut harness = Harness::new();
+    let events = Arc::new(HostEventBus::new());
+    let subscription = events
+        .subscribe(&[SERVICE_FLOW_RUN_PROGRESS.to_string()])
+        .expect("subscribe");
+    harness.runtime = harness.runtime.with_host_events(events.clone());
+    let run = harness.start(human_doc("gate"), json!({}));
+    let paused = harness.paused(&run);
+    let Polled::Events(rows) = events.poll(subscription.id) else {
+        panic!("缺少 gate 暂停的进度事件");
+    };
+    let progress: Vec<_> = rows
+        .iter()
+        .filter(|event| event.topic == SERVICE_FLOW_RUN_PROGRESS)
+        .collect();
+    let row = progress.last().expect("progress event");
+    assert_eq!(row.payload["run_id"], json!(run));
+    assert_eq!(row.payload["status"], json!("paused"));
+    assert_eq!(row.payload["pause_reason"], json!("wait_input"));
+    assert_eq!(row.payload["pause_node"], json!("ask"));
+    assert_eq!(
+        row.payload["wait_id"],
+        json!(paused.wait_id.clone().unwrap())
+    );
+    assert!(row.payload.get("input").is_none());
+
+    let wait_id = paused.wait_id.expect("wait_id");
+    harness
+        .runtime
+        .submit(&run, &wait_id, json!({"ok": true}))
+        .expect("submit");
+    assert_eq!(harness.terminal(&run).status, RunStatus::Succeeded);
+    let Polled::Events(rows) = events.poll(subscription.id) else {
+        panic!("缺少 succeeded 的进度事件");
+    };
+    let row = rows
+        .iter()
+        .find(|event| event.topic == SERVICE_FLOW_RUN_PROGRESS)
+        .expect("progress event");
+    assert_eq!(row.payload["run_id"], json!(run));
+    assert_eq!(row.payload["status"], json!("succeeded"));
+    assert!(row.payload.get("pause_reason").is_none());
+
+    let cancelled_run = harness.start(human_doc("gate"), json!({}));
+    harness.paused(&cancelled_run);
+    harness
+        .runtime
+        .cancel(&cancelled_run, Some("测试取消".to_string()))
+        .expect("cancel");
+    assert_eq!(harness.terminal(&cancelled_run).status, RunStatus::Cancelled);
+    let Polled::Events(rows) = events.poll(subscription.id) else {
+        panic!("缺少 cancelled 的进度事件");
+    };
+    let row = rows
+        .iter()
+        .find(|event| event.topic == SERVICE_FLOW_RUN_PROGRESS)
+        .expect("progress event");
+    assert_eq!(row.payload["run_id"], json!(cancelled_run));
+    assert_eq!(row.payload["status"], json!("cancelled"));
+}
+
+#[test]
 fn a_flow_run_terminal_event_is_published_but_gate_pause_is_not() {
     use crate::kernel::events::{HostEventBus, Polled, SERVICE_FLOW_RUN_CHANGED};
 

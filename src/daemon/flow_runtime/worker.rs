@@ -20,9 +20,9 @@ use crate::flow::expr::Limits;
 use crate::flow::feed::Hub;
 use crate::flow::policy::{CallCache, Clock, SystemClock};
 use crate::flow::provider::{CallContext, CallError, Retry};
-use crate::flow::run::{PauseReason, RunView};
+use crate::flow::run::{NodeState, PauseReason, RunStatus, RunView};
 use crate::flow::runlog::RunLog;
-use crate::kernel::events::{HostEventBus, SERVICE_FLOW_RUN_CHANGED};
+use crate::kernel::events::{HostEventBus, SERVICE_FLOW_RUN_CHANGED, SERVICE_FLOW_RUN_PROGRESS};
 use crate::platform::host::wake::Wake;
 
 use super::host::{CallMessage, CallRequest, HostRequest};
@@ -108,12 +108,26 @@ fn run(mut spec: RunSpec) {
     let hub = spec.hub.clone();
     let events = spec.events.clone();
     let flow_id = spec.flow.clone();
+    let last_progress = Arc::new(Mutex::new(None::<RunProgressKey>));
+    let progress_seen = Arc::clone(&last_progress);
     spec.log.watch(move |event: &Event| {
+        let mut progress = None;
         if let Ok(mut view) = shared.lock() {
             let _ = crate::flow::run::apply(&mut view, event);
+            let key = progress_key(&view);
+            let mut seen = progress_seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if seen.as_ref() != Some(&key) {
+                *seen = Some(key);
+                progress = Some(run_progress_payload(&run_id, &flow_id, &view));
+            }
         }
         hub.publish(&run_id, event);
         publish_run_changed(&events, &run_id, &flow_id, event);
+        if let (Some(payload), Some(events)) = (progress, events.as_ref()) {
+            let _ = events.publish(SERVICE_FLOW_RUN_PROGRESS, payload);
+        }
     });
 
     let mut log = spec.log;
@@ -259,6 +273,48 @@ fn run(mut spec: RunSpec) {
     }
     spec.hub.close(&spec.run_id);
     let _ = spec.done.send(());
+}
+
+/// 步骤条可见投影：run 状态/暂停字段和所有节点状态；签名不变不重复发进度事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RunProgressKey {
+    status: RunStatus,
+    pause_reason: Option<PauseReason>,
+    pause_node: Option<String>,
+    wait_id: Option<String>,
+    nodes: Vec<(String, NodeState)>,
+}
+
+fn progress_key(view: &RunView) -> RunProgressKey {
+    RunProgressKey {
+        status: view.status,
+        pause_reason: view.pause_reason,
+        pause_node: view.pause_node.clone(),
+        wait_id: view.wait_id.clone(),
+        nodes: view
+            .nodes
+            .iter()
+            .map(|(id, node)| (id.clone(), node.state))
+            .collect(),
+    }
+}
+
+fn run_progress_payload(run_id: &str, flow: &str, view: &RunView) -> Value {
+    let mut payload = json!({
+        "run_id": run_id,
+        "flow": flow,
+        "status": view.status,
+    });
+    if let Some(pause_reason) = view.pause_reason {
+        payload["pause_reason"] = json!(pause_reason);
+    }
+    if let Some(pause_node) = &view.pause_node {
+        payload["pause_node"] = json!(pause_node);
+    }
+    if let Some(wait_id) = &view.wait_id {
+        payload["wait_id"] = json!(wait_id);
+    }
+    payload
 }
 
 /// 把 flow run 的终态/中断暂停转成宿主事件；事件只是失效提示，不携带 input/输出。
@@ -418,6 +474,84 @@ mod tests {
         )
         .expect("payload");
         assert!(payload["reason"].as_str().unwrap().chars().count() <= 1025);
+    }
+
+    fn view(value: serde_json::Value) -> RunView {
+        serde_json::from_value(value).expect("run view json")
+    }
+
+    #[test]
+    fn progress_key_tracks_status_pause_and_node_states() {
+        let running = view(json!({
+            "run_id": "run-1",
+            "flow": "flow-1",
+            "version": "1",
+            "status": "running",
+            "last_seq": 0,
+            "nodes": {}
+        }));
+        let paused = view(json!({
+            "run_id": "run-1",
+            "flow": "flow-1",
+            "version": "1",
+            "status": "paused",
+            "pause_reason": "gate",
+            "pause_node": "gate1",
+            "wait_id": "gate1#1",
+            "last_seq": 1,
+            "nodes": {}
+        }));
+        let node_started = view(json!({
+            "run_id": "run-1",
+            "flow": "flow-1",
+            "version": "1",
+            "status": "running",
+            "last_seq": 2,
+            "nodes": {"req_open": {"state": "started", "attempts": 1}}
+        }));
+        let output_a = view(json!({
+            "run_id": "run-1",
+            "flow": "flow-1",
+            "version": "1",
+            "status": "running",
+            "last_seq": 3,
+            "nodes": {"req_open": {"state": "succeeded", "attempts": 1, "output": {"value": 1}}}
+        }));
+        let output_b = view(json!({
+            "run_id": "run-1",
+            "flow": "flow-1",
+            "version": "1",
+            "status": "running",
+            "last_seq": 4,
+            "nodes": {"req_open": {"state": "succeeded", "attempts": 1, "output": {"value": 2}}}
+        }));
+        assert_eq!(
+            progress_key(&output_a),
+            progress_key(&output_b),
+            "只改输出/seq 不应触发进度事件"
+        );
+        assert_ne!(progress_key(&running), progress_key(&paused));
+        assert_ne!(progress_key(&running), progress_key(&node_started));
+        assert_eq!(progress_key(&running), progress_key(&running.clone()));
+        assert_eq!(
+            run_progress_payload("run-1", "flow-1", &paused),
+            json!({
+                "run_id": "run-1",
+                "flow": "flow-1",
+                "status": "paused",
+                "pause_reason": "gate",
+                "pause_node": "gate1",
+                "wait_id": "gate1#1",
+            })
+        );
+        assert_eq!(
+            run_progress_payload("run-1", "flow-1", &running),
+            json!({
+                "run_id": "run-1",
+                "flow": "flow-1",
+                "status": "running",
+            })
+        );
     }
 }
 

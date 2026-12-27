@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::kernel::events::{
     plugin_topic_allowed, plugin_topic_publishable, Polled, PublishError, SubscribeError,
-    SERVICE_CONFIG_CHANGED, SERVICE_FLOW_RUN_CHANGED,
+    SERVICE_CONFIG_CHANGED, SERVICE_FLOW_RUN_CHANGED, SERVICE_FLOW_RUN_PROGRESS,
 };
 use crate::kernel::failure::{Problem, ProblemError};
 use crate::kernel::registry::Kind;
@@ -55,7 +55,7 @@ fn parse_subscribe_topics(arguments: &Value) -> Result<Vec<String>, ProblemError
             .ok_or_else(|| Problem::Invalid.error("topics must contain non-empty strings"))?;
         if !plugin_topic_allowed(topic) {
             return Err(Problem::Invalid.error(format!(
-                "topic {topic:?} is not open to plugin subscriptions; use {SERVICE_CONFIG_CHANGED}, {SERVICE_FLOW_RUN_CHANGED} or <plugin>.<event>"
+                "topic {topic:?} is not open to plugin subscriptions; use {SERVICE_CONFIG_CHANGED}, {SERVICE_FLOW_RUN_CHANGED}, {SERVICE_FLOW_RUN_PROGRESS} or <plugin>.<event>"
             )));
         }
         if !parsed.iter().any(|existing| existing == topic) {
@@ -84,10 +84,11 @@ fn parse_publish_arguments(arguments: &Value) -> Result<(String, Value), Problem
 impl Daemon {
     /// 订阅白名单里除宿主配置事件外，只接受已安装插件自己的命名空间。
     fn known_plugin_namespaces(&self, topics: &[String]) -> Result<(), ProblemError> {
-        for topic in topics
-            .iter()
-            .filter(|topic| *topic != SERVICE_CONFIG_CHANGED && *topic != SERVICE_FLOW_RUN_CHANGED)
-        {
+        for topic in topics.iter().filter(|topic| {
+            *topic != SERVICE_CONFIG_CHANGED
+                && *topic != SERVICE_FLOW_RUN_CHANGED
+                && *topic != SERVICE_FLOW_RUN_PROGRESS
+        }) {
             let namespace = topic.split_once('.').map(|(namespace, _)| namespace);
             let known = namespace.is_some_and(|namespace| {
                 self.host
