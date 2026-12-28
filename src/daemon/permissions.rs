@@ -328,6 +328,7 @@ pub fn audit_entries(paths: &Paths) -> Vec<Value> {
 
 /// 检查一条绑定清单里的 `svcd.*` target 是否都在作者权限内。bundle 里
 /// `bindings` 可能出现在 flow 定义（应用 flow）或起跑时传入；两处都调它。
+#[cfg(feature = "flow")]
 pub fn check_bindings(
     plugin: &str,
     bindings: &crate::flow::binding::Bindings,
@@ -358,6 +359,7 @@ pub fn check_bindings(
 }
 
 /// 取对象形式的 bindings 值并做 target 权限检查（没有 bindings 视为通过）。
+#[cfg(feature = "flow")]
 pub fn check_bindings_value(plugin: &str, value: Option<&Value>) -> Result<(), String> {
     let Some(value) = value else {
         return Ok(());
@@ -485,6 +487,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "flow")]
     #[test]
     fn bindings_with_admin_svcd_targets_are_refused_for_plugins() {
         // webxui 可以绑定 svcd.install（运行期再按本地安装路径策略校验）；

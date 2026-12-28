@@ -531,7 +531,6 @@ pub fn scoped_bridge_name(scope: &str, requested: &str) -> Option<String> {
 }
 
 /// 解析 `<app>:<dep>`；普通插件 id 没有冒号，返回 None。
-#[cfg_attr(not(feature = "http"), allow(dead_code))]
 pub fn parse_ui_scope(scope: &str) -> Option<(&str, &str)> {
     let (app, dep) = scope.split_once(':')?;
     if crate::kernel::registry::valid_id(app) && crate::kernel::registry::valid_id(dep) {

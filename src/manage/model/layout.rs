@@ -4,7 +4,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::kernel::layout::plugin_dir;
-#[cfg(feature = "http")]
 use crate::manage::ops::scan::read_manifest;
 use crate::platform::paths::Paths;
 
@@ -146,7 +145,6 @@ pub fn icon_asset(paths: &Paths, id: &str) -> Option<IconAsset> {
 ///
 /// Agent 扩展摘要由调用方传入运行时索引（`/api/v1/plugins/{id}/manifest` 从
 /// `svc.status` 的 `summary.agentExtensions` 取），不在这里重新读取声明文件。
-#[cfg(feature = "http")]
 pub fn manifest_view_with_agent_extensions(
     paths: &Paths,
     id: &str,
@@ -158,7 +156,6 @@ pub fn manifest_view_with_agent_extensions(
     Some(build_manifest_view(id, &manifest, agent_extensions))
 }
 
-#[cfg(feature = "http")]
 fn build_manifest_view(
     id: &str,
     manifest: &crate::manage::model::manifest::Manifest,
