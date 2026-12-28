@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted（2026-12-29；修复 `v0.2.19` release 的 ARM lean 构建与 `features` 矩阵）。
+Accepted（2026-12-29；修复 `v0.2.19` release 的 ARM lean 构建与 `features` 矩阵；实施票 [#1182](https://github.com/webxxxxx/plugin-manager/issues/1182)）。
 
 ## Context
 
@@ -22,6 +22,12 @@ Accepted（2026-12-29；修复 `v0.2.19` release 的 ARM lean 构建与 `feature
 3. `src/manage/model/layout.rs` 去掉 `manifest_view_with_agent_extensions` 与 `build_manifest_view` 的 `#[cfg(feature = "http")]`：`plugin_manifest` 是控制通道/MCP 的常驻能力，不依赖 HTTP。`face/api.rs` 的 HTTP 路由继续复用同一视图函数。
 4. 不改任何运行期行为、权限清单、协议或数据格式；不新增 feature 或兼容分支。
 
+## 取舍
+
+- **按调用方收口，而不是把 `permissions.rs` 整个模块挂到 `flow`。** 该模块的 `allowed_for`、`svcd_tool_allowed`、审计与本地安装判定还被无 `flow` 构建的桥调用；只把真正依赖 `crate::flow` 的两个 bindings 检查及其测试收到 `flow` 下，避免权限模块在 lean 构建里整体消失。
+- **`plugin_manifest` 不依赖 `http`。** `svcd.plugin_manifest` 是控制通道/MCP 的常驻管理工具，flow-only 构建也需要；因此放开 `manifest_view_with_agent_extensions` / `build_manifest_view` 的 `http` 门，而不是把调用方 `daemon/plugins.rs` 收进 `http`。代价是 lean 构建也带上这段只读 manifest 视图代码，但它没有 HTTP/TLS 依赖。
+- **`scoped_bridge_name` / `ui_scope` 保持 `http` 门。** 它们只被 HTTP 页面/路由使用，不随 `parse_ui_scope` 一起放开。
+
 ## Consequences
 
 - `--no-default-features --features http`（release 的 ARM lean 行）、`--no-default-features` 与 `--no-default-features --features flow` 均能编译；默认构建行为不变。
@@ -32,5 +38,6 @@ Accepted（2026-12-29；修复 `v0.2.19` release 的 ARM lean 构建与 `feature
 
 - `node tools/check.mjs features`：四行（Windows 加 `gui`）全部通过。
 - `cargo check --no-default-features --bin svcd` 与 release 对应的 `cargo check --no-default-features --features http --bin svcd`。
-- 受影响单测：`permissions::tests`、`manage::model::layout::tests`、`daemon::job_api::tests` 在默认构建下全绿；默认构建的 `cargo check --all-targets` 通过（无新增错误）。
+- 受影响单测：`permissions::tests`（10）、`manage::model::layout::tests`（13）、`daemon::job_api::tests`（3）在默认构建下全绿；默认构建的 `cargo check --all-targets` 通过（无新增错误）。
+- Linux 侧：WSL Debian 下 `cargo check --no-default-features --features http --bin svcd`、`--features flow` 与 `--no-default-features` 均通过；默认 `linux-check` 通过。
 - 不声称修复既有无关红项：`Clippy`（`install_plugin.rs` 的大 Err 变体）、`mem-level` 单测、`guardrails`（arch-map 缺 17 文件映射与 2 条 seam）、`size`（x86_64 musl 6.15 MB 超 2.45 MB 预算）、`perf` / `compat`（fixture 服务未注册）。
