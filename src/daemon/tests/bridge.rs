@@ -169,7 +169,7 @@ fn host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts() {
         "agent",
         "svcd",
         "events_subscribe",
-        json!({"topics": ["service.state_changed"]}),
+        json!({"topics": ["service.unknown_changed"]}),
     );
     daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);
@@ -189,7 +189,7 @@ fn host_event_subscriptions_are_validated_and_pruned_when_plugin_restarts() {
         "agent",
         "svcd",
         "events_subscribe",
-        json!({"topics": ["service.config_changed", "service.flow_run_changed", "service.flow_run_progress"]}),
+        json!({"topics": ["service.config_changed", "service.state_changed", "service.flow_run_changed", "service.flow_run_progress"]}),
     );
     daemon.handle_bridge(&clock(), request);
     let reply = frame(&rx);

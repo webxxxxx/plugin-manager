@@ -120,10 +120,28 @@ impl Daemon {
                 }
             }
             control::Command::Enable { service } => {
-                status_response(id, -32005, self.host.set_enabled(&service, true, clock))
+                let result = self.host.set_enabled(&service, true, clock);
+                if result.is_ok() {
+                    if let Err(error) = self
+                        .host_events
+                        .publish_service_state_changed(&service, true)
+                    {
+                        warn!("cannot publish service.state_changed for {service}: {error:?}");
+                    }
+                }
+                status_response(id, -32005, result)
             }
             control::Command::Disable { service } => {
-                status_response(id, -32005, self.host.set_enabled(&service, false, clock))
+                let result = self.host.set_enabled(&service, false, clock);
+                if result.is_ok() {
+                    if let Err(error) = self
+                        .host_events
+                        .publish_service_state_changed(&service, false)
+                    {
+                        warn!("cannot publish service.state_changed for {service}: {error:?}");
+                    }
+                }
+                status_response(id, -32005, result)
             }
             #[cfg(feature = "flow")]
             control::Command::FlowV4(command) => match self.flow_command(*command, principal) {

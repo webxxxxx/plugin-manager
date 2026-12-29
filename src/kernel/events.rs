@@ -22,6 +22,8 @@ pub const HOST_EVENT_PAYLOAD_MAX_BYTES: usize = 16 * 1024;
 
 /// 第一版唯一发布的宿主事件：某个受管服务的配置写成功。
 pub const SERVICE_CONFIG_CHANGED: &str = "service.config_changed";
+/// 某个受管服务的启用状态发生变化（enable/disable 成功）。
+pub const SERVICE_STATE_CHANGED: &str = "service.state_changed";
 /// flow run 进入终态或 `paused(interrupted)` 时的宿主状态失效提示。
 pub const SERVICE_FLOW_RUN_CHANGED: &str = "service.flow_run_changed";
 /// flow run 步骤可见投影变化时的进度失效提示。
@@ -46,6 +48,7 @@ pub fn plugin_topic_namespaced(topic: &str) -> bool {
 /// 插件桥允许订阅的 topic 白名单：宿主配置/flow 状态事件 + 插件命名空间事件。
 pub fn plugin_topic_allowed(topic: &str) -> bool {
     topic == SERVICE_CONFIG_CHANGED
+        || topic == SERVICE_STATE_CHANGED
         || topic == SERVICE_FLOW_RUN_CHANGED
         || topic == SERVICE_FLOW_RUN_PROGRESS
         || plugin_topic_namespaced(topic)
@@ -203,6 +206,18 @@ impl HostEventBus {
         self.publish(SERVICE_CONFIG_CHANGED, json!({ "service": service }))
     }
 
+    /// 发布插件启用状态变化事件；只作失效提示，订阅方需回读权威状态。
+    pub fn publish_service_state_changed(
+        &self,
+        service: &str,
+        enabled: bool,
+    ) -> Result<u64, PublishError> {
+        self.publish(
+            SERVICE_STATE_CHANGED,
+            json!({ "service": service, "enabled": enabled }),
+        )
+    }
+
     /// 登记一个实时订阅；返回当前游标，不补发历史事件。
     pub fn subscribe(&self, topics: &[String]) -> Result<HostSubscription, SubscribeError> {
         let mut set = BTreeSet::new();
@@ -340,9 +355,10 @@ mod tests {
     #[test]
     fn only_known_topics_are_open_to_plugin_subscriptions() {
         assert!(plugin_topic_allowed(SERVICE_CONFIG_CHANGED));
+        assert!(plugin_topic_allowed(SERVICE_STATE_CHANGED));
         assert!(plugin_topic_allowed(SERVICE_FLOW_RUN_CHANGED));
         assert!(plugin_topic_allowed(SERVICE_FLOW_RUN_PROGRESS));
-        assert!(!plugin_topic_allowed("service.state_changed"));
+        assert!(!plugin_topic_allowed("service.unknown_changed"));
         assert!(plugin_topic_allowed("agent.approval.requested"));
         assert!(!plugin_topic_allowed("not a topic"));
         assert!(plugin_topic_publishable(
@@ -354,5 +370,23 @@ mod tests {
             "webxui.approval.requested"
         ));
         assert!(!plugin_topic_publishable("agent", "service.config_changed"));
+    }
+
+    #[test]
+    fn state_changed_publishes_service_and_enabled() {
+        let bus = HostEventBus::new();
+        let subscription = bus
+            .subscribe(&[SERVICE_STATE_CHANGED.to_string()])
+            .expect("subscribe");
+        bus.publish_service_state_changed("anydoc", false)
+            .expect("publish");
+        match bus.poll(subscription.id) {
+            Polled::Events(events) => {
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].topic, SERVICE_STATE_CHANGED);
+                assert_eq!(events[0].payload, json!({"service": "anydoc", "enabled": false}));
+            }
+            other => panic!("expected event, got {other:?}"),
+        }
     }
 }
