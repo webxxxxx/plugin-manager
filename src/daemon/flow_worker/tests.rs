@@ -851,7 +851,7 @@ fn needs_input_finish_persists_a_pending_request_group() {
 }
 
 #[test]
-fn worker_finish_only_accepts_question_or_approval_groups_with_needs_input() {
+fn worker_finish_only_accepts_question_approval_or_gate_groups_with_needs_input() {
     let dir = TempDir::new();
     let store = store(&dir);
     seed(&store, "run-1", "worker-a", "impl");
@@ -907,6 +907,62 @@ fn worker_finish_only_accepts_question_or_approval_groups_with_needs_input() {
     let work = replay_work(&store, "run-1").expect("work");
     assert_eq!(work.request_groups.len(), 0);
     assert_eq!(work.attempts["att-run-1-1"].state, AttemptState::Leased);
+}
+
+#[test]
+fn needs_input_finish_persists_a_gate_request_group() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed(&store, "run-1", "worker-a", "impl");
+    let mut runtime = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut runtime, "worker-a", Some(1));
+    let grants = claim(&mut runtime, "worker-a", &session, "claim-1", 1_000);
+    runtime
+        .command(
+            &principal("worker-a"),
+            "worker.finish",
+            &json!({
+                "session_id": session,
+                "attempt_id": grants[0]["attempt_id"],
+                "lease_id": grants[0]["lease_id"],
+                "fence": grants[0]["fence"],
+                "status": "needs_input",
+                "request_group": {
+                    "id": "gate-group-1",
+                    "kind": "gate",
+                    "requests": [{
+                        "id": "gate-1",
+                        "kind": "gate",
+                        "title": "G1 需求与规格确认",
+                        "schema": {
+                            "type": "object",
+                            "required": ["decision"],
+                            "properties": {
+                                "decision": {"type": "string", "enum": ["approve", "rework"]},
+                                "feedback": {"type": "string"}
+                            }
+                        }
+                    }]
+                }
+            }),
+            1_000,
+        )
+        .expect("gate needs_input");
+    let view = replay_work(&store, "run-1").expect("work view");
+    assert_eq!(view.work_units["wu-run-1"].state, WorkUnitState::Waiting);
+    assert_eq!(view.attempts["att-run-1-1"].state, AttemptState::NeedsInput);
+    assert_eq!(
+        view.request_groups["gate-group-1"].state,
+        crate::flow::work::RequestGroupState::Open
+    );
+    assert_eq!(
+        view.requests["gate-1"].kind,
+        crate::flow::work::RequestKind::Gate
+    );
+    assert_eq!(
+        view.requests["gate-1"].state,
+        crate::flow::work::RequestState::Pending
+    );
 }
 
 #[test]
