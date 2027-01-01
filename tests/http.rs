@@ -3,6 +3,9 @@
 #[path = "http/checks.rs"]
 mod checks;
 #[cfg(feature = "flow")]
+#[path = "http/durable_activity.rs"]
+mod durable_activity;
+#[cfg(feature = "flow")]
 #[path = "http/editor_contract.rs"]
 mod editor_contract;
 #[path = "http/fixtures.rs"]

@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
@@ -1024,4 +1025,145 @@ fn restart_after_a_committed_finish_settles_the_node_once() {
             .count(),
         1
     );
+}
+
+#[test]
+fn claim_refuses_a_provider_contract_version_mismatch() {
+    let mut harness = harness();
+    let run = start_parked(&mut harness, "version-gate", "worker-a", None);
+    let unit = unit_id(&harness, &run);
+    let session = register(&mut harness.runtime, "worker-a");
+    harness
+        .runtime
+        .observe_provider_version("worker-a", Some("2.0.0".into()));
+    assert!(claim_at(
+        &mut harness.runtime,
+        "worker-a",
+        &session,
+        "claim-wrong-version",
+        1_001
+    )["grants"]
+        .as_array()
+        .expect("grants")
+        .is_empty());
+    let work = replay_work(&harness.runtime.journal, &run).expect("work");
+    assert_eq!(work.attempts.len(), 1);
+    assert_eq!(
+        work.latest_attempt(&unit).unwrap().state,
+        AttemptState::Queued,
+        "版本不匹配时保留排队，不切换 provider"
+    );
+    harness.runtime.observe_provider_version("worker-a", None);
+    assert!(claim_at(
+        &mut harness.runtime,
+        "worker-a",
+        &session,
+        "claim-missing-provider",
+        1_001
+    )["grants"]
+        .as_array()
+        .expect("grants")
+        .is_empty());
+    harness
+        .runtime
+        .observe_provider_version("worker-a", Some("1.0.0".into()));
+    let grant = claim_one(
+        &mut harness.runtime,
+        "worker-a",
+        &session,
+        "claim-matching-version",
+        1_001,
+    );
+    assert_eq!(grant["attempt_id"], work.latest_attempt(&unit).unwrap().id);
+}
+
+#[test]
+fn four_concurrent_activity_runs_share_provider_slots_and_release_them() {
+    let mut harness = Harness::with_settings(Settings {
+        flow_worker_slots: Some(BTreeMap::from([("worker-a".to_string(), 2)])),
+        ..Settings::default()
+    });
+    harness
+        .host
+        .registry
+        .insert(provider("worker-a", "echo", "1.0.0"))
+        .expect("read provider");
+    let runs: Vec<String> = (0..4)
+        .map(|index| {
+            start_parked(
+                &mut harness,
+                &format!("concurrent-{index}"),
+                "worker-a",
+                None,
+            )
+        })
+        .collect();
+    let session = register(&mut harness.runtime, "worker-a");
+    let first = claim_at(&mut harness.runtime, "worker-a", &session, "claim-1", 1_001);
+    let first_grants = first["grants"].as_array().expect("grants");
+    assert_eq!(first_grants.len(), 2, "provider 槽位限制为 2");
+    finish_ok(
+        &mut harness.runtime,
+        "worker-a",
+        &session,
+        &first_grants[0],
+        "completed",
+        Some(json!({"slot": 1})),
+        None,
+        None,
+        1_002,
+    );
+    let second = claim_at(&mut harness.runtime, "worker-a", &session, "claim-2", 1_003);
+    let second_grants = second["grants"].as_array().expect("grants");
+    assert_eq!(second_grants.len(), 1, "释放一个槽后只补发一个 Attempt");
+    let mut remaining: Vec<Value> = first_grants[1..].to_vec();
+    remaining.extend(second_grants.iter().cloned());
+    for grant in &remaining {
+        finish_ok(
+            &mut harness.runtime,
+            "worker-a",
+            &session,
+            grant,
+            "completed",
+            Some(json!({"slot": 2})),
+            None,
+            None,
+            1_004,
+        );
+    }
+    let third = claim_at(&mut harness.runtime, "worker-a", &session, "claim-3", 1_005);
+    let third_grants = third["grants"].as_array().expect("grants");
+    assert_eq!(third_grants.len(), 1);
+    finish_ok(
+        &mut harness.runtime,
+        "worker-a",
+        &session,
+        &third_grants[0],
+        "completed",
+        Some(json!({"slot": 3})),
+        None,
+        None,
+        1_006,
+    );
+    assert!(
+        claim_at(&mut harness.runtime, "worker-a", &session, "claim-4", 1_007)["grants"]
+            .as_array()
+            .expect("grants")
+            .is_empty()
+    );
+    for run in &runs {
+        let done = harness.terminal(run);
+        assert_eq!(done.status, RunStatus::Succeeded);
+        let events = harness.runtime.journal.read(run).expect("journal").events;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    &event.kind,
+                    EventKind::NodeSucceeded(node) if node.node == "act"
+                ))
+                .count(),
+            1
+        );
+    }
 }

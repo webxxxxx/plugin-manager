@@ -146,6 +146,15 @@ allowlist 配置；能调什么由「你是谁」决定。
   `svcd.*` 管理工具只对 `agent` 插件开放，其它插件调用回 `-32601`（`job_*` 仍对所有
   插件开放）。管理调用走与控制通道相同的分发，调用方 owner 仍是
   `JobOwner::Plugin(plugin)`；经桥提交的作业 owner 也是插件，插件只能看和操作自己的作业。
+   **保留服务 `flow`**：`service:"flow"` 不查目标服务或能力契约，直接进入 durable
+   activity 控制面——`worker.register/claim/heartbeat/finish`（完整方法名
+   `flow.worker.*`）与 `requests.list/get/answer`（`flow.requests.*`）。provider 必须等于
+   调用插件 id（`register`）；Worker 插件只能查询/回答自己 provider 的 WorkUnit，
+   `recovery` 组只能由 operator 经控制通道裁决。session 只在启动代次内有效，daemon 重启
+   全部失效；claim 只能领取 `binding.version` 与当前注册 provider 契约版本匹配的
+   Attempt（不匹配保留排队，不切换 provider），finish 只接受匹配的 session/lease/fence，
+   相同 fence/payload 幂等。`flow` 不注册到服务表、管理工具或 flow target 目录，也不是
+   插件页面/HTTP 可调用的服务。
   插件页面经 `/plugin-ui/{id}/{token}/rpc` 的显式 `jobs.*` 方法提交的作业 owner 是
   页面作用域 `JobOwner::Ui(scope)`（ADR-0072），与插件进程作业互不可见；页面桥不改变
   `tools/call` 契约。

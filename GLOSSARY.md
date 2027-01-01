@@ -320,7 +320,7 @@ _Avoid_: 轮次号、上下文快照
 _Avoid_: 父暂停复制、子 run 代理
 
 **worker 释放（Worker release）**:
-部署层可以杀掉执行 run 的进程、按需再唤起一个新的。释放判定在 `flow::worker::release`：终态与暂停（含 `interrupted`）安全，`running` / `queued` 不安全——在飞调用的裁决属于恢复策略（ADR-0061 的 effect/idempotent 分流），释放不替它裁决，也不静默丢。唤起不新增状态机：打开 journal、从暂停或未决处继续，就是 daemon 重启的同一条恢复路径。平台侧只通过 `WorkerHost` 注入；单机部署用 `flow::worker::Standalone`，断网、无账号也能释放与唤起，本仓库不含平台代理与空闲计时器。单实现 seam 的例外说明见 [ADR-0064](docs/adr/0064-worker-release-wake-seam.md)。
+部署层可以杀掉执行 run 的进程、按需再唤起一个新的。释放判定在 `flow::worker::release`：终态与暂停（含 `interrupted`）安全，`parked` 也安全（图线程已退出，WorkUnit/Attempt/pending Request 都在 journal；活跃 Attempt 的 lease 在进程重启后按 `attempt.lease_lost` + 重试/recovery 策略处理，不会静默丢失或重跑非幂等写），`running` / `queued` 不安全——在飞调用的裁决属于恢复策略（ADR-0061 的 effect/idempotent 分流），释放不替它裁决，也不静默丢。唤起不新增状态机：打开 journal、从暂停或未决处继续，就是 daemon 重启的同一条恢复路径。平台侧只通过 `WorkerHost` 注入；单机部署用 `flow::worker::Standalone`，断网、无账号也能释放与唤起，本仓库不含平台代理与空闲计时器。单实现 seam 的例外说明见 [ADR-0064](docs/adr/0064-worker-release-wake-seam.md)。
 _Avoid_: 关闭、重启（那是进程生命周期）、空闲调度（seam 不做调度）
 
 **根 run（Root run）**:
@@ -544,28 +544,40 @@ _Avoid_: 把能力值叫成回复信封 / payload
 _Avoid_: 工作流、pipeline（英文可用 workflow）；复合服务（v1 的模型，已删除）
 
 **节点（Node）**:
-flow 图里的一项，`kind` 有 `task`（`uses` 调用）、`value`（只求值 `out`）、`region`（对数组/区域跑子图，含 loop）、`subflow`（跑另一条 flow）、`recursion`（受 `contract.recursion` 约束的自调用）、`human`（人工表单/闸门）、`wait`（等信号/超时）与 `opaque`（编辑器保留未知节点）。节点公共字段是 `id` / `join` / `on_error` / `extensions`；`task` 另有 `in`/`out`/`policy`（timeout/retry/cache/gate/stream）。
+flow 图里的一项，`kind` 有 `task`（`uses` 调用）、`value`（只求值 `out`）、`region`（对数组/区域跑子图，含 loop）、`subflow`（跑另一条 flow）、`recursion`（受 `contract.recursion` 约束的自调用）、`human`（人工表单/闸门）、`wait`（等信号/超时）、`opaque`（编辑器保留未知节点）与 `activity`（durable activity，首期只允许根 run 顶层平铺图；见 ADR-0083）。节点公共字段是 `id` / `join` / `on_error` / `extensions`；`task` 另有 `in`/`out`/`policy`（timeout/retry/cache/gate/stream），`activity` 同样有 `uses`/`in`/`out`/`policy`（首期只支持 `timeout_secs` 与 `retry`）。
 _Avoid_: 步骤、step（v1 的名字）、任务（`task` 只是其中一种 kind）
 
 **WorkUnit（工作单元）**:
-flow 中持久化的逻辑工作单元，构成 WorkUnit 树：一次 flow run 是根 WorkUnit，run 的节点或子流程对应子 WorkUnit。WorkUnit 创建时固定 Revision，状态只由 flow 修改。
+flow 中持久化的逻辑工作单元，构成 WorkUnit 树：一次 flow run 是根 WorkUnit，run 的节点或子流程对应子 WorkUnit；首期 durable activity 的节点实例是子 WorkUnit。WorkUnit 创建时固定 Revision、provider 版本、effect/idempotent、输入与 worker_context、retry/timeout 预算，状态只由 flow 修改：`queued` / `running` / `waiting` / `completed` / `failed` / `cancelled`。work 事件与 WorkView 和 run 共用同一份 journal。
 _Avoid_: execution、job、把 `kind: task` 节点直接当成本词条所指的 WorkUnit
 
 **Attempt（尝试）**:
-Worker 对 WorkUnit 的一次有界执行，可结束为 `completed` / `needs_input` / `failed` / `cancelled`。等待 Request 时 Attempt 已结束并释放 Worker；用户回答后由新的 Attempt 继续同一 WorkUnit。Agent 的一次 turn 是一次 Attempt。
+Worker 对 WorkUnit 的一次有界执行，状态 `queued → leased → completed / needs_input / failed / cancelled`，cause 有 `initial` / `retry` / `answer` / `recovery`；每次租约带 session/lease/fence，`lease_lost` 是 failed 的错误类别。等待 Request 时 Attempt 已结束并释放 Worker；用户回答后、自动重试或恢复重试都创建新的 Attempt（新的 fence）继续同一 WorkUnit。Agent 的一次 turn 是一次 Attempt。
 _Avoid_: 重试次数、执行记录、把 Agent session 当 Attempt
 
 **Request（等待请求）**:
-flow 中持久化的单个等待项；WorkUnit 等待人工输入时创建 RequestGroup，组内包含一个或多个 Request，kind 包括 `question`、`approval`、`gate`、`recovery`。Request 带稳定 id、schema、状态与回答；pending Request 是流程待办的唯一事实源。
+flow 中持久化的单个等待项；WorkUnit 等待人工输入时创建 RequestGroup，组内包含一个或多个 Request，kind 包括 `question`、`approval`、`gate`、`recovery`。Request 带稳定 id、schema、状态与回答；pending Request 是流程待办的唯一事实源。`recovery` 由 flow 在非幂等失败、租约丢失或活动超时时创建，只能由 operator 通过 `flow.requests.answer` 裁决 `retry` / `fail` / `mark_success`（显式 output）/ `cancel`。
 _Avoid_: wait_id、WebXUI Decision、Agent pending interaction、待办记录
 
 **RequestGroup（请求组）**:
 一次原子提交对应的一组 Request；组内一次校验、一次提交、一起解决。WorkUnit 等待整组完成，提交后 flow 恢复其执行。
 _Avoid_: 待办列表、表单副本
 
+**WorkView（工作视图）**:
+与 `RunView` 并列、由同一 run journal 投影的工作台账：WorkUnit、Attempt、RequestGroup、Request 与 creation_index。含 work 事件的 run snapshot 写 `{run, work}`（否则 compaction 会丢未终态工作）；`RunView`/控制帧只保留引用与有界摘要，不把完整 WorkView 塞进 1 MiB 列表帧。它是派生态，不是第二套权威存储；重启、Request 查询/回答与恢复都从 journal 重建。
+_Avoid_: 第二份工作数据库、把 WorkView 当控制帧载荷
+
 **Worker（执行 worker）**:
 从 flow 领取 Attempt、执行 WorkUnit 的工作、上报结构化结果的执行者；Agent worker 执行 Agent turn，WebXUI 提供领域动作 worker。Worker 不拥有 WorkUnit 状态。
 _Avoid_: worker 释放、后台任务、进程释放/唤起钩子
+
+**Worker 控制面（`flow.worker.*`）**:
+Worker 经 `svcd.call` 的保留服务 `flow` 调用 `worker.register/claim/heartbeat/finish`（完整方法名 `flow.worker.*`）；它不注册为服务表、管理工具或 flow target 目录，按插件 principal 授权且 provider 必须等于插件 id。session 是启动代次内的临时会话，daemon 重启全部失效；`claim` 按 provider 槽（`flow_worker_slots`，默认 4）和 `WorkUnit.binding.version` 与当前 provider 契约版本的匹配授予 lease/fence（不匹配保留排队，不切换 provider）；`heartbeat` 本身只延长内存租约并返回 `cancel_requested`，不写 journal，但调用前会先结算已过期租约/超时（结算才写 `attempt.lease_lost` / `attempt.finished` 与重试/恢复事件）；`finish` 只有 session/lease/fence 匹配才在回复前原子写 `attempt.finished`（`needs_input` 可带 question/approval RequestGroup），相同 fence/payload 重复 finish 幂等。Worker 只上报结果，不拥有 WorkUnit 状态。
+_Avoid_: 把 Worker 控制面注册成 `svcd.*` 工具、把进程释放/唤起 seam 当作 Worker 协议
+
+**Request API（`flow.requests.*`）**:
+`flow.requests.list` / `get` / `answer` 是全局查询与回答入口：operator 走控制通道（HTTP/CLI/MCP/WebXUI 入口留后续票），Worker 插件经保留服务 `flow` 只能查询/回答自己 provider 的 WorkUnit；`recovery` 组只能由 operator 裁决。索引由 work-bearing journal 重建，不落第二套持久状态；`answer` 以 `submission_id` 幂等、整组一次校验/一次 commit，迟到与不一致答案拒绝。
+_Avoid_: 用 `wait_id` 表达新 Request、把 Request 查询做成独立数据库
 
 **托管 Agent 会话（Managed Agent session）**:
 由某个 Agent WorkUnit 独占、只用于该 WorkUnit 的后台 Agent 会话；跨该 WorkUnit 的多个 Attempt 复用，从不切换用户的 active 会话，终态后保留 transcript。
@@ -616,12 +628,16 @@ _Avoid_: 绑定（binding 是 `uses` → provider 的解析）、模板
 _Avoid_: 模板、绑定
 
 **运行（Run）**:
-一条 flow 的一次执行，身份是 `run_id`；状态 queued → running → paused（gate / wait_input / wait / interrupted / manual / journal_limit）→ succeeded / failed / cancelled。暂停原因决定恢复入口：gate 用 `flow.runs.approve`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`。run 的权威状态在 journal 里，控制面投影出 `RunView`。
+一条 flow 的一次执行，身份是 `run_id`；状态 queued → running → paused（gate / wait_input / wait / interrupted / manual / journal_limit）→ succeeded / failed / cancelled，含 durable activity 的 run 还会进入非终态 `parked`（图线程已退出，等 Worker/Request，不占 `flow_max_runs`，没有 `pause_reason`/`wait_id`）。暂停原因决定恢复入口：gate 用 `flow.runs.approve`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`。run 的权威状态在 journal 里，控制面投影出 `RunView`；durable work 由同一 journal 的 `WorkView` 投影，`flow.worker.*`/`flow.requests.*` 驱动其状态迁移。
 _Avoid_: 任务、job、实例
 
 **运行记录（Run record）**:
 控制面从 journal 投影出的 `RunView`：run 状态、暂停原因/节点、`bindings`、节点状态与输出、错误与时间。`GET /api/v1/runs` 返回列表，`GET /api/v1/runs/{id}` 返回单条；删除/清空运行数据删的是 journal、起跑文档快照与 blob，不是另一份记录文件。
 _Avoid_: 日志（`flows.log` 是审计线）、checkpoint
+
+**停泊（Parked）**:
+`RunStatus::Parked`：含 activity 节点的根 run 在等待 Worker 或 pending Request 时的非终态。引擎写 `run.parked` 后图线程退出，run 不占 `flow_max_runs` 并发名额；它没有 `pause_reason` / `wait_id`，不与旧 `paused(interrupted)` 恢复路径混用。自动重试/超时/租约丢失/recovery、取消与重启语义见 [docs/flow-semantics.md](docs/flow-semantics.md) §4.2 与 ADR-0083。
+_Avoid_: 把 parked 当 paused、旧 `wait_id` 等待或终态
 
 **触发器（Trigger）**:
 `interface.triggers` 里一条调度规则，两种 `kind`：`schedule`（`cron` 是 6 段「秒 分 时 日 月 周」，`tz` 只接受固定偏移 `+HH:MM` / `-HH:MM`，缺省 UTC）与 `interval`（`every_secs` 取 1..=604800，不声明 `tz` / `cron`，按触发时刻起算一个完整周期）。daemon 每 30 秒或定义变更后重扫，到点起 run；触发没有调用方，所以每条 `uses` 必须恰好有一个 provider 声明该能力且契约主版本匹配，否则拒绝本次触发；停机期间错过的不补跑。cron 解析器是系统级能力（`platform::cron`）。见 [ADR-0065](docs/adr/0065-flow-control-plane-runtime.md)。

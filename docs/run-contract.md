@@ -98,9 +98,11 @@
 - `POST /api/v1/runs/{id}/continue`：只对 `paused(manual)`（以及 `paused(journal_limit)`
   的 compact 兼容路径）有意义；写 `run.resumed` 从暂停边界继续，已成功节点走 seed
   不重跑。
-- `POST /api/v1/runs/{id}/cancel`：任何非终态 run 落 `cancelled`；未结算的 `started`
-  节点在投影里标 `cancelled`；当前暂停令牌进入 `closed_waits`。暂停在子 flow 里时
-  先级联取消子 run，再取消父 run；取消后父子都是终态。
+- `POST /api/v1/runs/{id}/cancel`：任何非终态 run（含 `parked`）落 `cancelled`；未结算的
+  `started` 节点在投影里标 `cancelled`；当前暂停令牌进入 `closed_waits`。parked 的取消
+  幂等且会关闭 pending RequestGroup、取消排队 Attempt、让活跃 Attempt 在 heartbeat 收到
+  `cancel_requested`（见 §8）。重复取消已取消的 run 返回 202 且不写新事件。暂停在子 flow
+  里时先级联取消子 run，再取消父 run；取消后父子都是终态。
 - 视图字段：`pause_reason` 明确区分 `manual`、`wait_input`、`wait`、`gate`、
   `interrupted`、`journal_limit`；`child_run` / `child_wait_id` 只在父 run 暂停在
   子 run 上时出现（父 `wait_id` 是 `<child_run>#<child_wait_id>`）。`closed_waits`
@@ -161,3 +163,33 @@
 
 `tests/http/run_fixtures.rs` 对每个夹具起真实 daemon 重放 `flows`/`start`/`steps`，
 断言事件、视图与夹具逐字段一致，并验证 `replay` 的 SSE 行为。
+
+## 8. durable activity 的 run 契约（ADR-0083）
+
+- 节点 `kind: "activity"` 使用 `uses` / `in` / `out` / `policy`（`timeout_secs` 与 `retry`
+  两种策略）。首期只支持根 run 顶层平铺图：activity 在 region body 中加载期拒绝，在
+  subflow/recursion 的子 run 中运行期以 `activity_nested_unsupported` 失败。旧八种节点与
+  不含 activity 的 run 不产生 work 事件、永不进入 `parked`，行为与旧版本一致；新旧 flow
+  定义可在同一宿主并存。
+- 含 activity 的根 run 在等待 Worker/Request 时进入非终态 `parked`：`pause_reason` /
+  `wait_id` 为空，activity 节点保持 `started`，图线程退出且不占 `flow_max_runs`。Worker
+  槽由 `flow_worker_slots` 按 provider 单独限制。`RunView` 仍是 run 的控制面投影；
+  `WorkView` 与 `RunView` 从同一 journal 重建，含 work 的 snapshot 写 `{run, work}`，不把
+  完整 WorkView 放进列表帧。
+- Worker 通过 `svcd.call` 的保留服务 `flow` 调用 `worker.register` / `worker.claim` /
+  `worker.heartbeat` / `worker.finish`；它不注册成服务、管理工具或 flow target，按插件
+  principal 授权（provider 必须等于插件 id）。session 是启动代次内的临时会话，daemon
+  重启全部失效；claim 只授予 `binding.version` 与当前注册 provider 契约版本匹配的
+  Attempt（不匹配保留排队，不切换 provider），每次 grant 递增 fence；相同 fence/payload
+  重复 finish 幂等，`needs_input` 可原子携带一个 question/approval RequestGroup。
+- `flow.requests.list` / `get` / `answer` 是全局待办入口：operator 走控制通道，Worker
+  插件经保留服务 `flow` 只能查询/回答自己 provider 的 WorkUnit；`recovery` 组只能由
+  operator 裁决。索引由 work-bearing journal 重建（无第二套存储）；answer 以
+  `submission_id` 幂等、整组一次校验/一次 commit，迟到/不一致答案拒绝。HTTP/CLI/MCP/
+  WebXUI 的 Request 管理入口不在本切片。
+- 恢复语义：只读/幂等失败（含 lease 丢失、worker 崩溃导致的租约过期、活动 `timeout_secs`
+  到期与 Request 到期）在固定预算内自动重试并继承失败 Attempt 的输入/上下文快照；非幂等
+  写的失败/lease 丢失/超时不自动重跑，而是打开 `recovery` RequestGroup（retry / fail /
+  mark_success（显式 output，可 null）/ cancel）。取消后迟到的结果与答案不复活
+  WorkUnit/run；daemon 重启对未结算 lease 记录一次 `attempt.lease_lost` 并按同一策略处理。
+  完整语义与限制见 [flow-semantics.md](flow-semantics.md) §4.2。
