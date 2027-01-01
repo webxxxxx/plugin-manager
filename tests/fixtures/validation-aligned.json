@@ -406,5 +406,93 @@
       }
     },
     "expect": ["flow.edge.when @/graph/edges/when"]
+  },
+  {
+    "name": "valid-activity",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-valid-activity",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "ask",
+            "kind": "activity",
+            "uses": "agent.turn@1",
+            "in": {},
+            "policy": {
+              "timeout_secs": 30,
+              "retry": { "attempts": 2, "backoff_ms": 100 }
+            }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": []
+  },
+  {
+    "name": "activity-inside-region",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-activity-region",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          { "id": "v", "kind": "value", "out": {} },
+          {
+            "id": "r",
+            "kind": "region",
+            "mode": "sequence",
+            "body": {
+              "nodes": [
+                { "id": "ask", "kind": "activity", "uses": "agent.turn@1" }
+              ],
+              "edges": []
+            }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": ["flow.activity.region @/graph/nodes/r/body"]
+  },
+  {
+    "name": "activity-policy-rejections",
+    "doc": {
+      "ir": "flow/2.0",
+      "id": "aligned-activity-policy",
+      "version": "1.0.0",
+      "contract": {},
+      "interface": {},
+      "graph": {
+        "nodes": [
+          {
+            "id": "ask",
+            "kind": "activity",
+            "uses": "agent.turn@1",
+            "policy": {
+              "timeout_secs": 0,
+              "retry": { "attempts": 0 },
+              "cache": {},
+              "gate": true,
+              "stream": { "mode": "collect" }
+            }
+          }
+        ],
+        "edges": []
+      }
+    },
+    "expect": [
+      "flow.activity.policy @/graph/nodes/ask/policy/cache",
+      "flow.activity.policy @/graph/nodes/ask/policy/gate",
+      "flow.activity.policy @/graph/nodes/ask/policy/stream",
+      "flow.activity.policy @/graph/nodes/ask/policy/timeout_secs",
+      "flow.activity.policy @/graph/nodes/ask/policy/retry/attempts"
+    ]
   }
 ]

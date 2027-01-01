@@ -42,10 +42,10 @@ let RUN_STREAM = null;
 let FLOW_EVENTS_LIVE = false;
 const FLOW_RUN_LIMIT = 200;
 const RUN_STREAM_BACKOFF = [1000, 2000, 5000];
-const RUN_TAG = { queued:'warn', running:'info', paused:'warn', succeeded:'on', failed:'bad', cancelled:'off' };
+const RUN_TAG = { queued:'warn', running:'info', parked:'warn', paused:'warn', succeeded:'on', failed:'bad', cancelled:'off' };
 const NODE_TAG = { started:'info', succeeded:'on', failed:'bad', skipped:'off', pending:'warn', cancelled:'off', idle:'off' };
 const RUN_STATE_TEXT = {
-  queued: '排队中', running: '运行中', paused: '暂停', succeeded: '成功', failed: '失败', cancelled: '已取消'
+  queued: '排队中', running: '运行中', parked: '等待 Worker/请求', paused: '暂停', succeeded: '成功', failed: '失败', cancelled: '已取消'
 };
 const NODE_STATE_TEXT = {
   started: '运行中', succeeded: '成功', failed: '失败', skipped: '跳过', pending: '待重试', cancelled: '已取消', idle: '未执行'
@@ -1949,7 +1949,7 @@ function renderRunGraphActions(state) {
   const cancelBtn = document.getElementById('frgCancelBtn');
   const deleteBtn = document.getElementById('frgDeleteBtn');
   if (pauseBtn) pauseBtn.hidden = !(run && run.status === 'running');
-  if (cancelBtn) cancelBtn.hidden = !(run && (run.status === 'running' || run.status === 'queued'));
+  if (cancelBtn) cancelBtn.hidden = !(run && (run.status === 'running' || run.status === 'queued' || run.status === 'parked'));
   if (deleteBtn) deleteBtn.hidden = !(run && isTerminalStatus(run.status));
 }
 
@@ -2791,15 +2791,17 @@ function showDialogError(node, message) {
   node.hidden = false;
 }
 
-// 文档里所有 task 的 uses（含 region / recursion 的 body）：bindings 要覆盖
-// 每一条，哪怕本轮执行不到那条分支——绑定是 run 的属性。
+// 文档里所有 task/activity 的 uses（含 region / recursion 的 body）：bindings
+// 要覆盖每一条，哪怕本轮执行不到那条分支——绑定是 run 的属性。
 function usesList(definition) {
   const found = [];
   function walk(graph) {
     const nodes = graph && Array.isArray(graph.nodes) ? graph.nodes : [];
     nodes.forEach(function (node) {
       if (!node || typeof node !== 'object') return;
-      if (node.kind === 'task' && node.uses) found.push(String(node.uses));
+      if ((node.kind === 'task' || node.kind === 'activity') && node.uses) {
+        found.push(String(node.uses));
+      }
       if (node.body && typeof node.body === 'object') walk(node.body);
     });
   }
@@ -3235,7 +3237,7 @@ function runControls(run, definition) {
   if (run.status === 'paused' && run.pause_reason === 'manual') {
     actions.appendChild(button('恢复运行', '', function () { actRun(run.run_id, 'continue'); }));
   }
-  if (run.status === 'running' || run.status === 'queued') {
+  if (run.status === 'running' || run.status === 'queued' || run.status === 'parked') {
     actions.appendChild(button('取消运行', 'danger', function () { cancelRun(run); }));
   }
   if (isTerminalStatus(run.status)) {

@@ -18,6 +18,7 @@
 
   var KIND_LABELS = {
     task: '任务',
+    activity: '持久活动',
     value: '值',
     human: '人工',
     wait: '等待',
@@ -31,6 +32,7 @@
   // 颜色只由状态决定。运行图不共享编辑器状态，所以路径抄一份。
   var NODE_ICONS = {
     task: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',
+    activity: 'M3 12h4l2-5 4 10 2-5h6',
     value: 'M4 6h16v12H4zM8 12h8',
     region: 'M3 5h18v14H3zM8 9h8v6H8z',
     subflow: 'M4 4h9v16H4zM14 12h6M17 9l3 3-3 3',
@@ -602,7 +604,7 @@
 
   function subtitleOf(node) {
     if (!node) return '';
-    if (node.kind === 'task') return node.uses || '(未选能力)';
+    if (node.kind === 'task' || node.kind === 'activity') return node.uses || '(未选能力)';
     if (node.kind === 'subflow') return (node.flow || '(未选子流)') + (node.version ? '@' + node.version : '');
     if (node.kind === 'wait') {
       if (node.for && node.for.signal) return 'signal ' + node.for.signal;

@@ -653,6 +653,7 @@
   /// 墨色，形状只表达类型不表达状态。
   var NODE_ICONS = {
     task: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',
+    activity: 'M3 12h4l2-5 4 10 2-5h6',
     value: 'M4 6h16v12H4zM8 12h8',
     region: 'M3 5h18v14H3zM8 9h8v6H8z',
     subflow: 'M4 4h9v16H4zM14 12h6M17 9l3 3-3 3',
@@ -743,6 +744,7 @@
       if (expression) return 'out: ' + expression;
     }
     if (node.kind === 'task') return node.uses ? 'uses: ' + node.uses : '(未选能力)';
+    if (node.kind === 'activity') return node.uses ? 'uses: ' + node.uses : '(未选能力)';
     if (node.kind === 'subflow') return node.flow ? 'flow: ' + node.flow : '(未选子流)';
     if (node.kind === 'region') return 'mode: ' + (node.mode || 'sequence');
     if (node.kind === 'recursion') return 'mode: ' + (node.mode || 'iterate');
@@ -1852,7 +1854,7 @@
     (graph.nodes || []).forEach(function (item) {
       if (item.id === node.id || !ancestors[item.id]) return;
       pointers.push('/nodes/' + item.id + '/out');
-      if (item.kind === 'task') {
+      if (item.kind === 'task' || item.kind === 'activity') {
         var row = catalog.filter(function (candidate) {
           return candidate.uses === item.uses;
         })[0];
@@ -1880,9 +1882,9 @@
         pointers.push('/frame/input/' + key);
       });
     }
-    if (section === 'out' && (node.kind === 'task' || node.kind === 'human')) {
+    if (section === 'out' && (node.kind === 'task' || node.kind === 'activity' || node.kind === 'human')) {
       pointers.push('/reply');
-      if (node.kind === 'task') {
+      if (node.kind === 'task' || node.kind === 'activity') {
         var own = catalog.filter(function (candidate) {
           return candidate.uses === node.uses;
         })[0];
