@@ -81,6 +81,7 @@ impl Daemon {
             );
             return;
         }
+        #[cfg(feature = "flow")]
         if service == "flow" {
             self.handle_flow_worker_bridge(clock, &plugin, request, &capability, &arguments, reply);
             return;
@@ -203,6 +204,7 @@ impl Daemon {
     /// `worker.register/claim/heartbeat/finish` 与 `requests.list/get/answer`
     /// （完整方法名 `flow.worker.*` / `flow.requests.*`）。
     /// 它不注册到服务表、管理工具表或 flow target 目录。
+    #[cfg(feature = "flow")]
     fn handle_flow_worker_bridge(
         &mut self,
         clock: &Clock,

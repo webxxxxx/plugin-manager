@@ -142,6 +142,7 @@ fn core_root(
 /// 上传入口用它做请求时的上限（`max_package_bytes` 只是 operator 的绝对策略
 /// 上限）。量不到任何根时返回 `None`，调用方退回策略上限——"量不到"不是
 /// "没有空间"。
+#[cfg(feature = "http")]
 pub(crate) fn storage_package_cap(paths: &Paths) -> Option<u64> {
     candidates(paths)
         .iter()

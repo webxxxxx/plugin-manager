@@ -58,6 +58,7 @@ pub(crate) fn installed_version_bytes_at(directory: &Path) -> u64 {
 }
 
 pub(crate) use root::install_root;
+#[cfg(feature = "http")]
 pub(crate) use root::storage_package_cap;
 pub(crate) use root::with_headroom;
 

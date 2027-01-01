@@ -41,3 +41,9 @@ Accepted（2026-12-29；修复 `v0.2.19` release 的 ARM lean 构建与 `feature
 - 受影响单测：`permissions::tests`（10）、`manage::model::layout::tests`（13）、`daemon::job_api::tests`（3）在默认构建下全绿；默认构建的 `cargo check --all-targets` 通过（无新增错误）。
 - Linux 侧：WSL Debian 下 `cargo check --no-default-features --features http --bin svcd`、`--features flow` 与 `--no-default-features` 均通过；默认 `linux-check` 通过。
 - 不声称修复既有无关红项：`Clippy`（`install_plugin.rs` 的大 Err 变体）、`mem-level` 单测、`guardrails`（arch-map 缺 17 文件映射与 2 条 seam）、`size`（x86_64 musl 6.15 MB 超 2.45 MB 预算）、`perf` / `compat`（fixture 服务未注册）。
+
+## 增量（2027-01-01，#1193）
+
+- **事实**：`main`（333e18f0）的 lean 构建在 `src/daemon/bridge.rs` 失败：`if service == "flow"` 分支与 `handle_flow_worker_bridge` 直接引用只在 `feature = "flow"` 下存在的 `Daemon.flow`。`no-default` 的 0 警告预算还暴露 14 项既有 feature 边界遗留（dispatch 的 flow-only `principal`、permissions 的 flow owner 助手、HTTP-only 的 `storage_package_cap` / `compact_summary`、test-only 的 `MAX_IN_FLIGHT`）。
+- **决策**：`bridge.rs` 的 `service == "flow"` 分支与 `handle_flow_worker_bridge` 用 `#[cfg(feature = "flow")]` 门控；无 `flow` 时落入未知服务路径（`-32001`）。`storage_package_cap` 整个函数收进 `feature = "http"`，其 re-export 同步；被无门控测试引用或仅 http 使用的 helper 用 `cfg_attr(not(feature = "http"/"flow"), allow(dead_code))`；test-only 的 `MAX_IN_FLIGHT` 改 `#[cfg(test)]`。不改协议、权限清单或默认/flow 运行期行为。
+- **验证**：`node tools/check.mjs no-default` ok（warnings 0/0）；`features` 五行全部写编译通过；`quick` 与 Linux `linux-check` 通过。完整测试集的 `cargo test --no-default-features --bin svcd --no-run` 在 main 上已有 33 个不止本票的既存编译错误（如测试代码访问仅 flow 配置存在的 `Config.deployment`），不在本票范围；lean 契约由编译门验证。
