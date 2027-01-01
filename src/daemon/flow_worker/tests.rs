@@ -929,6 +929,21 @@ fn worker_finish_only_accepts_question_approval_or_gate_groups_with_needs_input(
     assert!(runtime
         .command(&principal("worker-a"), "worker.finish", &mixed_group, 1_000,)
         .is_err());
+    let mut wrong_group = base.clone();
+    wrong_group["status"] = json!("needs_input");
+    wrong_group["request_group"] = json!({
+        "id": "g-wrong-group",
+        "kind": "recovery",
+        "requests": [{"id": "g-wrong-group-request", "kind": "gate", "title": "确认？"}]
+    });
+    assert!(runtime
+        .command(
+            &principal("worker-a"),
+            "worker.finish",
+            &wrong_group,
+            1_000,
+        )
+        .is_err());
     let mut unknown_group = base;
     unknown_group["status"] = json!("needs_input");
     unknown_group["request_group"] = json!({
