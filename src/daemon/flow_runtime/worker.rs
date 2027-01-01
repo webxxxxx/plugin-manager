@@ -171,7 +171,7 @@ fn run(mut spec: RunSpec) {
         }
     };
     while let Some(current) = view {
-        if current.status.is_terminal() {
+        if current.status.is_terminal() || current.status == RunStatus::Parked {
             break;
         }
         let next = match wait(&spec.commands, current.deadline_ms) {
@@ -273,6 +273,7 @@ fn run(mut spec: RunSpec) {
     }
     spec.hub.close(&spec.run_id);
     let _ = spec.done.send(());
+    spec.wake.notify();
 }
 
 /// 步骤条可见投影：run 状态/暂停字段和所有节点状态；签名不变不重复发进度事件。

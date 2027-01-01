@@ -15,8 +15,9 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 - 定义存 `<data>/flows/<id>.json`，`ir` 必须是 `flow/2.0`；其余文档明确拒绝（不转换、不迁移）。
 - 顶层：`ir` / `id` / `version` / `meta` / `contract` / `interface` / `const` / `graph` /
   `extensions` / `requires` / `bindings`（可选，定义自带固定绑定）/ `layout`。
-- 节点 `kind`：`task`（`uses` 调用）、`value`（只求值 `out`）、`region`（子图 / loop）、
-  `subflow`、`recursion`、`human`、`wait`、`opaque`（编辑器保留未知节点）。
+- 节点 `kind`：`task`（`uses` 调用）、`activity`（根 run 顶层平铺图里的 durable
+  activity，见 §4.2）、`value`（只求值 `out`）、`region`（子图 / loop）、`subflow`、
+  `recursion`、`human`、`wait`、`opaque`（编辑器保留未知节点）。
 - `task.uses` 是 `<capability>@<major>`；`bindings` 在 run 起点解析成 provider 并写进
   `run.bound`，飞行中不替换。应用 flow 可以把 `uses → provider` 固定写在顶层
   `bindings` 里（加载期按 `flow.bindings` 校验必须恰好覆盖所有 `uses`）：这种 flow
@@ -34,6 +35,12 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 
 `flow validate` 与 HTTP `POST /api/v1/flows/validate` 都只做这三步；`flow upsert` 通过后
 原子替换文件并让调度器重扫。
+
+`activity` 的 `policy` 只允许 `timeout_secs` 与 `retry`；`cache`/`gate`/`stream` 在加载期
+以 `flow.activity.policy` 拒绝。activity 出现在 `region` body 中（含其嵌套 region/recursion）
+在加载期以 `flow.activity.region` 拒绝；节点 `uses` 绑定到 `stream: true` provider 时，引擎
+在派发前以 `activity_stream_unsupported` 拒绝该 run，且不创建 WorkUnit/Attempt；子 run 或根
+run 的 recursion body 运行到 activity 时以 `activity_nested_unsupported` 失败。
 
 ### 2.1 校验规则两端同源与离线回退（#873）
 
@@ -65,12 +72,14 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 | `queued` | 否 | 已受理，等并发名额 |
 | `running` | 否 | 正在派发 / 结算节点 |
 | `paused` | 否 | `pause_reason` 为 `gate` / `wait_input` / `wait` / `interrupted` / `manual` / `journal_limit` |
+| `parked` | 否 | 停在 durable activity 上，图线程已退出；无 `pause_reason` / `wait_id`，等 Worker 结果 |
 | `succeeded` | 是 | 所有可达节点结算且 run 没有被 `on_error: fail` 判失败 |
 | `failed` | 是 | 有不可容忍的失败 |
 | `cancelled` | 是 | 被 `flow.runs.cancel` 或父 run 级联取消 |
 
 节点状态：`started` / `succeeded` / `failed` / `skipped` / `pending`（operator retry 等下一次派发）/
 `cancelled`。`partial` 是 run 的记录标志，表示存在被 `on_error: continue` 容忍的失败，不是终态。
+activity 节点在 `parked` 期间保持 `started`，Worker 结果回到协调器后由恢复线程结算一次。
 
 ## 4. 暂停与恢复入口
 
@@ -156,6 +165,26 @@ flow/2.0 的向后兼容扩展，不提高 IR 版本。
   返回「已结束」错误；
 - 控制面仍同步校验，投递异步入 run 线程；`wait_id` 与按 name 两种形态二选一。
 
+### 4.2 durable activity 与 parked（ADR-0083）
+
+`activity` 只在根 run 顶层平铺图生效，同一时刻最多一个活跃 durable activity；旧 flow/2.0
+定义不产生 work 事件，也永不进入 `parked`。节点字段 `uses` / `in` / `out` / `policy` 与
+`task` 同形。首次到达时引擎写 `node.started`、`workunit.opened`（含排队 Attempt）与
+`run.parked`，run 进入非终态 `RunStatus::Parked`，图线程退出；`active_runs()` /
+`flow_max_runs` 不统计 parked，Worker 槽位按 provider 由 `flow_worker_slots` 单独限制。
+
+WorkUnit / Attempt / RequestGroup / Request 的状态与 work 事件由同一条 run journal 投影
+（ADR-0083 §2），有 work 的 snapshot 写 `{run, work}`。Worker 经 `svcd.call` 的保留服务
+`flow` 调用 `worker.register/claim/heartbeat/finish`，不进入 flow target 目录。finish 的
+`completed` / `failed` / `cancelled` 是节点结算依据：协调器重新起一个短促图线程，引擎写
+`run.resumed`，按 WorkView 的状态结算 activity 节点（`out` 映射、`on_error`、成功/失败边与
+旧节点一致）后结束或进入下一个 parked；相同 finish 幂等，节点只结算一次。`needs_input`
+结束 Attempt、让 WorkUnit 进入 `waiting` 并打开一个 RequestGroup，run 保持 parked，不占
+Worker 槽或图线程。当前切片不自动重试失败 Attempt；`policy.retry` 预算固定在 WorkUnit 里，
+Request 回答、取消、重试与租约丢失恢复由后续票接入。
+旧的 `flow::worker` 释放/唤起 seam 把 parked 视为可安全释放（没有图线程，状态都在
+journal）；唤起后 daemon 恢复入口仍按上面的可结算条件决定是否起图线程。
+
 ## 5. 取消与子流
 
 `flow.runs.cancel` 取消整条 run（含未结算节点）；取消是级联的：父 run 取消/超时会取消子 run，
@@ -219,9 +248,15 @@ flow/2.0 的向后兼容扩展，不提高 IR 版本。
   **根 run 与子 run 都是先冻结快照再写 journal**（死在两者之间只留下可清扫的孤儿
   快照）；子 run 另写 `<run>.parent` 旁注，`run.queued.parent` 记父 run id。
   已有子 run 重开不覆盖快照；快照损坏按 `journal` 错误 fail closed，不回退当前定义。
+- durable activity 的 WorkUnit / Attempt / RequestGroup / Request 由同一 journal 的 work
+  事件投影；`run.parked` 与 work 状态事件都是屏障事件，`run.resumed` 可从 parked 回到
+  running（不经 paused）。大输入/输出仍按同一套 blob 投影，work snapshot 保留未终态
+  WorkUnit、活跃 Attempt 与 pending RequestGroup。
 - daemon 启动时 `FlowRuntime::recover` 重放未结束的 run：`queued` 重新入队、`paused` 恢复等待、
-  `running` 的未知在飞调用写成 `paused(interrupted)`。**只恢复根 run**：子 run 不单独起
-  worker，由父 run 的引擎打开并驱动，否则会与父 run 双写同一份子 journal。
+  `running` 的未知在飞调用写成 `paused(interrupted)`；`parked` 只对 WorkUnit 已有可结算结果
+  的根 run 起恢复线程，仍在排队/租约/等 Request 的保持无图线程，等 finish 或回答再恢复。
+  **只恢复根 run**：子 run 不单独起 worker，由父 run 的引擎打开并驱动，否则会与父 run 双写
+  同一份子 journal。
   - 父 run 在 subflow 节点 in-flight 时崩溃 → reattach：按确定性 child id 找到已存在
     子 run，终态按 reply 结算、非终态继续驱动（ADR-0055 §5）。
   - 父 run 已终态或不存在 → 仍在跑的子 run 落 `failed(parent_gone)` 收口，`clear` 能删。
@@ -249,7 +284,8 @@ flow/2.0 的向后兼容扩展，不提高 IR 版本。
 
 | 键 | 作用 |
 |---|---|
-| `flow_max_runs` | 并发根 run 数的硬顶（1..64，默认 4）；子 run 不计入 |
+| `flow_max_runs` | 并发根 run 数的硬顶（1..64，默认 4）；子 run 与 parked run 不计入 |
+| `flow_worker_slots` | durable activity 的 Worker 并发槽，`provider=capacity,...`（1..1024，未配置默认 4）；按 provider 限制，不占用 `flow_max_runs` |
 | `flow_journal_fsync` | 强制事件落盘时机：`tick` 同一 tick 一次 commit，`event` 每条立即 fsync |
 | `flow_journal_max_events` | 单 run 保留段事件上限（0 = 不限） |
 | `flow_journal_max_bytes` | 单 run 保留段字节上限（0 = 不限；只算 segments） |

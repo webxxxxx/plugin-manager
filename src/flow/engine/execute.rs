@@ -60,6 +60,7 @@ pub(super) fn execute<R: CapabilityRouter>(
         recursion_max_depth: env.recursion_max_depth,
         deadline_ms: env.deadline_ms,
         is_root: env.is_root,
+        revision: plan.hash.clone(),
     };
     let seed = seed_for_prefix(engine.log.view(), None, engine.log.store())?;
     let result = match engine.run_graph(
@@ -81,6 +82,9 @@ pub(super) fn execute<R: CapabilityRouter>(
         Err(error) => return Err(error),
     };
     if result.paused {
+        return Ok(engine.log.view().clone());
+    }
+    if result.parked {
         return Ok(engine.log.view().clone());
     }
     // journal 上限判死：当前图已经展开（region/subflow 的包装节点都结算了），

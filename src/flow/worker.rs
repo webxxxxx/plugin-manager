@@ -104,7 +104,7 @@ pub fn release<H: WorkerHost + ?Sized>(host: &mut H, runs: &[RunView]) -> Releas
 }
 
 fn blocked_run(run: &RunView) -> Option<Blocked> {
-    if run.status.is_terminal() || run.status == RunStatus::Paused {
+    if run.status.is_terminal() || matches!(run.status, RunStatus::Paused | RunStatus::Parked) {
         return None;
     }
     let detail = match run.status {
@@ -115,9 +115,11 @@ fn blocked_run(run: &RunView) -> Option<Blocked> {
                 .to_string()
         }
         // 终态与暂停已在上面排除。
-        RunStatus::Paused | RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
-            return None
-        }
+        RunStatus::Paused
+        | RunStatus::Parked
+        | RunStatus::Succeeded
+        | RunStatus::Failed
+        | RunStatus::Cancelled => return None,
     };
     Some(Blocked {
         run: run.run_id.clone(),
@@ -235,11 +237,12 @@ mod tests {
             paused("input", PauseReason::WaitInput),
             paused("wait", PauseReason::Wait),
             paused("interrupted", PauseReason::Interrupted),
+            view("parked", RunStatus::Parked),
         ];
         let mut host = Recorder::default();
         let report = release(&mut host, &runs);
         assert!(report.safe(), "{:?}", report.blocked);
-        assert_eq!(report.released.len(), 6);
+        assert_eq!(report.released.len(), 7);
         assert_eq!(host.released, 1);
     }
 
@@ -286,10 +289,11 @@ mod tests {
             view("done", RunStatus::Succeeded),
             paused("gate", PauseReason::Gate),
             view("live", RunStatus::Running),
+            view("parked", RunStatus::Parked),
         ];
         let mut host = Recorder::default();
         let report = wake(&mut host, &runs).expect("wake");
-        assert_eq!(report.resume, ["gate", "live"]);
+        assert_eq!(report.resume, ["gate", "live", "parked"]);
         assert_eq!(report.keep, ["done"]);
         assert_eq!(host.woken, 1);
     }

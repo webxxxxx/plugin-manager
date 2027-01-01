@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use crate::flow::event::{Event, EventKind, SCHEMA};
-use crate::flow::run::ProjectionError;
+use crate::flow::run::{ProjectionError, RunError};
 use crate::flow::work::is_work_event;
 use crate::flow::work::model::*;
 
@@ -17,6 +17,51 @@ fn fail(event: &'static str, detail: impl Into<String>) -> ProjectionError {
 }
 
 impl WorkView {
+    /// 指定 WorkUnit 是否已有可结算的结果：没有打开的 RequestGroup，也没有
+    /// queued/leased Attempt，并且处于 completed/failed/cancelled 或失败后的
+    /// waiting。
+    pub fn work_unit_ready(&self, work_unit_id: &str) -> bool {
+        let Some(unit) = self.work_units.get(work_unit_id) else {
+            return false;
+        };
+        if self.request_groups.values().any(|group| {
+            group.work_unit_id == work_unit_id && group.state == RequestGroupState::Open
+        }) {
+            return false;
+        }
+        if self.attempts.values().any(|attempt| {
+            attempt.work_unit_id == work_unit_id
+                && matches!(attempt.state, AttemptState::Queued | AttemptState::Leased)
+        }) {
+            return false;
+        }
+        unit.state.is_terminal()
+            || (unit.state == WorkUnitState::Waiting && unit.last_error.is_some())
+    }
+
+    /// `RunView::parked_work_unit_id` 指向的 WorkUnit 是否已经可结算。
+    pub fn parked_ready(&self, parked_work_unit_id: Option<&str>) -> bool {
+        parked_work_unit_id.is_some_and(|id| self.work_unit_ready(id))
+    }
+
+    /// 同一 WorkUnit 内最近一次 Attempt（按 ordinal）。
+    pub fn latest_attempt(&self, work_unit_id: &str) -> Option<&Attempt> {
+        self.attempts
+            .values()
+            .filter(|attempt| attempt.work_unit_id == work_unit_id)
+            .max_by_key(|attempt| attempt.ordinal)
+    }
+
+    /// 同一 WorkUnit 内最近一次 completed Attempt。
+    pub fn completed_attempt(&self, work_unit_id: &str) -> Option<&Attempt> {
+        self.attempts
+            .values()
+            .filter(|attempt| {
+                attempt.work_unit_id == work_unit_id && attempt.state == AttemptState::Completed
+            })
+            .max_by_key(|attempt| attempt.ordinal)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.work_units.is_empty()
             && self.attempts.is_empty()
@@ -74,6 +119,7 @@ impl WorkView {
             parent_id: opened.parent_id.clone(),
             creation_key: opened.creation_key.clone(),
             node: opened.node.clone(),
+            uses: opened.uses.clone(),
             revision: opened.revision.clone(),
             binding: opened.binding.clone(),
             policy: opened.policy.clone(),
@@ -359,6 +405,12 @@ impl WorkView {
             }
             self.validate_group(group, "attempt.finished")?;
         }
+        let failed_default = (finished.status == AttemptOutcome::Failed).then(|| {
+            finished.error.clone().unwrap_or_else(|| RunError {
+                class: "activity_failed".into(),
+                detail: format!("Attempt {} 报告 failed 但没有 error", finished.attempt_id),
+            })
+        });
         let attempt = self
             .attempts
             .get_mut(&finished.attempt_id)
@@ -367,7 +419,9 @@ impl WorkView {
         attempt.output = finished.output.clone();
         attempt.output_blob = finished.output_blob.clone();
         attempt.output_preview = finished.output_preview.clone();
-        if finished.error.is_some() {
+        if let Some(error) = &failed_default {
+            attempt.error = Some(error.clone());
+        } else if finished.error.is_some() {
             attempt.error = finished.error.clone();
         }
         if let Some(context) = &finished.worker_context {
@@ -416,7 +470,7 @@ impl WorkView {
                     .ok_or_else(|| fail("attempt.finished", "WorkUnit 不存在"))?;
                 unit.state = WorkUnitState::Waiting;
                 unit.active_attempt = None;
-                unit.last_error = finished.error.clone();
+                unit.last_error = failed_default;
             }
             AttemptOutcome::Cancelled => {
                 self.close_open_groups(&finished.work_unit_id, "attempt cancelled")?;

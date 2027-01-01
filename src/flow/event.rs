@@ -114,6 +114,7 @@ impl Event {
                 | EventKind::RunBound(_)
                 | EventKind::RunStarted
                 | EventKind::RunPaused(_)
+                | EventKind::RunParked(_)
                 | EventKind::RunResumed
                 | EventKind::RunSucceeded(_)
                 | EventKind::RunFailed(_)
@@ -151,6 +152,9 @@ pub enum EventKind {
     RunStarted,
     #[serde(rename = "run.paused")]
     RunPaused(RunPaused),
+    /// 根 run 停在 durable activity 上：图线程退出，等待 Worker 完成。
+    #[serde(rename = "run.parked")]
+    RunParked(RunParked),
     #[serde(rename = "run.resumed")]
     RunResumed,
     /// 操作员从失败节点重试一条 `failed` run（#829）。
@@ -291,6 +295,17 @@ pub struct RunPaused {
     /// journal 上限现场（#800）；只在 `reason = journal_limit` 时出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_limit: Option<LimitHit>,
+}
+
+/// `run.parked` 的现场：停在哪个 activity 节点、对应的子 WorkUnit。
+///
+/// 与旧的 `run.paused` 分开投影：Parked 不复用 `pause_reason`，也不走旧
+/// `paused(interrupted)` 的自动恢复。仍复用 `run.resumed` 表示从 Parked 回到
+/// Running。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunParked {
+    pub node: String,
+    pub work_unit_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -491,6 +506,9 @@ pub struct WorkUnitOpened {
     pub parent_id: String,
     pub creation_key: String,
     pub node: String,
+    /// 与 [`WorkUnit`](crate::flow::work::WorkUnit) 的 `uses` 同义；旧事件按空串读。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uses: String,
     pub revision: String,
     pub binding: ResolvedBinding,
     pub policy: WorkPolicy,

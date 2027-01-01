@@ -78,8 +78,19 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             view.child_wait_id = paused.child_wait_id.clone();
             view.journal_limit = paused.journal_limit;
         }
+        EventKind::RunParked(parked) => {
+            transition(view, RunStatus::Running, RunStatus::Parked, "run.parked")?;
+            view.parked_node = Some(parked.node.clone());
+            view.parked_work_unit_id = Some(parked.work_unit_id.clone());
+        }
         EventKind::RunResumed => {
-            transition(view, RunStatus::Paused, RunStatus::Running, "run.resumed")?;
+            if !matches!(view.status, RunStatus::Paused | RunStatus::Parked) {
+                return Err(ProjectionError::Unexpected {
+                    status: view.status,
+                    event: "run.resumed",
+                });
+            }
+            view.status = RunStatus::Running;
             // gate 的批准靠暂停状态推导：一次批准只放行该节点的首次派发。
             if view.pause_reason == Some(PauseReason::Gate) {
                 if let Some(node) = view.pause_node.clone() {
@@ -143,7 +154,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             // 判死（控制面不写出错的事件，而是落一条明确的终态）。
             if !matches!(
                 view.status,
-                RunStatus::Queued | RunStatus::Running | RunStatus::Paused
+                RunStatus::Queued | RunStatus::Running | RunStatus::Paused | RunStatus::Parked
             ) {
                 return Err(ProjectionError::Unexpected {
                     status: view.status,
@@ -525,6 +536,8 @@ fn close_wait(view: &mut RunView) {
 fn clear_pause(view: &mut RunView) {
     view.pause_reason = None;
     view.pause_node = None;
+    view.parked_node = None;
+    view.parked_work_unit_id = None;
     view.wait_id = None;
     view.form = None;
     view.display = None;

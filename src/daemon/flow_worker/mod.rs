@@ -110,6 +110,7 @@ struct Grant {
     lease_expires_at_ms: u64,
     provider: String,
     node: String,
+    uses: String,
     binding: ResolvedBinding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     input: Option<Value>,
@@ -380,6 +381,7 @@ impl WorkerRuntime {
                 lease_expires_at_ms: expires_at_ms,
                 provider: unit.binding.provider.clone(),
                 node: unit.node.clone(),
+                uses: unit.uses.clone(),
                 binding: unit.binding.clone(),
                 input,
                 input_blob,
@@ -546,6 +548,8 @@ impl WorkerRuntime {
         self.leases.remove(&args.attempt_id);
         let response = json!({
             "accepted": true,
+            "run_id": lease.run_id,
+            "work_unit_id": lease.work_unit_id,
             "attempt_id": args.attempt_id,
             "status": args.status,
         });

@@ -39,9 +39,9 @@ use super::doc::{
 use frame::Frame;
 
 use super::event::{
-    EventKind, NodeAttemptFailed, NodeFailed, NodeRecovered, NodeSkipped,
-    NodeStarted, NodeSucceeded, RecoveryAction, RunCancelled, RunFailed, RunPaused, RunQueued,
-    RunSucceeded, SignalConsumed, SignalQueued, MAILBOX_CAPACITY,
+    EventKind, NodeAttemptFailed, NodeFailed, NodeRecovered, NodeSkipped, NodeStarted,
+    NodeSucceeded, RecoveryAction, RunCancelled, RunFailed, RunPaused, RunQueued, RunSucceeded,
+    SignalConsumed, SignalQueued, MAILBOX_CAPACITY,
 };
 use super::expr::{self, EvalErrorKind, Expr, Limits, Scope};
 use super::form;
@@ -53,6 +53,7 @@ use super::runlog::{LogError, RunLog};
 use super::stream::StreamSink;
 use super::wait;
 
+mod activity;
 mod error;
 mod execute;
 mod limit;
@@ -101,6 +102,8 @@ enum NodeError {
     /// human / wait / gate / journal 上限让整条 run 停进了 `paused`；向上展开，
     /// 不结算节点、不写 run 终态。
     Paused,
+    /// 图线程停在 durable activity 上；节点仍在 started，等 Worker 结果后再结算。
+    Parked,
     /// journal 上限已经按 `on_exceed = fail` 判死；向上展开时把 error 交给
     /// `execute`，等整张图的祖先节点都结算完再写 `run.failed`。
     Halted(RunError),
@@ -157,6 +160,9 @@ enum NodePlan {
     Task {
         binding: ResolvedBinding,
         policy: CompiledPolicy,
+    },
+    Activity {
+        binding: ResolvedBinding,
     },
     Human,
     Wait,
@@ -972,6 +978,36 @@ fn prepare_graph(
                     policy::compile(&task.policy, &binding).map_err(EngineError::Rejected)?;
                 nodes.insert(node.id().to_string(), NodePlan::Task { binding, policy });
             }
+            Node::Activity(activity) => {
+                let Some(binding) = resolved.get(&activity.uses).cloned() else {
+                    return Err(EngineError::Rejected(RunError {
+                        class: binding::CLASS_MISSING.into(),
+                        detail: format!("{} 没有解析结果", activity.uses),
+                    }));
+                };
+                if binding.stream {
+                    return Err(EngineError::Rejected(RunError {
+                        class: "activity_stream_unsupported".into(),
+                        detail: format!(
+                            "activity 节点 {} 的 provider {} 声明了 stream，durable activity 不支持流式回复",
+                            activity.common.id, binding.provider
+                        ),
+                    }));
+                }
+                if activity.policy.cache.is_some()
+                    || activity.policy.gate
+                    || activity.policy.stream.is_some()
+                {
+                    return Err(EngineError::Unsupported(format!(
+                        "activity policy（节点 {}）只允许 timeout/retry；cache/gate/stream 在加载期拒绝",
+                        activity.common.id
+                    )));
+                }
+                // 首期不自动重试，但策略与 provider 契约的组合仍按 task 的同一条
+                // 规则在派发前拒绝（例如非幂等写不能声明 attempts > 1）。
+                policy::compile(&activity.policy, &binding).map_err(EngineError::Rejected)?;
+                nodes.insert(node.id().to_string(), NodePlan::Activity { binding });
+            }
             Node::Human(human) => {
                 form::supported(&human.form.schema).map_err(|detail| {
                     EngineError::Rejected(RunError {
@@ -1138,6 +1174,8 @@ struct Engine<'a, R: CapabilityRouter> {
     deadline_ms: Option<u64>,
     /// 根 run 才执行 on_pause 回调；子流派生的子 run 为 false。
     is_root: bool,
+    /// 本次图执行固定下来的 flow 文档 revision（`Plan::hash`）。
+    revision: String,
 }
 
 impl<'a, R: CapabilityRouter> Engine<'a, R> {
@@ -1247,6 +1285,8 @@ struct GraphResult {
     partial: bool,
     /// 图里有人停进了 `paused`；run 终态不能写。
     paused: bool,
+    /// 图里有人停在 durable activity 上；run 终态不能写，等 Worker 完成。
+    parked: bool,
     /// journal 上限判死：等当前图展开后由 `execute` 写 `run.failed`。
     halted: Option<RunError>,
 }
@@ -1260,6 +1300,7 @@ impl GraphResult {
             error: None,
             partial: false,
             paused: true,
+            parked: false,
             halted: None,
         }
     }
@@ -1272,7 +1313,20 @@ impl GraphResult {
             error: None,
             partial: false,
             paused: false,
+            parked: false,
             halted: Some(error),
+        }
+    }
+    fn parked() -> GraphResult {
+        GraphResult {
+            values: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            sinks: Value::Null,
+            error: None,
+            partial: false,
+            paused: false,
+            parked: true,
+            halted: None,
         }
     }
 }
@@ -1439,6 +1493,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     Err(NodeError::Fatal(error)) => return Err(error),
                     // 暂停要把整条 run 交回调用方；当前图不再写任何终态。
                     Err(NodeError::Paused) => return Ok(GraphResult::paused()),
+                    // Parked 与 Paused 分开：activity 节点保持 started，图线程退出，
+                    // run 等 Worker 结果后再从同一节点继续。
+                    Err(NodeError::Parked) => return Ok(GraphResult::parked()),
                     // journal 上限判死：把 error 带回 `execute`，展开后再写终态。
                     Err(NodeError::Halted(error)) => return Ok(GraphResult::halted(error)),
                     Err(NodeError::ChildPaused(_)) => {
@@ -1495,6 +1552,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             error: untolerated,
             partial,
             paused: false,
+            parked: false,
             halted: None,
         })
     }
@@ -1581,6 +1639,9 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                     partial: false,
                 })
             }
+            Node::Activity(activity) => {
+                self.exec_activity(activity, prepared, frame, nodes, admission)
+            }
             Node::Human(_) => self.exec_human(node, frame, nodes, admission),
             Node::Wait(_) => self.exec_wait(doc, node, frame, nodes, admission),
             Node::Region(region) => {
@@ -1631,6 +1692,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
             Err(NodeError::Paused) => Err(NodeError::Paused),
+            Err(NodeError::Parked) => Err(NodeError::Parked),
             // journal 上限判死：先结算 region 包装节点，再交给外层展开。
             Err(NodeError::Halted(error)) => {
                 let attempt = self.attempt_of(&region.common.id);
@@ -1824,6 +1886,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Err(NodeError::Halted(result.halted.expect("halted")))
             }
             Ok(result) if result.paused => Err(NodeError::Paused),
+            Ok(result) if result.parked => Err(NodeError::Parked),
             Ok(result) => Ok(result),
             Err(error) => Err(NodeError::Fatal(error)),
         }
@@ -1885,6 +1948,7 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
             }
             Err(NodeError::Fatal(error)) => Err(NodeError::Fatal(error)),
             Err(NodeError::Paused) => Err(NodeError::Paused),
+            Err(NodeError::Parked) => Err(NodeError::Parked),
             // journal 上限判死：先结算 recursion 包装节点，再交给外层展开。
             Err(NodeError::Halted(error)) => {
                 let attempt = self.attempt_of(&id);
@@ -2299,6 +2363,11 @@ impl<'a, R: CapabilityRouter> Engine<'a, R> {
                 Err(NodeError::Run(failure)) => failure,
                 Err(NodeError::Fatal(error)) => return Err(NodeError::Fatal(error)),
                 Err(NodeError::Paused) => return Err(NodeError::Paused),
+                Err(NodeError::Parked) => {
+                    return Err(NodeError::Fatal(EngineError::Invalid(
+                        "子 run 的 activity Parked 不能在父 subflow 上传播".into(),
+                    )))
+                }
                 Err(NodeError::Halted(error)) => return Err(NodeError::Halted(error)),
                 Err(NodeError::ChildPaused(info)) => {
                     self.pause_child(&info, &event)?;
@@ -3176,6 +3245,8 @@ fn eval_bool(
         })
 }
 
+#[cfg(test)]
+mod activity_tests;
 #[cfg(test)]
 mod blob_tests;
 #[cfg(test)]

@@ -57,7 +57,7 @@ impl FlowRuntime {
                 Ok(())
             }
             RunStatus::Paused => Err(ControlError::NotManualPaused(run.to_string())),
-            RunStatus::Queued | RunStatus::Running => {
+            RunStatus::Queued | RunStatus::Running | RunStatus::Parked => {
                 Err(ControlError::NotManualPaused(run.to_string()))
             }
             RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {

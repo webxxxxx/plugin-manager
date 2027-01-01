@@ -112,6 +112,10 @@ fn output_schema(node: &Node, capabilities: &dyn CapabilityCatalog) -> Value {
             .schemas(&task.uses)
             .and_then(|schema| schema.output.clone())
             .unwrap_or_else(|| Value::Object(Map::new())),
+        Node::Activity(activity) => capabilities
+            .schemas(&activity.uses)
+            .and_then(|schema| schema.output.clone())
+            .unwrap_or_else(|| Value::Object(Map::new())),
         _ => Value::Object(Map::new()),
     }
 }
@@ -303,6 +307,21 @@ fn node_mappings(node: &Node, node_path: &str, env: &Env, issues: &mut Vec<Issue
             let input = row.and_then(|schema| schema.input.as_ref());
             check_mapping(&task.input, input, env, env.vars, &at("in"), issues);
             let Some(output) = &task.output else {
+                return;
+            };
+            let reply = row.and_then(|schema| schema.output.as_ref());
+            let empty = Value::Object(Map::new());
+            let vars = Vars {
+                reply: Some(reply.unwrap_or(&empty)),
+                ..env.vars
+            };
+            check_mapping(output, reply, env, vars, &at("out"), issues);
+        }
+        Node::Activity(activity) => {
+            let row = env.capabilities.schemas(&activity.uses);
+            let input = row.and_then(|schema| schema.input.as_ref());
+            check_mapping(&activity.input, input, env, env.vars, &at("in"), issues);
+            let Some(output) = &activity.output else {
                 return;
             };
             let reply = row.and_then(|schema| schema.output.as_ref());

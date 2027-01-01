@@ -91,7 +91,9 @@ pub(super) fn require_pausable(run: &str, view: &RunView) -> Result<(), ControlE
         {
             Ok(())
         }
-        RunStatus::Queued | RunStatus::Paused => Err(ControlError::NotRunning(run.to_string())),
+        RunStatus::Queued | RunStatus::Paused | RunStatus::Parked => {
+            Err(ControlError::NotRunning(run.to_string()))
+        }
         RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
             Err(ControlError::Finished(run.to_string()))
         }

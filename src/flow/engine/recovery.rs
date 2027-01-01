@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::flow::binding::ResolvedBinding;
 use crate::flow::doc::{FlowDoc, Node};
-use crate::flow::event::{EventKind, RunBound, RunPaused};
+use crate::flow::event::{EventKind, RunBound, RunParked, RunPaused};
 use crate::flow::journal::JournalStore;
 use crate::flow::run::{NodeState, PauseReason, RunStatus, RunView};
 use crate::flow::runlog::RunLog;
+use crate::flow::work::activity_creation_key;
 
 use super::subflow::reattached_child;
 use super::{
@@ -44,6 +45,31 @@ pub(super) fn enter_running(
             Ok(true)
         }
         RunStatus::Running => {
+            if let Some(activity) = in_flight_activity(log.view(), prepared) {
+                let node = activity.clone();
+                let generation = log
+                    .view()
+                    .nodes
+                    .get(&node)
+                    .map(|node| node.attempts)
+                    .unwrap_or(0);
+                let key =
+                    activity_creation_key(&log.view().run_id, logical_node_id(&node), generation);
+                if let Some(work_unit_id) = log.work().creation_index.get(&key).cloned() {
+                    if !log.work().work_unit_ready(&work_unit_id) {
+                        log.append(
+                            EventKind::RunParked(RunParked { node, work_unit_id }),
+                            env.clock.now_ms(),
+                        )?;
+                        log.commit()?;
+                        return Ok(false);
+                    }
+                }
+                // WorkUnit 还没创建（崩溃在 node.started 与 workunit.opened 之间）
+                // 或已有可结算结果：让 execute 到 activity 节点上补建/结算，不能
+                // 走旧 paused(interrupted) 的 in-flight 裁决。
+                return Ok(true);
+            }
             if in_flight(log.view()).is_empty() {
                 // 进程可能死在两次派发之间：没有未知副作用，直接继续。
                 return Ok(true);
@@ -73,6 +99,17 @@ pub(super) fn enter_running(
             }
             // in-flight 全是只读/幂等写/human/wait，或 subflow 的 child run 还在
             // （reattach）：记一次中断后自动重派发/接上同一 child。
+            log.append(EventKind::RunResumed, env.clock.now_ms())?;
+            log.commit()?;
+            Ok(true)
+        }
+        RunStatus::Parked => {
+            if !log
+                .work()
+                .parked_ready(log.view().parked_work_unit_id.as_deref())
+            {
+                return Ok(false);
+            }
             log.append(EventKind::RunResumed, env.clock.now_ms())?;
             log.commit()?;
             Ok(true)
@@ -170,6 +207,15 @@ fn in_flight(view: &RunView) -> Vec<&String> {
         .collect()
 }
 
+fn in_flight_activity<'a>(view: &'a RunView, prepared: &Prepared) -> Option<&'a String> {
+    in_flight(view).into_iter().find(|id| {
+        matches!(
+            prepared.get(logical_node_id(id)),
+            Some(NodePlan::Activity { .. })
+        )
+    })
+}
+
 /// in-flight 里有没有不能自动重派发的节点。
 fn unsafe_in_flight(
     view: &RunView,
@@ -198,6 +244,8 @@ fn first_unsafe_in_flight(
             match prepared.get(logical) {
                 Some(NodePlan::Task { binding, .. }) => !binding.retry_safe(),
                 Some(NodePlan::Value | NodePlan::Human | NodePlan::Wait) => false,
+                // activity 由 drive 的 work 状态分支处理，不走旧 interrupted。
+                Some(NodePlan::Activity { .. }) => false,
                 None => match find_node(doc, logical) {
                     // 子流的 child run 还在就 reattach：parent 不必等操作员，
                     // `exec_subflow` 会按同一 id 复用；读不回才算不安全。
