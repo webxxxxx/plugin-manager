@@ -208,11 +208,11 @@ _Avoid_: 接口、API、插件规范
 
 **调用（Invocation）**:
 一次「请某个服务做某件事」：目标能力、参数、超时、预算，以及它带来的结果或失败类别。大内容不进调用信封，只传引用。一次调用在宿主内核里是一个调用作业（Call job）。
-_Avoid_: 请求、request（那是协议层的报文；新的 flow 等待项见「Request（等待请求）」）
+_Avoid_: 请求、request（那是协议层的报文）
 
 **调用作业（Call job）**:
 宿主内核跟踪的一次能力调用执行：拥有 id、owner、状态、等待预算、执行预算、取消以及结果或失败。同步调用只是「提交并等待」一个调用作业；等待窗口返回 running 后它继续存在，直到完成、执行预算到期或显式取消；结果交付后只保留元数据到 TTL。见 [ADR-0070](docs/adr/0070-call-jobs-and-wait-budget.md)。
-_Avoid_: 后台任务（Agent UI / `jobs` 工具文案里的展示叫法，不是领域术语）、把调用作业叫成任务（flow 的逻辑工作单元见「Task（任务）」）、job
+_Avoid_: 后台任务（Agent UI / `jobs` 工具文案里的展示叫法，不是领域术语）、任务、job
 
 **内部作业（Internal job）**:
 宿主或插件为一次中间调用创建、不对模型暴露的调用作业；不跨 daemon 重启保留，结果保留到第一次 `job_wait` 或终态后 30 秒。
@@ -304,8 +304,8 @@ _Avoid_: 重启 run（那是新 run）、recover（那是 interrupted 裁决）
 _Avoid_: 挂起、冻结、强杀
 
 **等待令牌（wait_id，v4）**:
-`human` / `wait` / gate 每次暂停发的一次性令牌：`<node>#<attempt>`，gate 是 `<node>#gate`。提交/批准/信号按它幂等：首次获胜，已关闭的令牌返回当前视图，未知令牌拒绝 `stale_wait`。现有 flow/2.0 的 `human` / `wait` / gate 继续使用它；它与新的 Request/RequestGroup 标识不是同一个名字空间。
-_Avoid_: 任务 id、审批码、RequestGroup id
+`human` / `wait` / gate 每次暂停发的一次性令牌：`<node>#<attempt>`，gate 是 `<node>#gate`。提交/批准/信号按它幂等：首次获胜，已关闭的令牌返回当前视图，未知令牌拒绝 `stale_wait`。
+_Avoid_: 任务 id、审批码
 
 **恢复裁决（Recovery decision，v4）**:
 `paused(interrupted)` 里操作员对未知 in-flight 节点的 `retry` / `fail` / `success`：retry 保留 attempts 重新派发，fail 结算为失败，success 必须带显式 output。还有不安全节点没裁决时 run 保持暂停，全部裁决完自动继续（[ADR-0061](docs/adr/0061-human-wait-and-recovery.md)）。
@@ -319,12 +319,12 @@ _Avoid_: 轮次号、上下文快照
 子 run 停进 `paused` 时父 run 的 `run.paused` 带 `child_run` 与 `child_wait_id`：提交/批准/信号/裁决路由到子 run，子 run 终态后父 run 用同一个 child run 继续；父取消级联取消子 run。父 run 恢复时 `children` 映射记住父节点 attempt 与 child run，避免重开一条新的。
 _Avoid_: 父暂停复制、子 run 代理
 
-**流程宿主（Flow host）**:
-承载 flow 引擎、调度器和 journal 的部署进程；部署层可以在安全时释放它并按需唤起新进程。释放判定在 `flow::worker::release`：终态与暂停（含 `interrupted`）安全，`running` / `queued` 不安全——在飞调用的裁决属于恢复策略（ADR-0061 的 effect/idempotent 分流），释放不替它裁决，也不静默丢。唤起不新增状态机：打开 journal、从暂停或未决处继续，就是 daemon 重启的同一条恢复路径。平台侧只通过 `WorkerHost` 注入；单机部署用 `flow::worker::Standalone`，断网、无账号也能释放与唤起，本仓库不含平台代理与空闲计时器。单实现 seam 的例外说明见 [ADR-0064](docs/adr/0064-worker-release-wake-seam.md)。
-_Avoid_: worker、worker release、部署 worker、执行 worker
+**worker 释放（Worker release）**:
+部署层可以杀掉执行 run 的进程、按需再唤起一个新的。释放判定在 `flow::worker::release`：终态与暂停（含 `interrupted`）安全，`running` / `queued` 不安全——在飞调用的裁决属于恢复策略（ADR-0061 的 effect/idempotent 分流），释放不替它裁决，也不静默丢。唤起不新增状态机：打开 journal、从暂停或未决处继续，就是 daemon 重启的同一条恢复路径。平台侧只通过 `WorkerHost` 注入；单机部署用 `flow::worker::Standalone`，断网、无账号也能释放与唤起，本仓库不含平台代理与空闲计时器。单实现 seam 的例外说明见 [ADR-0064](docs/adr/0064-worker-release-wake-seam.md)。
+_Avoid_: 关闭、重启（那是进程生命周期）、空闲调度（seam 不做调度）
 
 **根 run（Root run）**:
-没有父 run 的 run，即根 Task 的引擎内部称呼：手动起跑或触发器起跑。只有根 run 计入 `flow_max_runs`；`subflow` 节点产生的子 run 不占这条名额。
+没有父 run 的 run：手动起跑或触发器起跑。只有根 run 计入 `flow_max_runs`；`subflow` 节点产生的子 run 不占这条名额。
 _Avoid_: 顶层 run、主 run
 
 **子流（Subflow）**:
@@ -332,8 +332,8 @@ _Avoid_: 顶层 run、主 run
 _Avoid_: 子图、内联子流程、嵌套 flow 语法
 
 **子运行（Child run）**:
-被父 run 的 `subflow` 节点调起来的 run，即子 Task 的引擎内部称呼。终态与父节点的关系见 [docs/flow-subflows.md](docs/flow-subflows.md) 的失败表；子 run 被取消不反推父 run 状态。子 run 不计入 `flow_max_runs`；调用链静态深度上限 8 见 [ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)。
-_Avoid_: 子作业、把子 Task 只当成运行名
+被父 run 的 `subflow` 节点调起来的 run。终态与父节点的关系见 [docs/flow-subflows.md](docs/flow-subflows.md) 的失败表；子 run 被取消不反推父 run 状态。子 run 不计入 `flow_max_runs`；调用链静态深度上限 8 见 [ADR-0044](docs/adr/0044-subflow-admission-and-depth.md)。
+_Avoid_: 子任务、子作业
 
 **节点缓存（Node cache）**:
 `task` 节点的 `policy.cache.ttl_ms`：只读、无 stream 的调用按 (uses, 解析后的输入, 绑定) 复用输出；写能力在加载期拒绝，`region` / `stream` 不能与 cache 同用。进程内缓存，条目随 run 结束释放。
@@ -540,36 +540,32 @@ _Avoid_: 端口探活、健康检查（那是 status/probe 的事）
 _Avoid_: 把能力值叫成回复信封 / payload
 
 **流（Flow）**:
-`flow/2.0` 定义，存储在 `<data>/flows/<id>.json`：描述 Task 图、每个 Task 的 Activity、输入/输出映射、依赖、条件、重试、超时与触发器。定义发布为不可变 Revision；每次流程执行是一棵以根 Task 为首的 Task 树，journal 是执行事实源。flow 不是注册表里的服务（ADR-0057 / ADR-0065）。
+`flow/2.0` 定义，存储在 `<data>/flows/<id>.json`：节点图、`uses` 绑定、契约与触发器。加载期校验并编译出 Plan；运行期每条 run 一条线程推进，journal 是权威。flow 不是注册表里的服务（ADR-0057 / ADR-0065）。
 _Avoid_: 工作流、pipeline（英文可用 workflow）；复合服务（v1 的模型，已删除）
 
 **节点（Node）**:
-Flow 定义图中的位置：声明一个 Activity、输入/输出映射、join/on_error、策略和出边。节点是定义期结构，运行期展开为子 Task；节点本身不是 Task，也没有名为 `task` 的节点类型。能力调用是 Activity 的一种，不是节点类型。节点公共字段是 `id` / `join` / `on_error` / `extensions`，Activity 另有 `in` / `out` / `policy`。
-_Avoid_: 步骤、step（v1 的名字）、把节点当成 Task、用 `kind: task` 指代能力调用
+flow 图里的一项，`kind` 有 `task`（`uses` 调用）、`value`（只求值 `out`）、`region`（对数组/区域跑子图，含 loop）、`subflow`（跑另一条 flow）、`recursion`（受 `contract.recursion` 约束的自调用）、`human`（人工表单/闸门）、`wait`（等信号/超时）与 `opaque`（编辑器保留未知节点）。节点公共字段是 `id` / `join` / `on_error` / `extensions`；`task` 另有 `in`/`out`/`policy`（timeout/retry/cache/gate/stream）。
+_Avoid_: 步骤、step（v1 的名字）、任务（`task` 只是其中一种 kind）
 
 **Task（任务）**:
-flow 中唯一持久化的逻辑工作单元，构成 Task 树：根 Task 是一次完整流程执行，子 Task 是其中一个阶段、步骤或子流程。每个 Task 固定一个 Revision 和一个 Activity；状态只由 flow 修改。
-_Avoid_: run、execution、job、node、任务节点
-
-**Activity（活动）**:
-Task 要执行的工作种类及其契约：稳定名称（如 `call`、`agent.turn`、`verify.run`、`human.gate`、`signal.wait`、`subflow`）、所需 Worker 类型、输入/输出、effect/idempotency、取消和恢复策略。Activity 是类型定义，不是一次执行；Worker 对它的每次执行是一次 Attempt。
-_Avoid_: node kind、task type、job type
+flow 中持久化的逻辑工作单元，构成 Task 树：一次 flow run 是根 Task，run 的节点或子流程对应子 Task。Task 创建时固定 Revision，状态只由 flow 修改。
+_Avoid_: execution、job、把 `kind: task` 节点直接当成本词条所指的 Task
 
 **Attempt（尝试）**:
-Worker 对 Task 的一次有界执行：领取后持租约与 fencing，结束为 `completed` / `needs_input` / `failed` / `cancelled`。等待 Request 时 Attempt 已结束并释放 Worker；用户回答后由新的 Attempt 继续同一 Task。Agent 的一次 turn 是一次 Attempt。
+Worker 对 Task 的一次有界执行，可结束为 `completed` / `needs_input` / `failed` / `cancelled`。等待 Request 时 Attempt 已结束并释放 Worker；用户回答后由新的 Attempt 继续同一 Task。Agent 的一次 turn 是一次 Attempt。
 _Avoid_: 重试次数、执行记录、把 Agent session 当 Attempt
 
 **Request（等待请求）**:
-flow 中持久化的单个等待项。Task 等待外部输入或事件时创建 RequestGroup，组内包含一个或多个 Request；kind 包括 `question`、`approval`、`gate`、`recovery`、`signal`。Request 带稳定 id、schema、状态与回答；pending Request 是流程待办的唯一事实源。
+flow 中持久化的单个等待项；Task 等待人工输入时创建 RequestGroup，组内包含一个或多个 Request，kind 包括 `question`、`approval`、`gate`、`recovery`。Request 带稳定 id、schema、状态与回答；pending Request 是流程待办的唯一事实源。
 _Avoid_: wait_id、WebXUI Decision、Agent pending interaction、待办记录
 
 **RequestGroup（请求组）**:
 一次原子提交对应的一组 Request；组内一次校验、一次提交、一起解决。Task 等待整组完成，提交后 flow 恢复其执行。
 _Avoid_: 待办列表、表单副本
 
-**Worker（执行者）**:
-从 flow 领取 Attempt、执行其 Activity、上报结构化结果的执行者；Agent worker 执行 Agent turn，WebXUI 提供领域动作 worker。Worker 不拥有 Task 状态。
-_Avoid_: 流程宿主、后台任务、进程释放/唤起钩子
+**Worker（执行 worker）**:
+从 flow 领取 Attempt、执行 Task 的工作、上报结构化结果的执行者；Agent worker 执行 Agent turn，WebXUI 提供领域动作 worker。Worker 不拥有 Task 状态。
+_Avoid_: worker 释放、后台任务、进程释放/唤起钩子
 
 **托管 Agent 会话（Managed Agent session）**:
 由某个 Agent Task 独占、只用于该 Task 的后台 Agent 会话；跨该 Task 的多个 Attempt 复用，从不切换用户的 active 会话，终态后保留 transcript。
@@ -596,7 +592,7 @@ flow 定义顶层的可选 `layout`，保存节点位置与端点；只用于编
 _Avoid_: 把 layout 放进 `flow` 段、把布局当语义
 
 **定义版本（Revision）**:
-`GET /api/v1/flows/{id}/definition` 返回的整份文档内容哈希（`sha256:...`），用于 `If-Match`。替换已有流时必须带当前 revision；新建可以省略。Task 创建时固定 revision，之后定义变化只影响新 Task。见 #626。
+`GET /api/v1/flows/{id}/definition` 返回的整份文档内容哈希（`sha256:...`），用于 `If-Match`。替换已有流时必须带当前 revision；新建可以省略。见 #626。
 _Avoid_: ETag、版本号（`version` 是定义里的作者版本，不是这个）
 
 **定义改名（Rename）**:
@@ -620,8 +616,8 @@ _Avoid_: 绑定（binding 是 `uses` → provider 的解析）、模板
 _Avoid_: 模板、绑定
 
 **运行（Run）**:
-一条 flow 执行在引擎实现中的记录形态，即根 Task 的实现形态，身份是 `run_id`；状态 queued → running → paused（gate / wait_input / wait / interrupted / manual / journal_limit）→ succeeded / failed / cancelled。暂停原因决定恢复入口：gate 用 `flow.runs.approve`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`。权威状态在 journal 里，控制面投影出 `RunView`。
-_Avoid_: 领域用词（用 Task）、job、实例
+一条 flow 的一次执行，身份是 `run_id`；状态 queued → running → paused（gate / wait_input / wait / interrupted / manual / journal_limit）→ succeeded / failed / cancelled。暂停原因决定恢复入口：gate 用 `flow.runs.approve`，interrupted 用 `flow.runs.recover`，manual 用 `flow.runs.continue`，journal_limit 用 `flow.runs.compact`。run 的权威状态在 journal 里，控制面投影出 `RunView`。
+_Avoid_: 任务、job、实例
 
 **运行记录（Run record）**:
 控制面从 journal 投影出的 `RunView`：run 状态、暂停原因/节点、`bindings`、节点状态与输出、错误与时间。`GET /api/v1/runs` 返回列表，`GET /api/v1/runs/{id}` 返回单条；删除/清空运行数据删的是 journal、起跑文档快照与 blob，不是另一份记录文件。
@@ -692,7 +688,7 @@ _Avoid_: 网关、代理、RPC 通道（会和 UI 的 `/plugin-ui/{id}/rpc` 混�
 _Avoid_: API key、密码、会话、UI token
 
 **宿主桥（host bridge）**:
-run 线程与 daemon 事件循环之间的请求/回送通道：run 线程发 `resolve` / `call`，事件循环用 `Supervisor` 派发 provider 调用，结果与数据块经 mpsc 回到 run 线程。`Supervisor` 只归事件循环所有，run 线程从不直接持有它（ADR-0065）。
+run 线程与 daemon 事件循环之间的请求/回送通道：worker 发 `resolve` / `call`，事件循环用 `Supervisor` 派发 provider 调用，结果与数据块经 mpsc 回到 worker。`Supervisor` 只归事件循环所有，worker 从不直接持有它（ADR-0065）。
 _Avoid_: 回调、代理层、RPC
 
 **起跑文档快照（pinned doc）**:
