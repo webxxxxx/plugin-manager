@@ -181,7 +181,7 @@
   principal 授权（provider 必须等于插件 id）。session 是启动代次内的临时会话，daemon
   重启全部失效；claim 只授予 `binding.version` 与当前注册 provider 契约版本匹配的
   Attempt（不匹配保留排队，不切换 provider），每次 grant 递增 fence；相同 fence/payload
-  重复 finish 幂等，`needs_input` 可原子携带一个 question/approval RequestGroup。
+  重复 finish 幂等，`needs_input` 可原子携带一个 question/approval/gate RequestGroup。
 - `flow.requests.list` / `get` / `answer` 是全局待办入口：operator 走控制通道，Worker
   插件经保留服务 `flow` 只能查询/回答自己 provider 的 WorkUnit；`recovery` 组只能由
   operator 裁决。索引由 work-bearing journal 重建（无第二套存储）；answer 以

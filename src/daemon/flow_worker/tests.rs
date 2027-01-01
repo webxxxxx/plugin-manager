@@ -879,6 +879,21 @@ fn worker_finish_only_accepts_question_approval_or_gate_groups_with_needs_input(
             1_000,
         )
         .is_err());
+    let mut gate_on_completed = base.clone();
+    gate_on_completed["status"] = json!("completed");
+    gate_on_completed["request_group"] = json!({
+        "id": "g-gate-completed",
+        "kind": "gate",
+        "requests": [{"id": "gate-completed", "kind": "gate", "title": "确认？"}]
+    });
+    assert!(runtime
+        .command(
+            &principal("worker-a"),
+            "worker.finish",
+            &gate_on_completed,
+            1_000,
+        )
+        .is_err());
     let mut missing_group = base.clone();
     missing_group["status"] = json!("needs_input");
     assert!(runtime
@@ -889,7 +904,7 @@ fn worker_finish_only_accepts_question_approval_or_gate_groups_with_needs_input(
             1_000,
         )
         .is_err());
-    let mut recovery_group = base;
+    let mut recovery_group = base.clone();
     recovery_group["status"] = json!("needs_input");
     recovery_group["request_group"] = json!({
         "id": "g-2",
@@ -901,6 +916,31 @@ fn worker_finish_only_accepts_question_approval_or_gate_groups_with_needs_input(
             &principal("worker-a"),
             "worker.finish",
             &recovery_group,
+            1_000,
+        )
+        .is_err());
+    let mut mixed_group = base.clone();
+    mixed_group["status"] = json!("needs_input");
+    mixed_group["request_group"] = json!({
+        "id": "g-mixed",
+        "kind": "gate",
+        "requests": [{"id": "r-mixed", "kind": "recovery", "title": "retry?"}]
+    });
+    assert!(runtime
+        .command(&principal("worker-a"), "worker.finish", &mixed_group, 1_000,)
+        .is_err());
+    let mut unknown_group = base;
+    unknown_group["status"] = json!("needs_input");
+    unknown_group["request_group"] = json!({
+        "id": "g-unknown",
+        "kind": "mystery",
+        "requests": [{"id": "u-1", "kind": "mystery", "title": "?"}]
+    });
+    assert!(runtime
+        .command(
+            &principal("worker-a"),
+            "worker.finish",
+            &unknown_group,
             1_000,
         )
         .is_err());

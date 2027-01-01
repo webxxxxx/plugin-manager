@@ -152,11 +152,12 @@ fn ids(response: &Value) -> Vec<String> {
         .collect()
 }
 
-fn finish_question(
+fn finish_wait(
     runtime: &mut FlowRuntime,
     session: &str,
     group_id: &str,
     request_id: &str,
+    kind: RequestKind,
     deadline_ms: Option<u64>,
 ) {
     let grants = claim(runtime, session, &format!("claim-{request_id}"));
@@ -167,12 +168,30 @@ fn finish_question(
         &grants[0],
         "needs_input",
         None,
-        Some(&group(
-            group_id,
-            vec![request(request_id, RequestKind::Question)],
+        Some(&RequestGroupSpec {
+            id: group_id.to_string(),
+            kind,
+            requests: vec![request(request_id, kind)],
             deadline_ms,
-        )),
+        }),
         None,
+    );
+}
+
+fn finish_question(
+    runtime: &mut FlowRuntime,
+    session: &str,
+    group_id: &str,
+    request_id: &str,
+    deadline_ms: Option<u64>,
+) {
+    finish_wait(
+        runtime,
+        session,
+        group_id,
+        request_id,
+        RequestKind::Question,
+        deadline_ms,
     );
 }
 
@@ -738,6 +757,124 @@ fn pending_requests_survive_a_restart_and_can_be_answered() {
             break;
         }
         assert!(Instant::now() < deadline, "重启后的 run 没有完成");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        restarted.raw_view(&run).expect("view").status,
+        RunStatus::Succeeded
+    );
+}
+
+#[test]
+fn gate_request_survives_restart_and_answers_exactly_once() {
+    let mut harness = harness(false);
+    let run = harness.start(activity_doc("gate-restart"), bindings());
+    harness.serve(&run, |view| view.status == RunStatus::Parked);
+    let session = register(&mut harness.runtime);
+    finish_wait(
+        &mut harness.runtime,
+        &session,
+        "group-gate-restart",
+        "gate-restart",
+        RequestKind::Gate,
+        None,
+    );
+    let work = replay_work(&harness.runtime.journal, &run).expect("work");
+    assert_eq!(
+        work.request_groups["group-gate-restart"].state,
+        crate::flow::work::RequestGroupState::Open
+    );
+    assert_eq!(work.requests["gate-restart"].kind, RequestKind::Gate);
+
+    let mut restarted =
+        FlowRuntime::new(&harness.config, Arc::new(Wake::new()), Arc::new(Hub::new()));
+    let listed = restarted
+        .request_command(
+            &Principal::Operator,
+            "requests.list",
+            &json!({"run": run}),
+            9_000,
+        )
+        .expect("list after restart");
+    assert_eq!(ids(&listed), ["gate-restart"]);
+    assert_eq!(listed["requests"][0]["kind"], "gate");
+    let answer_args = json!({
+        "run": run,
+        "group_id": "group-gate-restart",
+        "submission_id": "sub-gate",
+        "answers": {"gate-restart": "approve"}
+    });
+    let answered = restarted
+        .request_command(&Principal::Operator, "requests.answer", &answer_args, 9_001)
+        .expect("answer after restart");
+    assert_eq!(answered["accepted"], true);
+    let attempt_id = answered["attempt_id"].as_str().expect("attempt id");
+    let work = replay_work(&restarted.journal, &run).expect("work");
+    assert_eq!(
+        work.request_groups["group-gate-restart"].state,
+        crate::flow::work::RequestGroupState::Resolved
+    );
+    assert_eq!(work.requests["gate-restart"].answer, Some(json!("approve")));
+    assert_eq!(work.attempts.len(), 2, "gate 回答只创建一个新 Attempt");
+    assert_eq!(work.attempts[attempt_id].cause, AttemptCause::Answer);
+    assert_eq!(
+        work.attempts[attempt_id].input,
+        Some(json!({"answers": {"gate-restart": "approve"}}))
+    );
+    let duplicate = restarted
+        .request_command(&Principal::Operator, "requests.answer", &answer_args, 9_002)
+        .expect("idempotent gate answer");
+    assert_eq!(duplicate, answered);
+    assert_eq!(
+        replay_work(&restarted.journal, &run)
+            .expect("work")
+            .attempts
+            .len(),
+        2,
+        "重复 gate 回答不再创建 Attempt"
+    );
+    let late = restarted
+        .request_command(
+            &Principal::Operator,
+            "requests.answer",
+            &json!({
+                "run": run,
+                "group_id": "group-gate-restart",
+                "submission_id": "sub-gate-late",
+                "answers": {"gate-restart": "rework"}
+            }),
+            9_003,
+        )
+        .expect_err("late gate answer");
+    assert_eq!(late.code.as_deref(), Some("stale_request"));
+
+    let restarted_session = register(&mut restarted);
+    let grants = claim(&mut restarted, &restarted_session, "claim-restart-gate");
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0]["attempt_id"], attempt_id);
+    assert_eq!(
+        grants[0]["input"],
+        json!({"answers": {"gate-restart": "approve"}})
+    );
+    finish(
+        &mut restarted,
+        &restarted_session,
+        &grants[0],
+        "completed",
+        Some(json!({"done": "gate"})),
+        None,
+        None,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        restarted.tick(&harness.host);
+        if restarted
+            .raw_view(&run)
+            .is_some_and(|view| view.status.is_terminal())
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "重启后的 gate run 没有完成");
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(
