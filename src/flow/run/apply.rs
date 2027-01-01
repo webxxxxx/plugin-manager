@@ -1,6 +1,8 @@
 //! run 视图的事件投影与状态机（从 `flow/run.rs` 拆出，文件预算见 #239）。
 
-use crate::flow::event::{Event, EventKind, MailboxEvent, RecoveryAction, SCHEMA, MAILBOX_CAPACITY};
+use crate::flow::event::{
+    Event, EventKind, MailboxEvent, RecoveryAction, MAILBOX_CAPACITY, SCHEMA,
+};
 
 use super::projection::kind_name;
 use super::{
@@ -409,6 +411,18 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
                 });
             }
         }
+        // durable activity 的状态由独立 WorkView 投影；RunView 只推进 seq。
+        // 含 activity 的 run 的 Parked 状态由 activity 节点票加入。
+        EventKind::WorkUnitOpened(_)
+        | EventKind::WorkUnitChanged(_)
+        | EventKind::AttemptQueued(_)
+        | EventKind::AttemptLeased(_)
+        | EventKind::AttemptCancelRequested(_)
+        | EventKind::AttemptFinished(_)
+        | EventKind::AttemptLeaseLost(_)
+        | EventKind::RequestGroupOpened(_)
+        | EventKind::RequestGroupResolved(_)
+        | EventKind::RequestGroupClosed(_) => {}
     }
 
     view.last_seq = event.seq;

@@ -74,7 +74,7 @@ pub(super) fn project(
 }
 
 /// 把一段载荷装进事件：放得下内联就内联，否则写 blob 并只留引用 + 预览。
-fn fit_inline(
+pub(super) fn fit_inline(
     value: Option<Value>,
     store: &JournalStore,
     run: &str,
