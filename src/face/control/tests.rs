@@ -343,6 +343,36 @@ fn flow_v4_methods_parse() {
             include_active: false
         }
     ));
+    assert!(matches!(
+        flow_command(
+            "flow.requests.list",
+            json!({"run": "r-1", "kind": "question", "status": "pending", "deadline": true, "limit": 5}),
+        ),
+        FlowCommand::RequestsList {
+            run: Some(run),
+            kind: Some(kind),
+            status: Some(status),
+            deadline: Some(Value::Bool(true)),
+            limit: Some(5),
+            ..
+        } if run == "r-1" && kind == "question" && status == "pending"
+    ));
+    assert!(matches!(
+        flow_command("flow.requests.get", json!({"id": "q-1", "run": "r-1"})),
+        FlowCommand::RequestGet { id, run: Some(run) } if id == "q-1" && run == "r-1"
+    ));
+    assert!(matches!(
+        flow_command(
+            "flow.requests.answer",
+            json!({
+                "group_id": "g-1",
+                "submission_id": "sub-1",
+                "answers": {"q-1": "yes"}
+            }),
+        ),
+        FlowCommand::RequestAnswer { group_id: Some(group_id), submission_id, .. }
+            if group_id == "g-1" && submission_id == "sub-1"
+    ));
 
     for (method, params, needle) in [
         ("flow.def", json!({}), "requires id"),
@@ -394,6 +424,27 @@ fn flow_v4_methods_parse() {
         ("flow.runs.delete", json!({}), "requires id"),
         ("flow.runs.input", json!({}), "requires id"),
         ("flow.runs.definition", json!({}), "requires id"),
+        ("flow.requests.get", json!({}), "requires id"),
+        (
+            "flow.requests.answer",
+            json!({"group_id": "g-1", "submission_id": "sub-1"}),
+            "requires answers",
+        ),
+        (
+            "flow.requests.answer",
+            json!({"group_id": "g-1", "id": "q-1", "submission_id": "sub-1", "answers": {}}),
+            "requires exactly one",
+        ),
+        (
+            "flow.requests.answer",
+            json!({"group_id": "g-1", "submission_id": "sub-1", "answers": []}),
+            "requires answers",
+        ),
+        (
+            "flow.requests.list",
+            json!({"deadline": "tomorrow"}),
+            "deadline must be",
+        ),
         (
             "flow.runs.list",
             json!({"limit": 0}),

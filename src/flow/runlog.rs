@@ -20,8 +20,8 @@ use super::journal::{Boundary, Error as JournalError, JournalRead, JournalStore,
 use super::run::{apply, NodeView, ProjectionError, RunView, VIEW_INLINE_BUDGET_BYTES};
 use super::work::{is_work_event, WorkView};
 
+mod batch;
 mod started;
-
 /// journal 写入与投影错误的合并类型。
 pub enum LogError {
     Journal(JournalError),

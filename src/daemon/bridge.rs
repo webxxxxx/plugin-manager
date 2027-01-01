@@ -199,8 +199,9 @@ impl Daemon {
         }
     }
 
-    /// `flow` 是 Worker 控制面的保留服务名：能力名是
-    /// `worker.register/claim/heartbeat/finish`（完整方法名 `flow.worker.*`）。
+    /// `flow` 是 durable activity 的保留服务名：能力名是
+    /// `worker.register/claim/heartbeat/finish` 与 `requests.list/get/answer`
+    /// （完整方法名 `flow.worker.*` / `flow.requests.*`）。
     /// 它不注册到服务表、管理工具表或 flow target 目录。
     fn handle_flow_worker_bridge(
         &mut self,
@@ -213,25 +214,26 @@ impl Daemon {
     ) {
         let id = json!(request);
         let principal = Principal::Plugin(plugin.to_string());
-        let frame =
-            match self
-                .flow
-                .worker_command(&principal, capability, arguments, clock.epoch_ms())
-            {
-                Ok(value) => match fit_result(&self.config.paths, value) {
-                    Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
-                    Err(message) => error_frame(id, -32603, &message, None),
-                },
-                Err(error) => {
-                    let code = match error.problem {
-                        Problem::UnknownService => -32601,
-                        Problem::Invalid => -32602,
-                        Problem::Conflict | Problem::Timeout => -32000,
-                        _ => -32603,
-                    };
-                    error_frame(id, code, &error.detail, None)
-                }
-            };
+        let frame = match self.flow.flow_service_command(
+            &principal,
+            capability,
+            arguments,
+            clock.epoch_ms(),
+        ) {
+            Ok(value) => match fit_result(&self.config.paths, value) {
+                Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
+                Err(message) => error_frame(id, -32603, &message, None),
+            },
+            Err(error) => {
+                let code = match error.problem {
+                    Problem::UnknownService => -32601,
+                    Problem::Invalid => -32602,
+                    Problem::Conflict | Problem::Timeout => -32000,
+                    _ => -32603,
+                };
+                error_frame(id, code, &error.detail, None)
+            }
+        };
         send_reply(&reply, frame, plugin);
     }
 

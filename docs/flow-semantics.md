@@ -181,9 +181,44 @@ WorkUnit / Attempt / RequestGroup / Request 的状态与 work 事件由同一条
 旧节点一致）后结束或进入下一个 parked；相同 finish 幂等，节点只结算一次。`needs_input`
 结束 Attempt、让 WorkUnit 进入 `waiting` 并打开一个 RequestGroup，run 保持 parked，不占
 Worker 槽或图线程。当前切片不自动重试失败 Attempt；`policy.retry` 预算固定在 WorkUnit 里，
-Request 回答、取消、重试与租约丢失恢复由后续票接入。
+Request 回答已接入；取消、重试与租约丢失恢复由后续票接入。
 旧的 `flow::worker` 释放/唤起 seam 把 parked 视为可安全释放（没有图线程，状态都在
 journal）；唤起后 daemon 恢复入口仍按上面的可结算条件决定是否起图线程。
+
+### 4.3 Request 查询与回答（#1188）
+
+`flow.requests.list` / `flow.requests.get` / `flow.requests.answer` 是全局查询与回答入口：
+operator 通过控制通道调用（`flow.requests.*`），Worker 插件通过 `svcd.call` 的保留服务
+`flow` 调用同名能力（完整方法名也是 `flow.requests.*`）。operator 可读全部；Worker 插件只能
+看到和回答 `WorkUnit.binding.provider` 等于自己插件 id 的 Request。索引每次都从
+work-bearing journal 的 WorkView 重建，不落第二份状态。
+
+- `list` 支持 `run` / `flow` / `kind` / `provider` / `status` / `deadline` 与
+  `work_unit_id` 过滤；`status` 缺省包含全部（`pending` / `resolved` / `cancelled`，
+  也接受 `open` / `closed` / `all`），`deadline` 为数字时匹配该毫秒值、为布尔时按
+  “是否有 deadline”过滤。结果按 `(deadline_ms, run_id, request_id)` 排序，`limit`
+  默认 100、范围 1..=1000；响应 `{requests:[...], next?: cursor}`，`cursor` 是不透明
+  的 key 游标，下一页不重不漏。输入同时接受 `run_id`→`run`、`work_unit`→
+  `work_unit_id`、`group`→`group_id`、`id`→`request_id` 的简称；响应的
+  `run` / `status` / `deadline` 分别与 `run_id` / `state` / `deadline_ms` 同值。
+- `get` 用 `{id, run?}` 读取一条 Request（`id` 是组内 request id；跨 run 重名时
+  必须带 `run`）。响应包含 `run_id` / `flow` / `provider` / `node` / `group_id` /
+  `work_unit_id` / `attempt_id` / `kind` / `title` / `description` / `schema` /
+  `owner` / `role` / `state` / `answer` / `group_state` / `submission_id` /
+  `deadline_ms` 等投影字段。
+- `answer` 用 `{group_id 或 request_id, run?, submission_id, answers}` 一次回答整个
+  RequestGroup；`answers` 是 `request id → value` 的对象，必须恰好覆盖组内全部
+  Request，非空 schema 按共享表单子集校验，任一项非法或缺失则整组不写。全部合法时
+  同一次 commit 写 `request_group.resolved` 与 `attempt.queued`（ordinal 递增、cause
+  `answer`、input 为 `{answers:{...}}`、继承 WorkUnit 的 `worker_context`），然后由
+  Worker 领取新 Attempt。`submission_id` 是幂等键：相同 id 与相同答案返回原结果；
+  相同 id 不同答案、已解决组换 id 或已关闭组的迟到答案都拒绝，不创建新 Attempt。
+  Worker 的 `needs_input` finish 只接受 `question` / `approval` RequestGroup，且必须与
+  `needs_input` 同时出现。
+- RequestGroup 带 `deadline_ms` 且到期时，`FlowRuntime` 的 tick 会关闭该组（reason
+  `deadline`）、取消其 pending Request，并把对应 WorkUnit 置为 `failed`
+  （`class = request_deadline`），随后由 parked 恢复线程按普通节点失败结算；不会静默
+  创建新 Attempt。自动重试或 recovery Request 的恢复策略仍由后续票接入。
 
 ## 5. 取消与子流
 
@@ -316,8 +351,11 @@ journal）；唤起后 daemon 恢复入口仍按上面的可结算条件决定�
 `flow.runs.start` / `flow.runs.list` / `flow.runs.get` / `flow.runs.input` /
 `flow.runs.definition` / `flow.runs.submit` / `flow.runs.approve` / `flow.runs.signal` /
 `flow.runs.recover` / `flow.runs.cancel` / `flow.runs.pause` / `flow.runs.continue` /
-`flow.runs.compact` / `flow.runs.delete` / `flow.runs.clear` / `flow.runs.retry`。
+`flow.runs.compact` / `flow.runs.delete` / `flow.runs.clear` / `flow.runs.retry` /
+`flow.requests.list` / `flow.requests.get` / `flow.requests.answer`。
 
+Request 方法目前经控制通道；Worker 插件经 `svcd.call` 的保留服务 `flow` 调用
+`requests.list` / `requests.get` / `requests.answer`。
 HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`、`/api/v1/editor/descriptors`）与 CLI
 （`flow …`）是同一层投影；MCP 工具名见 `src/wire/control/management.rs` 的
 `FLOW_TOOLS`。run 的外部契约（起跑快照、同步校验错误、wait_id 幂等、固定 bindings、
