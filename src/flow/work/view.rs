@@ -4,6 +4,8 @@
 
 use std::collections::BTreeSet;
 
+use serde_json::Value;
+
 use crate::flow::event::{Event, EventKind, SCHEMA};
 use crate::flow::run::{ProjectionError, RunError};
 use crate::flow::work::is_work_event;
@@ -130,6 +132,7 @@ impl WorkView {
             state: WorkUnitState::Queued,
             active_attempt: None,
             last_error: None,
+            output: None,
         };
         let attempt = Attempt {
             id: opened.attempt_id.clone(),
@@ -147,6 +150,7 @@ impl WorkView {
             output_blob: None,
             output_preview: None,
             error: None,
+            not_before_ms: None,
         };
         self.creation_index
             .insert(opened.creation_key.clone(), opened.work_unit_id.clone());
@@ -172,25 +176,57 @@ impl WorkView {
                 "活跃 Attempt 未结束时不能直接改变 WorkUnit",
             ));
         }
-        if !matches!(
-            changed.state,
-            WorkUnitState::Failed | WorkUnitState::Cancelled
-        ) {
-            return Err(fail(
-                "workunit.changed",
-                "只允许把 WorkUnit 结束为 failed/cancelled",
-            ));
+        match changed.state {
+            WorkUnitState::Completed => {
+                if changed.output.is_none() {
+                    return Err(fail(
+                        "workunit.changed",
+                        "completed 必须携带显式 output",
+                    ));
+                }
+                if self.request_groups.values().any(|group| {
+                    group.work_unit_id == changed.work_unit_id
+                        && group.state == RequestGroupState::Open
+                }) {
+                    return Err(fail(
+                        "workunit.changed",
+                        "存在打开的 RequestGroup",
+                    ));
+                }
+                let unit = self
+                    .work_units
+                    .get_mut(&changed.work_unit_id)
+                    .ok_or_else(|| fail("workunit.changed", "WorkUnit 不存在"))?;
+                unit.state = WorkUnitState::Completed;
+                unit.active_attempt = None;
+                unit.last_error = None;
+                unit.output = changed.output.clone();
+            }
+            WorkUnitState::Failed | WorkUnitState::Cancelled => {
+                if changed.output.is_some() {
+                    return Err(fail(
+                        "workunit.changed",
+                        "只有 completed 可以携带 output",
+                    ));
+                }
+                if changed.state == WorkUnitState::Cancelled {
+                    self.close_open_groups(&changed.work_unit_id, "work unit cancelled")?;
+                }
+                let unit = self
+                    .work_units
+                    .get_mut(&changed.work_unit_id)
+                    .ok_or_else(|| fail("workunit.changed", "WorkUnit 不存在"))?;
+                unit.state = changed.state;
+                unit.active_attempt = None;
+                unit.last_error = changed.error.clone();
+            }
+            _ => {
+                return Err(fail(
+                    "workunit.changed",
+                    "只允许把 WorkUnit 结束为 completed/failed/cancelled",
+                ))
+            }
         }
-        if changed.state == WorkUnitState::Cancelled {
-            self.close_open_groups(&changed.work_unit_id, "work unit cancelled")?;
-        }
-        let unit = self
-            .work_units
-            .get_mut(&changed.work_unit_id)
-            .ok_or_else(|| fail("workunit.changed", "WorkUnit 不存在"))?;
-        unit.state = changed.state;
-        unit.active_attempt = None;
-        unit.last_error = changed.error.clone();
         Ok(())
     }
 
@@ -255,6 +291,7 @@ impl WorkView {
             output_blob: None,
             output_preview: None,
             error: None,
+            not_before_ms: queued.not_before_ms,
         };
         self.attempts.insert(queued.attempt_id.clone(), attempt);
         let unit = self
@@ -441,6 +478,11 @@ impl WorkView {
                 unit.state = WorkUnitState::Completed;
                 unit.active_attempt = None;
                 unit.last_error = None;
+                unit.output = Some(WorkOutput {
+                    value: finished.output.clone().unwrap_or(Value::Null),
+                    blob: finished.output_blob.clone(),
+                    preview: finished.output_preview.clone(),
+                });
             }
             AttemptOutcome::NeedsInput => {
                 let group = finished

@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::flow::run::RunStatus;
 use crate::platform::log::{record, Level};
 
 use super::{ClearReport, FlowRuntime};
@@ -56,6 +57,9 @@ impl FlowRuntime {
             if let Some(active) = self.runs.remove(&run) {
                 let _ = active.handle.join();
             }
+            self.workers.forget_run(&run);
+            self.pending_resumes.remove(&run);
+            self.request_deadlines.remove(&run);
             match self.journal.remove(&run) {
                 Ok(_) => {
                     self.hub.forget(&run);
@@ -87,6 +91,13 @@ impl FlowRuntime {
     /// 所以调用方即使占着事件循环，run 也能自行收口。超过时限仍没退出
     /// 的 run 返回 `false`，由调用方保留它的运行数据。
     fn stop_for_clear(&mut self, run: &str, deadline: Instant) -> bool {
+        if self
+            .view(run)
+            .is_some_and(|view| view.status == RunStatus::Parked)
+        {
+            let _ = self.cancel(run, Some("清空运行数据".to_string()));
+            return !self.runs.contains_key(run);
+        }
         let Some(active) = self.runs.get(run) else {
             // 没有推进线程的 run（子 run 或孤儿 journal）没有可等的线程。
             return true;

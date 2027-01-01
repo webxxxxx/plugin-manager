@@ -139,18 +139,31 @@ impl<R: CapabilityRouter> Engine<'_, R> {
 
         match unit.state {
             WorkUnitState::Completed => {
-                let Some(done) = self.log.work().completed_attempt(&work_unit_id).cloned() else {
-                    return Err(NodeError::Fatal(EngineError::Invalid(format!(
-                        "activity 节点 {id} 的 WorkUnit {work_unit_id} 已完成但没有 completed Attempt"
-                    ))));
-                };
-                let reply = match &done.output_blob {
-                    Some(blob) => self
-                        .log
-                        .store()
-                        .read_blob_value(&run_id, blob)
-                        .map_err(EngineError::from)?,
-                    None => done.output.clone().unwrap_or(Value::Null),
+                let reply = match &unit.output {
+                    Some(output) => match &output.blob {
+                        Some(blob) => self
+                            .log
+                            .store()
+                            .read_blob_value(&run_id, blob)
+                            .map_err(EngineError::from)?,
+                        None => output.value.clone(),
+                    },
+                    None => {
+                        let Some(done) = self.log.work().completed_attempt(&work_unit_id).cloned()
+                        else {
+                            return Err(NodeError::Fatal(EngineError::Invalid(format!(
+                                "activity 节点 {id} 的 WorkUnit {work_unit_id} 已完成但没有输出"
+                            ))));
+                        };
+                        match &done.output_blob {
+                            Some(blob) => self
+                                .log
+                                .store()
+                                .read_blob_value(&run_id, blob)
+                                .map_err(EngineError::from)?,
+                            None => done.output.clone().unwrap_or(Value::Null),
+                        }
+                    }
                 };
                 let mapped = match &activity.output {
                     Some(mapping) => {

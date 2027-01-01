@@ -1,5 +1,5 @@
-use crate::flow::event::{EventKind, RequestGroupClosed, WorkUnitChanged};
-use crate::flow::run::{RunError, RunStatus};
+use crate::flow::event::{EventKind, RequestGroupClosed};
+use crate::flow::run::RunStatus;
 use crate::flow::runlog::RunLog;
 use crate::flow::work::{RequestGroupState, WorkUnitState};
 use crate::platform::log::{record, Level};
@@ -62,9 +62,8 @@ impl FlowRuntime {
             .map_or(next, |deadline| next.min(deadline))
     }
 
-    /// 关闭已到期的 RequestGroup，并让对应 WorkUnit 以 `request_deadline` 失败。
-    ///
-    /// 不自动创建新 Attempt；自动重试/recovery Request 的策略属于后续恢复票。
+    /// 关闭已到期的 RequestGroup，并按该 WorkUnit 的绑定/重试预算走自动重试、
+    /// recovery RequestGroup 或 `request_deadline` 失败（ADR-0083 §6.5）。
     pub(in crate::daemon::flow_runtime) fn expire_requests(&mut self, now_ms: u64) {
         let due: Vec<String> = self
             .request_deadlines
@@ -113,6 +112,7 @@ impl FlowRuntime {
                 })
                 .collect();
             let mut events = Vec::new();
+            let run_status = log.view().status;
             for (group_id, deadline) in expired {
                 let Some(group) = log.work().request_groups.get(&group_id).cloned() else {
                     continue;
@@ -123,20 +123,19 @@ impl FlowRuntime {
                 if unit.state != WorkUnitState::Waiting {
                     continue;
                 }
+                let followups = crate::flow::work::request_deadline_followups(
+                    run_status,
+                    log.work(),
+                    &unit,
+                    &group_id,
+                    deadline,
+                    now_ms,
+                );
                 events.push(EventKind::RequestGroupClosed(RequestGroupClosed {
                     group_id: group_id.clone(),
                     reason: "deadline".into(),
                 }));
-                events.push(EventKind::WorkUnitChanged(WorkUnitChanged {
-                    work_unit_id: unit.id,
-                    state: WorkUnitState::Failed,
-                    error: Some(RunError {
-                        class: "request_deadline".into(),
-                        detail: format!(
-                            "RequestGroup {group_id} 在 deadline {deadline} 前未收到回答"
-                        ),
-                    }),
-                }));
+                events.extend(followups);
             }
             if events.is_empty() {
                 self.refresh_request_deadline(&run_id);

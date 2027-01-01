@@ -3,6 +3,7 @@
 use crate::flow::event::{
     Event, EventKind, MailboxEvent, RecoveryAction, MAILBOX_CAPACITY, SCHEMA,
 };
+use crate::flow::work::{AttemptOutcome, WorkUnitState};
 
 use super::projection::kind_name;
 use super::{
@@ -26,12 +27,7 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
             found: event.seq,
         });
     }
-    if view.is_terminal()
-        && !matches!(
-            event.kind,
-            EventKind::JournalTruncated(_) | EventKind::OutputPruned(_) | EventKind::RunRetried(_)
-        )
-    {
+    if view.is_terminal() && !allowed_after_terminal(&event.kind) {
         return Err(ProjectionError::Unexpected {
             status: view.status,
             event: kind_name(&event.kind),
@@ -438,6 +434,28 @@ pub fn apply(view: &mut RunView, event: &Event) -> Result<(), ProjectionError> {
 
     view.last_seq = event.seq;
     Ok(())
+}
+
+/// 终态 run 仍可能收到 Worker 对已取消活跃 Attempt 的迟到收尾/租约丢失
+/// （ADR-0083 §7）：只允许不会复活 run/WorkUnit 的工作事件，其余一律拒绝。
+fn allowed_after_terminal(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::JournalTruncated(_) | EventKind::OutputPruned(_) | EventKind::RunRetried(_) => {
+            true
+        }
+        EventKind::AttemptCancelRequested(_)
+        | EventKind::AttemptLeaseLost(_)
+        | EventKind::RequestGroupClosed(_) => true,
+        EventKind::AttemptFinished(finished) => matches!(
+            finished.status,
+            AttemptOutcome::Cancelled | AttemptOutcome::Failed
+        ),
+        EventKind::WorkUnitChanged(changed) => matches!(
+            changed.state,
+            WorkUnitState::Failed | WorkUnitState::Cancelled
+        ),
+        _ => false,
+    }
 }
 
 fn transition(

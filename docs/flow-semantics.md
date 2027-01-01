@@ -180,10 +180,54 @@ WorkUnit / Attempt / RequestGroup / Request 的状态与 work 事件由同一条
 `run.resumed`，按 WorkView 的状态结算 activity 节点（`out` 映射、`on_error`、成功/失败边与
 旧节点一致）后结束或进入下一个 parked；相同 finish 幂等，节点只结算一次。`needs_input`
 结束 Attempt、让 WorkUnit 进入 `waiting` 并打开一个 RequestGroup，run 保持 parked，不占
-Worker 槽或图线程。当前切片不自动重试失败 Attempt；`policy.retry` 预算固定在 WorkUnit 里，
-Request 回答已接入；取消、重试与租约丢失恢复由后续票接入。
+Worker 槽或图线程。`policy.retry` 预算固定在 WorkUnit 里。
+
+失败、租约丢失、活动超时与 Request 到期的恢复规则（ADR-0083 §3、§5、§7）：
+
+- 自动重试仅针对 `ResolvedBinding::retry_safe()`（只读或声明幂等）且未超过固定预算的失败。
+  失败计数是同一 WorkUnit 内 `failed` Attempt 加上因 `deadline` 关闭的 RequestGroup 数；
+  `needs_input` 与回答动作本身不消耗预算，但回答后 Attempt 若以 `failed` 结束，这次
+  失败仍计入。预算内自动排队下一个 Attempt（ordinal + 1、cause `retry`、继承
+  失败 Attempt 的输入/worker_context 快照），每次领取仍分配新的 lease/fence；
+  `retry_backoff_ms > 0` 时 Attempt 带 `not_before_ms`，claim 在到点前不授予并返回
+  `retry_after_ms`。预算耗尽的读/幂等写不创建新 Attempt，把 WorkUnit 置为 `failed`
+  （保留原失败 class）后由引擎把节点结算为失败。
+- `policy.timeout_secs` 从 lease 授予时刻起算，由 tick 与 Worker 控制调用结算；超时的
+  Attempt 以 `timeout` 失败、租约撤销，之后的 heartbeat/finish 返回 `stale_lease`。
+- lease 过期或 daemon 重启遇到未结算 lease 时记录一次 `attempt.lease_lost`（class
+  `lease_lost`），再按上面的失败规则处理（读/幂等写自动重试，非幂等写进入 recovery）；
+  重启后的旧 `session_id` 一律无效。
+- 非幂等/写入类 Attempt 失败、租约丢失或超时时不自动重跑，而是创建 `recovery`
+  RequestGroup（一个 kind 为 `recovery` 的 Request，无默认 deadline），不创建新 Attempt，
+  run 保持 parked。Request 的 schema 公开 `command` 枚举并拒绝额外字段，payload 必须带
+  `command`；`mark_success` 的 `output` 必填性由答案校验强制（schema 子集无法表达条件必填）。
+- Request 到期时关闭该组；读/幂等写在预算内自动重试，非幂等写转为 recovery
+  RequestGroup，预算耗尽的读/幂等写才以 `request_deadline` 失败 WorkUnit；不会静默创建
+  Attempt。
+- `flow.requests.answer` 对 recovery 组的答案是一个对象：
+  `{"command":"retry"}` 创建 cause `recovery` 的新 Attempt（新 fence，不消耗自动重试预算）；
+  `{"command":"fail"}` 把 WorkUnit 置为 `failed`（class `recovery_failed`）；
+  `{"command":"cancel"}` 把 WorkUnit 置为 `cancelled`（class `activity_cancelled`，节点按
+  失败结算）；`{"command":"mark_success","output":...}` 要求 `output` 键显式存在（可以是
+  JSON null），把 WorkUnit 置为 `completed` 并携带该输出，引擎按 `out` 映射结算节点。
+  缺少 `output`、额外字段或未知命令都是 `invalid_input`，整组不写；resolution 与后续事件
+  同一 commit，重复 `submission_id` 幂等，迟到/不一致答案拒绝。recovery 组只能由 operator
+  裁决，产生该 WorkUnit 的 Worker 插件即使能查询/看到请求，也不能自答 retry/mark_success。
+
+取消根 run（含 parked）是持久且幂等的：关闭所有 pending RequestGroup、取消排队 Attempt、
+把等待中的 WorkUnit 直接取消；已有租约的活跃 Attempt 只写 `attempt.cancel_requested`，
+Worker 在下一次 heartbeat 看到 `cancel_requested: true`。取消后迟到的 `completed` /
+`failed` / `needs_input` finish 返回 `run_finished`，只有 `cancelled` finish 可以收尾该
+Attempt；迟到答案返回 `request_closed`，迟到结果与答案都不会复活 WorkUnit 或 run。重复
+取消已取消的 run 返回成功且不写新事件。`flow.runs.clear --include-active` 会先走同样的
+parked 取消再删除数据并丢弃该 run 的 Worker lease；不带 `include_active` 时 parked 与其它
+未结束 run 一样跳过。
+
 旧的 `flow::worker` 释放/唤起 seam 把 parked 视为可安全释放（没有图线程，状态都在
-journal）；唤起后 daemon 恢复入口仍按上面的可结算条件决定是否起图线程。
+journal）；唤起后 daemon 恢复入口仍按上面的可结算条件决定是否起图线程。parked 上的
+pending Request 与未结算 Attempt 都留在 journal；活跃 Attempt 的 lease 在进程重启后按
+`lease_lost` + 恢复策略处理，不会静默丢失。旧 job 的 `interrupted`、旧
+`paused(interrupted)` 恢复与旧 `wait_id` 语义不变。
 
 ### 4.3 Request 查询与回答（#1188）
 
@@ -216,15 +260,15 @@ work-bearing journal 的 WorkView 重建，不落第二份状态。
   Worker 的 `needs_input` finish 只接受 `question` / `approval` RequestGroup，且必须与
   `needs_input` 同时出现。
 - RequestGroup 带 `deadline_ms` 且到期时，`FlowRuntime` 的 tick 会关闭该组（reason
-  `deadline`）、取消其 pending Request，并把对应 WorkUnit 置为 `failed`
-  （`class = request_deadline`），随后由 parked 恢复线程按普通节点失败结算；不会静默
-  创建新 Attempt。自动重试或 recovery Request 的恢复策略仍由后续票接入。
+  `deadline`）、取消其 pending Request，并按 §4.2 的恢复规则自动重试、打开 recovery
+  RequestGroup 或以 `request_deadline` 失败 WorkUnit；不会静默创建新 Attempt。
 
 ## 5. 取消与子流
 
-`flow.runs.cancel` 取消整条 run（含未结算节点）；取消是级联的：父 run 取消/超时会取消子 run，
-子 run 被取消不反推父 run 状态。`subflow` 节点产生独立子 run（自己的 journal 与暂停令牌），
-父节点在派发前把预分配的 child run id 与坐标写进 `step.dispatched`；详见
+`flow.runs.cancel` 取消整条 run（含未结算节点与 parked 的 durable work，见 §4.2）；取消是
+级联的：父 run 取消/超时会取消子 run，子 run 被取消不反推父 run 状态。`subflow` 节点产生
+独立子 run（自己的 journal 与暂停令牌），父节点在派发前把预分配的 child run id 与坐标写进
+`step.dispatched`；详见
 [docs/flow-subflows.md](flow-subflows.md)。
 
 ## 6. journal、恢复与清理

@@ -244,6 +244,11 @@ fn live_output_blobs(read: &JournalRead) -> Option<BTreeSet<String>> {
             if let Some(blob) = &unit.input_blob {
                 put(&mut owners, blob, format!("wu:{id}:in"));
             }
+            if let Some(output) = &unit.output {
+                if let Some(blob) = &output.blob {
+                    put(&mut owners, blob, format!("wu:{id}:out"));
+                }
+            }
         }
         for (id, attempt) in &work.attempts {
             if let Some(blob) = &attempt.input_blob {
@@ -285,6 +290,17 @@ fn live_output_blobs(read: &JournalRead) -> Option<BTreeSet<String>> {
             EventKind::AttemptFinished(finished) => {
                 if let Some(blob) = &finished.output_blob {
                     put(&mut owners, blob, format!("a:{}:out", finished.attempt_id));
+                }
+            }
+            EventKind::WorkUnitChanged(changed) => {
+                if let Some(output) = &changed.output {
+                    if let Some(blob) = &output.blob {
+                        put(
+                            &mut owners,
+                            blob,
+                            format!("wu:{}:out", changed.work_unit_id),
+                        );
+                    }
                 }
             }
             _ => {}

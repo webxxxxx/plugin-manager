@@ -131,6 +131,22 @@ pub struct WorkUnit {
     pub active_attempt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<RunError>,
+    /// 显式成功输出（恢复命令 `mark_success`）；普通 Worker finish 会由
+    /// completed Attempt 的输出补齐到同一字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<WorkOutput>,
+}
+
+/// WorkUnit 的最终输出：`value` 允许是 JSON null（显式输出）；大值投影成
+/// blob 时 `value` 置 null，读取端优先按 `blob` 解析。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkOutput {
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<BlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 /// Worker 对 WorkUnit 的一次有界执行。
@@ -162,6 +178,9 @@ pub struct Attempt {
     pub output_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
+    /// 自动重试的退避截止时刻；缺省表示立即可领取。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

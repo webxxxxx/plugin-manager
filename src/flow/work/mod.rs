@@ -3,10 +3,14 @@
 //! 本模块只描述 WorkUnit/Attempt/RequestGroup/Request 的持久状态与投影；
 //! 引擎挂起、Worker 控制面和 Request API 在后续票接入。
 
+pub mod cancel;
 pub mod model;
+pub mod recovery;
 pub mod view;
 
+pub use cancel::cancel_events;
 pub use model::*;
+pub use recovery::{attempt_failure_followups, queued_attempt, request_deadline_followups};
 
 use crate::flow::event::EventKind;
 

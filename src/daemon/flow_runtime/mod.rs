@@ -10,6 +10,7 @@
 //! run 是 journal，不是内存对象：进程重启后 [`FlowRuntime::recover`] 逐条重放，
 //! 未结束的重新起线程继续跑（引擎自己会把崩溃中的在飞调用写成 paused）。
 
+mod cancel;
 mod clear;
 mod compact;
 mod control;
@@ -20,6 +21,7 @@ mod recovery;
 mod requests;
 mod waits;
 mod worker;
+mod worker_events;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -50,7 +52,6 @@ use crate::flow::validate::describe_issues;
 use crate::flow::{config, doc::FlowDoc};
 use crate::kernel::contract::CapabilityName;
 use crate::kernel::events::HostEventBus;
-use crate::kernel::failure::ProblemError;
 use crate::kernel::registry::Registry;
 use crate::platform::config::Config;
 use crate::platform::host::wake::Wake;
@@ -270,30 +271,6 @@ impl FlowRuntime {
         self
     }
 
-    /// `svcd.call` 的 `flow` 服务：durable activity 的 Worker 控制面。
-    pub(in crate::daemon) fn worker_command(
-        &mut self,
-        principal: &Principal,
-        capability: &str,
-        arguments: &Value,
-        now_ms: u64,
-    ) -> Result<Value, ProblemError> {
-        let finish = capability == "worker.finish";
-        let result = self
-            .workers
-            .command(principal, capability, arguments, now_ms)?;
-        if finish {
-            if let Some(run_id) = result.get("run_id").and_then(Value::as_str) {
-                self.pending_resumes.insert(run_id.to_string());
-                self.refresh_request_deadline(run_id);
-            }
-            // finish 已经 commit；旧图线程若还没发 done，交给下一次 tick 继续。
-            self.reap();
-            self.resume_pending_parked();
-        }
-        Ok(result)
-    }
-
     /// 起一条 run：按 id 读文档，然后走 [`FlowRuntime::start_doc`]。
     /// 读完就交给同一条起跑路径，HTTP 层与调度器不会各有一份校验。
     pub fn start(
@@ -477,6 +454,7 @@ impl FlowRuntime {
     /// 测试注入时钟的 [`FlowRuntime::tick`]；生产固定走 [`SystemClock`]。
     pub fn tick_at(&mut self, host: &Supervisor, now_ms: u64) {
         self.reap();
+        self.expire_worker_leases(now_ms);
         self.expire_requests(now_ms);
         self.resume_pending_parked();
         self.scan_triggers(now_ms);
@@ -797,33 +775,6 @@ impl FlowRuntime {
         Ok(())
     }
 
-    pub fn cancel(&mut self, run: &str, reason: Option<String>) -> Result<(), ControlError> {
-        let reason_label = reason.clone().unwrap_or_default();
-        self.request_cancel(run, reason)?;
-        self.log.line(
-            Level::Info,
-            &format!("run {run}: 取消已接受（reason: {reason_label:?}）"),
-        );
-        Ok(())
-    }
-
-    /// 置取消令牌并把取消命令投给 worker；调用方负责记日志/等待收口。
-    fn request_cancel(&self, run: &str, reason: Option<String>) -> Result<(), ControlError> {
-        let Some(active) = self.runs.get(run) else {
-            return Err(self.inactive(run));
-        };
-        if lock(&active.view).status.is_terminal() {
-            return Err(ControlError::Finished(run.to_string()));
-        }
-        // 取消优先于暂停：清掉暂停令牌，免得 worker 在取消之前又停成 manual。
-        active.pause.resume();
-        active.cancel.cancel();
-        active
-            .commands
-            .send(Command::Cancel { reason })
-            .map_err(|_| ControlError::NotActive(run.to_string()))
-    }
-
     /// 操作员暂停：`running`（含投影为 running 的定时等待）有效，其它状态 409。
     ///
     /// 只置位共享令牌，不直接改 journal：worker 在下一个派发边界写
@@ -867,6 +818,9 @@ impl FlowRuntime {
         if let Some(active) = self.runs.remove(run) {
             let _ = active.handle.join();
         }
+        self.workers.forget_run(run);
+        self.pending_resumes.remove(run);
+        self.request_deadlines.remove(run);
         let removed = match self.journal.remove(run) {
             Ok(removed) => removed,
             Err(error) => {
@@ -1149,6 +1103,10 @@ fn lock(view: &Mutex<RunView>) -> std::sync::MutexGuard<'_, RunView> {
 mod activity_tests;
 #[cfg(test)]
 mod clear_tests;
+#[cfg(test)]
+mod durable_cancel_tests;
+#[cfg(test)]
+mod durable_recovery_tests;
 #[cfg(test)]
 mod edge_tests;
 #[cfg(test)]

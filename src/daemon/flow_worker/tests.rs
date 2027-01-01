@@ -7,7 +7,9 @@ use crate::flow::binding::ResolvedBinding;
 use crate::flow::doc::Effect;
 use crate::flow::event::{EventKind, RunQueued};
 use crate::flow::journal::JournalConfig;
-use crate::flow::work::{AttemptState, WorkUnitState};
+use crate::flow::work::{
+    AttemptCause, AttemptState, RequestGroupState, RequestKind, WorkPolicy, WorkUnitState,
+};
 use crate::platform::test_support::TempDir;
 
 fn store(dir: &TempDir) -> JournalStore {
@@ -27,6 +29,26 @@ fn queued() -> RunQueued {
 }
 
 fn seed(store: &JournalStore, run_id: &str, provider: &str, node: &str) {
+    seed_with(
+        store,
+        run_id,
+        provider,
+        node,
+        Effect::Write,
+        false,
+        WorkPolicy::default(),
+    );
+}
+
+fn seed_with(
+    store: &JournalStore,
+    run_id: &str,
+    provider: &str,
+    node: &str,
+    effect: Effect,
+    idempotent: bool,
+    policy: WorkPolicy,
+) {
     let mut log = RunLog::create(store, run_id, queued(), 100).expect("create");
     log.append(EventKind::RunStarted, 100).expect("started");
     log.append(
@@ -40,11 +62,11 @@ fn seed(store: &JournalStore, run_id: &str, provider: &str, node: &str) {
             binding: ResolvedBinding {
                 provider: provider.into(),
                 version: "1.0.0".into(),
-                effect: Effect::Write,
-                idempotent: false,
+                effect,
+                idempotent,
                 stream: false,
             },
-            policy: crate::flow::work::WorkPolicy::default(),
+            policy,
             input: Some(json!({"run": run_id})),
             input_blob: None,
             input_preview: None,
@@ -116,6 +138,32 @@ fn finish(
         }),
         now_ms,
     )
+}
+
+fn finish_with(
+    runtime: &mut WorkerRuntime,
+    plugin: &str,
+    session: &str,
+    grant: &Value,
+    status: &str,
+    output: Option<Value>,
+    error: Option<Value>,
+    now_ms: u64,
+) -> Result<Value, ProblemError> {
+    let mut arguments = json!({
+        "session_id": session,
+        "attempt_id": grant["attempt_id"],
+        "lease_id": grant["lease_id"],
+        "fence": grant["fence"],
+        "status": status,
+    });
+    if let Some(output) = output {
+        arguments["output"] = output;
+    }
+    if let Some(error) = error {
+        arguments["error"] = error;
+    }
+    runtime.command(&principal(plugin), "worker.finish", &arguments, now_ms)
 }
 
 #[test]
@@ -306,42 +354,43 @@ fn heartbeat_extends_the_lease_without_writing_the_journal() {
 }
 
 #[test]
-fn an_expired_lease_becomes_lease_lost_and_a_new_attempt_gets_a_higher_fence() {
+fn an_expired_lease_becomes_lease_lost_and_a_retried_attempt_gets_a_higher_fence() {
     let dir = TempDir::new();
     let store = store(&dir);
-    seed(&store, "run-1", "worker-a", "impl");
+    seed_with(
+        &store,
+        "run-1",
+        "worker-a",
+        "impl",
+        Effect::Read,
+        true,
+        WorkPolicy {
+            retry_attempts: 1,
+            ..WorkPolicy::default()
+        },
+    );
     let mut runtime = WorkerRuntime::new(store.clone(), BTreeMap::new());
     let session = register(&mut runtime, "worker-a", Some(1));
     let first = claim(&mut runtime, "worker-a", &session, "claim-1", 1_000);
     let first_fence = first[0]["fence"].as_u64().unwrap();
     let expired_at = 1_000 + DEFAULT_LEASE_MS + 1;
-    // 下一次控制调用会先结算过期租约；此时还没有新 Attempt。
-    assert!(claim(&mut runtime, "worker-a", &session, "claim-2", expired_at).is_empty());
+    // 下一次控制调用会先结算过期租约；读绑定在预算内自动排队并领取新 Attempt。
+    let second = claim(&mut runtime, "worker-a", &session, "claim-2", expired_at);
+    assert_eq!(second.len(), 1);
     let view = replay_work(&store, "run-1").expect("work view");
     assert_eq!(view.attempts["att-run-1-1"].state, AttemptState::Failed);
-    assert_eq!(view.work_units["wu-run-1"].state, WorkUnitState::Waiting);
-
-    let mut log = RunLog::open(&store, "run-1").expect("open");
-    log.append(
-        EventKind::AttemptQueued(crate::flow::event::AttemptQueued {
-            work_unit_id: "wu-run-1".into(),
-            attempt_id: "att-run-1-2".into(),
-            ordinal: 2,
-            cause: crate::flow::work::AttemptCause::Retry,
-            input: None,
-            input_blob: None,
-            input_preview: None,
-            worker_context: None,
-        }),
-        expired_at,
-    )
-    .expect("retry queued");
-    log.commit().expect("commit");
-
-    let second = claim(&mut runtime, "worker-a", &session, "claim-3", expired_at);
-    assert_eq!(second.len(), 1);
+    assert_eq!(view.attempts.len(), 2);
+    assert_eq!(
+        view.latest_attempt("wu-run-1")
+            .expect("retry attempt")
+            .cause,
+        AttemptCause::Retry
+    );
+    assert_eq!(
+        second[0]["attempt_id"],
+        view.latest_attempt("wu-run-1").unwrap().id
+    );
     assert!(second[0]["fence"].as_u64().unwrap() > first_fence);
-    assert_eq!(second[0]["attempt_id"], "att-run-1-2");
     assert!(runtime
         .command(
             &principal("worker-a"),
@@ -354,6 +403,367 @@ fn an_expired_lease_becomes_lease_lost_and_a_new_attempt_gets_a_higher_fence() {
                 "status": "completed",
             }),
             expired_at,
+        )
+        .is_err());
+}
+
+#[test]
+fn a_retry_safe_failure_retries_within_the_fixed_budget_and_then_stops() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed_with(
+        &store,
+        "run-1",
+        "worker-a",
+        "impl",
+        Effect::Read,
+        true,
+        WorkPolicy {
+            retry_attempts: 1,
+            ..WorkPolicy::default()
+        },
+    );
+    let mut runtime = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut runtime, "worker-a", Some(2));
+    let first = claim(&mut runtime, "worker-a", &session, "claim-1", 1_000);
+    let failed = finish_with(
+        &mut runtime,
+        "worker-a",
+        &session,
+        &first[0],
+        "failed",
+        None,
+        Some(json!({"class": "boom", "detail": "first"})),
+        1_002,
+    )
+    .expect("first failed");
+    assert_eq!(failed["accepted"], true);
+    let view = replay_work(&store, "run-1").expect("work");
+    assert_eq!(view.attempts["att-run-1-1"].state, AttemptState::Failed);
+    assert_eq!(view.attempts.len(), 2);
+    let retry = view.latest_attempt("wu-run-1").expect("retry");
+    assert_eq!(retry.ordinal, 2);
+    assert_eq!(retry.state, AttemptState::Queued);
+    assert_eq!(retry.cause, AttemptCause::Retry);
+    assert_eq!(view.work_units["wu-run-1"].state, WorkUnitState::Queued);
+
+    let second = claim(&mut runtime, "worker-a", &session, "claim-2", 1_003);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0]["attempt_id"], retry.id);
+    assert_eq!(second[0]["input"], json!({"run": "run-1"}));
+    assert!(second[0]["fence"].as_u64().unwrap() > first[0]["fence"].as_u64().unwrap());
+    finish_with(
+        &mut runtime,
+        "worker-a",
+        &session,
+        &second[0],
+        "failed",
+        None,
+        Some(json!({"class": "boom", "detail": "second"})),
+        1_004,
+    )
+    .expect("second failed");
+    let view = replay_work(&store, "run-1").expect("work");
+    assert_eq!(view.attempts.len(), 2, "预算用尽后不再创建 Attempt");
+    assert_eq!(view.work_units["wu-run-1"].state, WorkUnitState::Failed);
+    assert_eq!(
+        view.work_units["wu-run-1"]
+            .last_error
+            .as_ref()
+            .expect("last error")
+            .class,
+        "boom"
+    );
+    assert!(claim(&mut runtime, "worker-a", &session, "claim-3", 1_005).is_empty());
+}
+
+#[test]
+fn an_idempotent_write_failure_is_retry_safe() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed_with(
+        &store,
+        "run-1",
+        "worker-a",
+        "impl",
+        Effect::Write,
+        true,
+        WorkPolicy {
+            retry_attempts: 1,
+            ..WorkPolicy::default()
+        },
+    );
+    let mut runtime = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut runtime, "worker-a", Some(1));
+    let first = claim(&mut runtime, "worker-a", &session, "claim-1", 1_000);
+    finish_with(
+        &mut runtime,
+        "worker-a",
+        &session,
+        &first[0],
+        "failed",
+        None,
+        Some(json!({"class": "transient", "detail": "idempotent"})),
+        1_002,
+    )
+    .expect("failed");
+    let view = replay_work(&store, "run-1").expect("work");
+    assert_eq!(view.attempts.len(), 2);
+    assert_eq!(
+        view.latest_attempt("wu-run-1").unwrap().cause,
+        AttemptCause::Retry
+    );
+    let second = claim(&mut runtime, "worker-a", &session, "claim-2", 1_003);
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        second[0]["attempt_id"],
+        view.latest_attempt("wu-run-1").unwrap().id
+    );
+}
+
+#[test]
+fn a_retry_backoff_delays_claim_without_dropping_the_attempt() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed_with(
+        &store,
+        "run-1",
+        "worker-a",
+        "impl",
+        Effect::Read,
+        true,
+        WorkPolicy {
+            retry_attempts: 1,
+            retry_backoff_ms: 5_000,
+            ..WorkPolicy::default()
+        },
+    );
+    let mut runtime = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut runtime, "worker-a", Some(1));
+    let first = claim(&mut runtime, "worker-a", &session, "claim-1", 1_000);
+    finish_with(
+        &mut runtime,
+        "worker-a",
+        &session,
+        &first[0],
+        "failed",
+        None,
+        Some(json!({"class": "boom", "detail": "wait"})),
+        1_002,
+    )
+    .expect("failed");
+    let view = replay_work(&store, "run-1").expect("work");
+    assert_eq!(
+        view.latest_attempt("wu-run-1")
+            .expect("retry")
+            .not_before_ms,
+        Some(6_002)
+    );
+    let early = runtime
+        .command(
+            &principal("worker-a"),
+            "worker.claim",
+            &json!({"session_id": session, "request_id": "claim-2", "max": 16}),
+            1_100,
+        )
+        .expect("claim early");
+    assert!(early["grants"].as_array().expect("grants").is_empty());
+    assert_eq!(early["retry_after_ms"], 4_902);
+    let due = claim(&mut runtime, "worker-a", &session, "claim-3", 6_002);
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        due[0]["attempt_id"],
+        view.latest_attempt("wu-run-1").unwrap().id
+    );
+}
+
+#[test]
+fn a_non_idempotent_failure_opens_recovery_instead_of_retrying() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed(&store, "run-1", "worker-a", "impl");
+    let mut runtime = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut runtime, "worker-a", Some(1));
+    let first = claim(&mut runtime, "worker-a", &session, "claim-1", 1_000);
+    let failed = finish_with(
+        &mut runtime,
+        "worker-a",
+        &session,
+        &first[0],
+        "failed",
+        None,
+        Some(json!({"class": "worker_failed", "detail": "unknown result"})),
+        1_002,
+    )
+    .expect("failed");
+    assert_eq!(failed["accepted"], true);
+    let view = replay_work(&store, "run-1").expect("work");
+    assert_eq!(view.attempts.len(), 1, "非幂等写不自动重跑");
+    assert_eq!(view.work_units["wu-run-1"].state, WorkUnitState::Waiting);
+    let group = view.request_groups.values().next().expect("recovery group");
+    assert_eq!(group.kind, RequestKind::Recovery);
+    assert_eq!(group.state, RequestGroupState::Open);
+    assert_eq!(group.requests.len(), 1);
+    let request = &view.requests[&group.requests[0]];
+    assert_eq!(request.kind, RequestKind::Recovery);
+    assert_eq!(
+        request.schema["properties"]["command"]["enum"],
+        json!(["retry", "fail", "mark_success", "cancel"])
+    );
+    assert!(claim(&mut runtime, "worker-a", &session, "claim-2", 1_003).is_empty());
+}
+
+#[test]
+fn lease_expiry_and_timeout_route_non_idempotent_work_to_recovery() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed(&store, "run-expired", "worker-a", "impl");
+    seed_with(
+        &store,
+        "run-timeout",
+        "worker-a",
+        "impl",
+        Effect::Write,
+        false,
+        WorkPolicy {
+            timeout_secs: Some(1),
+            ..WorkPolicy::default()
+        },
+    );
+    let mut runtime = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut runtime, "worker-a", Some(2));
+    let grants = claim(&mut runtime, "worker-a", &session, "claim-1", 1_000);
+    assert_eq!(grants.len(), 2);
+    runtime
+        .expire_leases(1_000 + DEFAULT_LEASE_MS + 1)
+        .expect("expire");
+    let expired = replay_work(&store, "run-expired").expect("work");
+    assert_eq!(expired.attempts.len(), 1);
+    assert_eq!(
+        expired.attempts["att-run-expired-1"]
+            .error
+            .as_ref()
+            .expect("lease lost")
+            .class,
+        "lease_lost"
+    );
+    assert!(expired
+        .request_groups
+        .values()
+        .any(|group| group.kind == RequestKind::Recovery));
+    let timed_out = replay_work(&store, "run-timeout").expect("work");
+    let attempt = timed_out.latest_attempt("wu-run-timeout").expect("attempt");
+    assert_eq!(attempt.state, AttemptState::Failed);
+    assert_eq!(attempt.error.as_ref().expect("timeout").class, "timeout");
+    assert!(timed_out
+        .request_groups
+        .values()
+        .any(|group| group.kind == RequestKind::Recovery));
+    assert!(claim(&mut runtime, "worker-a", &session, "claim-2", 200_000).is_empty());
+}
+
+#[test]
+fn restart_records_lease_lost_once_and_retries_read_work() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed_with(
+        &store,
+        "run-1",
+        "worker-a",
+        "impl",
+        Effect::Read,
+        true,
+        WorkPolicy {
+            retry_attempts: 1,
+            ..WorkPolicy::default()
+        },
+    );
+    let mut before = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut before, "worker-a", Some(1));
+    let grants = claim(&mut before, "worker-a", &session, "claim-1", 1_000);
+    drop(before);
+
+    let mut after = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    assert_eq!(after.recover_leases(2_000).expect("recover"), 1);
+    assert_eq!(
+        after.recover_leases(3_000).expect("recover again"),
+        0,
+        "lease_lost 只记录一次"
+    );
+    let view = replay_work(&store, "run-1").expect("work");
+    assert_eq!(view.attempts["att-run-1-1"].state, AttemptState::Failed);
+    assert_eq!(view.attempts.len(), 2);
+    assert_eq!(
+        view.latest_attempt("wu-run-1").unwrap().cause,
+        AttemptCause::Retry
+    );
+    assert!(after
+        .command(
+            &principal("worker-a"),
+            "worker.heartbeat",
+            &json!({
+                "session_id": session,
+                "leases": [{
+                    "attempt_id": grants[0]["attempt_id"],
+                    "lease_id": grants[0]["lease_id"],
+                    "fence": grants[0]["fence"],
+                }],
+            }),
+            2_100,
+        )
+        .is_err());
+    let new_session = register(&mut after, "worker-a", Some(1));
+    let retried = claim(&mut after, "worker-a", &new_session, "claim-2", 2_200);
+    assert_eq!(retried.len(), 1);
+    assert_eq!(
+        retried[0]["attempt_id"],
+        view.latest_attempt("wu-run-1").unwrap().id
+    );
+    assert!(retried[0]["fence"].as_u64().unwrap() > grants[0]["fence"].as_u64().unwrap());
+}
+
+#[test]
+fn restart_opens_recovery_for_a_write_lease_without_auto_retry() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed(&store, "run-1", "worker-a", "impl");
+    let mut before = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut before, "worker-a", Some(1));
+    let grants = claim(&mut before, "worker-a", &session, "claim-1", 1_000);
+    drop(before);
+
+    let mut after = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    assert_eq!(after.recover_leases(2_000).expect("recover"), 1);
+    let view = replay_work(&store, "run-1").expect("work");
+    assert_eq!(view.attempts.len(), 1);
+    assert_eq!(
+        view.attempts["att-run-1-1"]
+            .error
+            .as_ref()
+            .expect("lease lost")
+            .class,
+        "lease_lost"
+    );
+    assert!(
+        view.request_groups
+            .values()
+            .any(|group| group.kind == RequestKind::Recovery
+                && group.state == RequestGroupState::Open)
+    );
+    let new_session = register(&mut after, "worker-a", Some(1));
+    assert!(claim(&mut after, "worker-a", &new_session, "claim-2", 2_100).is_empty());
+    assert!(after
+        .command(
+            &principal("worker-a"),
+            "worker.finish",
+            &json!({
+                "session_id": session,
+                "attempt_id": grants[0]["attempt_id"],
+                "lease_id": grants[0]["lease_id"],
+                "fence": grants[0]["fence"],
+                "status": "completed",
+            }),
+            2_200,
         )
         .is_err());
 }
