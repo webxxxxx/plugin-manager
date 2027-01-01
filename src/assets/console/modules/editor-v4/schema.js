@@ -6,10 +6,11 @@
 (function (global) {
   'use strict';
 
-  var NODE_KINDS = ['task', 'value', 'region', 'subflow', 'recursion', 'human', 'wait', 'opaque'];
+  var NODE_KINDS = ['task', 'activity', 'value', 'region', 'subflow', 'recursion', 'human', 'wait', 'opaque'];
 
   var KIND_LABELS = {
     task: '能力调用',
+    activity: '持久活动',
     value: '值',
     region: '区域',
     subflow: '子流',
@@ -87,6 +88,20 @@
 
   // subflow 只执行 timeout/retry；cache/gate/stream 由加载期拒绝，不放进表单。
   var SUBFLOW_POLICY_FIELDS = POLICY_FIELDS.slice(0, 2);
+  // activity 与后端同口径：0 先通过字段类型，再由 validate.js 报
+  // flow.activity.policy；cache/gate/stream 由同一规则拒绝。
+  var ACTIVITY_POLICY_FIELDS = [
+    { key: 'timeout_secs', label: '超时（秒）', type: 'integer', min: 0 },
+    {
+      key: 'retry',
+      label: '重试',
+      type: 'object',
+      fields: [
+        { key: 'attempts', label: '总派发次数', type: 'integer', min: 0, max: 255 },
+        { key: 'backoff_ms', label: '退避（ms）', type: 'integer', min: 0 }
+      ]
+    }
+  ];
 
   var KIND_FIELDS = {
     task: [
@@ -100,6 +115,26 @@
       { key: 'in', label: '输入映射', type: 'mapping', default: {} },
       { key: 'out', label: '输出映射', type: 'mapping' },
       { key: 'policy', label: '调用策略', type: 'object', fields: POLICY_FIELDS }
+    ],
+    activity: [
+      {
+        key: 'uses',
+        label: '能力需求',
+        type: 'uses',
+        required: true,
+        help: '<capability>@<major>；provider 由 run 起点 bindings 解析，Worker 领取执行'
+      },
+      { key: 'in', label: '输入映射', type: 'mapping', default: {} },
+      { key: 'out', label: '输出映射', type: 'mapping' },
+      {
+        key: 'policy',
+        label: '活动策略',
+        type: 'object',
+        // 表单只开放 timeout/retry；cache/gate/stream 由 validate.js 以
+        // flow.activity.policy 拒绝，其余未知策略键与后端一样忽略。
+        allowUnknown: true,
+        fields: ACTIVITY_POLICY_FIELDS
+      }
     ],
     value: [{ key: 'out', label: '输出映射', type: 'mapping', required: true }],
     region: [
@@ -374,6 +409,7 @@
   // 每种节点的非字段默认值；字段自己的 default 由 KIND_FIELDS 决定。
   var KIND_DEFAULTS = {
     task: { uses: '', in: {} },
+    activity: { uses: '', in: {} },
     value: { out: {} },
     region: { body: { nodes: [], edges: [] } },
     subflow: { flow: '' },

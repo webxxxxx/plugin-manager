@@ -65,7 +65,7 @@
 
   function outputSchemaOf(node, catalog) {
     if (!node) return {};
-    if (node.kind === 'task') {
+    if (node.kind === 'task' || node.kind === 'activity') {
       var row = catalog[node.uses];
       return row && row.outputSchema ? row.outputSchema : {};
     }
@@ -206,7 +206,7 @@
       (field.fields || []).forEach(function (child) {
         allowed[child.key] = true;
       });
-      if (!field.open) {
+      if (!field.open && !field.allowUnknown) {
         Object.keys(value).forEach(function (key) {
           if (!allowed[key]) issues.push(issue(at, 'flow.schema', '不认识的字段 ' + key));
         });
@@ -269,7 +269,7 @@
   function mappingIssues(value, field, at, issues, options) {
     var catalog = options.catalog || {};
     var node = options.node;
-    var row = node && node.kind === 'task' ? catalog[node.uses] : null;
+    var row = node && (node.kind === 'task' || node.kind === 'activity') ? catalog[node.uses] : null;
     var expected = field.expressionSchema || null;
     var extra = {
       path: at,
@@ -280,7 +280,7 @@
     };
     if (!expected && field.key === 'in') expected = row ? row.inputSchema || null : null;
     if (field.key === 'out') {
-      if (node && node.kind === 'task') {
+      if (node && (node.kind === 'task' || node.kind === 'activity')) {
         expected = row ? row.outputSchema || null : null;
         extra.reply = row ? row.outputSchema || {} : {};
       } else if (node && node.kind === 'human') {
@@ -507,6 +507,7 @@
     });
     semanticIssues(node, at, issues, options);
     if (node.kind === 'task') policyIssues(node.policy, at + '/policy', issues);
+    if (node.kind === 'activity') activityPolicyIssues(node.policy, at + '/policy', issues);
   }
 
   function policyIssues(policy, at, issues) {
@@ -518,6 +519,31 @@
       issues.push(issue(at, 'flow.policy.cache_stream', 'cache 与 stream 不能同时声明'));
     }
     if (policy.stream !== undefined) streamIssues(policy.stream, at + '/stream', issues);
+  }
+
+  // 与后端 validate_activity 同一组 code/path；cache/gate/stream 由策略
+  // 语义拒绝，而不是当成 schema 不认识的字段。
+  function activityPolicyIssues(policy, at, issues) {
+    if (!isObject(policy)) return;
+    if (policy.cache !== undefined && policy.cache !== null) {
+      issues.push(issue(at + '/cache', 'flow.activity.policy', 'activity 不支持 cache'));
+    }
+    if (policy.gate === true) {
+      issues.push(issue(at + '/gate', 'flow.activity.policy', 'activity 不支持 gate'));
+    }
+    if (policy.stream !== undefined && policy.stream !== null) {
+      issues.push(issue(at + '/stream', 'flow.activity.policy', 'activity 不支持 stream'));
+    }
+    if (policy.timeout_secs === 0) {
+      issues.push(
+        issue(at + '/timeout_secs', 'flow.activity.policy', 'activity 的 timeout_secs 必须大于 0')
+      );
+    }
+    if (isObject(policy.retry) && policy.retry.attempts === 0) {
+      issues.push(
+        issue(at + '/retry/attempts', 'flow.activity.policy', 'activity 的 retry.attempts 至少为 1')
+      );
+    }
   }
 
   function streamIssues(stream, at, issues) {
@@ -565,6 +591,16 @@
       issues.push(issue(at + '/out', 'flow.value.out', 'value.out 必须是对象映射'));
     }
     if (node.kind === 'region') {
+      var nestedActivity = firstActivity(node.body);
+      if (nestedActivity) {
+        issues.push(
+          issue(
+            at + '/body',
+            'flow.activity.region',
+            'activity 节点 ' + nestedActivity + ' 不能在 region body 中；首期只支持根 run 顶层平铺图'
+          )
+        );
+      }
       if (node.mode === 'map' && node.over === undefined) {
         issues.push(issue(at + '/over', 'flow.region.over', 'map 模式需要 over'));
       }
@@ -615,6 +651,14 @@
         issues.push(issue(at + '/origin', 'flow.opaque.origin', 'opaque 节点需要 origin.format 与 origin.type'));
       }
     }
+  }
+
+  function firstActivity(graph) {
+    var found = null;
+    eachNode(graph, function (node) {
+      if (!found && node && node.kind === 'activity' && typeof node.id === 'string') found = node.id;
+    });
+    return found;
   }
 
   function edgeIssues(edge, path, byId, issues, options) {

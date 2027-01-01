@@ -5,7 +5,7 @@
 //   schema.js → mapping.js → model.js → validate.js
 //
 // 覆盖票面三条验收：不手写 JSON 配完线性图；映射错误定位到字段；保存/校验/
-// 加载往返不丢字段。另覆盖 layout 不进内容视图、remote 适配、8 种节点默认值。
+// 加载往返不丢字段。另覆盖 layout 不进内容视图、remote 适配、9 种节点默认值。
 //
 //   node tools/check-flow-editor-v4.mjs
 //   node tools/check-flow-editor-v4.mjs --self-test   # 注入坏校验，证明会红
@@ -310,7 +310,7 @@ async function run() {
     );
   }
 
-  // ---- 3. 8 种节点默认值、schema 与图规则 --------------------------------
+  // ---- 3. 9 种节点默认值、schema 与图规则 --------------------------------
   {
     for (const kind of Schema.NODE_KINDS) {
       const node = Schema.defaultFor(kind, "n-" + kind);
@@ -406,11 +406,101 @@ async function run() {
     doc.addNode("human", { id: "h", form: { schema: { type: "object", properties: {} } } });
     doc.addNode("wait", { id: "w", for: { duration_ms: 1 } });
     doc.addNode("opaque", { id: "o", origin: { format: "n8n", type: "if" } });
+    doc.addNode("activity", {
+      id: "a",
+      uses: "http.get@1",
+      in: { url: { $from: "/input/url" } },
+      out: { result: { $from: "/reply/body" } },
+      policy: { timeout_secs: 30, retry: { attempts: 2, backoff_ms: 100 } }
+    });
     doc.addEdge({ from: "rec", to: "rec" });
     doc.setDocPath(["interface", "capability", "entry"], "v");
     const issues = Validate.local(doc, { catalog: CATALOG });
-    assert.deepEqual(codes(issues), [], "all 8 kinds validate: " + codes(issues));
+    assert.deepEqual(codes(issues), [], "all 9 kinds validate: " + codes(issues));
     assert.equal(recursion.body.nodes.length, 1);
+
+    // activity：编辑器表单只开放 uses/in/out 与超时、重试；检查器可新建并往返。
+    const activityFields = Schema.fieldsOf("activity");
+    const activityPolicy = activityFields.filter((field) => field.key === "policy")[0];
+    assert.ok(activityPolicy, "activity has a policy field");
+    assert.deepEqual(
+      plain(activityPolicy.fields.map((field) => field.key)),
+      ["timeout_secs", "retry"],
+      "activity policy only exposes timeout_secs and retry"
+    );
+    const activity = Schema.defaultFor("activity", "act");
+    assert.equal(activity.uses, "");
+    assert.deepEqual(plain(activity.in), {});
+    const activityRound = Model.FlowV4Doc.fromJSON(doc.toText());
+    assert.deepEqual(
+      plain(activityRound.node("a")),
+      plain(doc.node("a")),
+      "activity fields survive save and load"
+    );
+
+    // activity 的 in/out 与 task 同用 provider catalog 的 schema，out 能读 /reply。
+    const activityDoc = newDoc();
+    activityDoc.addNode("activity", {
+      id: "act",
+      uses: "http.get@1",
+      in: { url: "https://example.test" },
+      out: { result: { $from: "/reply/title" } }
+    });
+    activityDoc.setDocPath(["interface", "capability", "entry"], "act");
+    assert.deepEqual(
+      plain(Validate.local(activityDoc, { catalog: CATALOG })),
+      [],
+      "valid activity validates against the catalog"
+    );
+    activityDoc.setNodePath("act", ["in"], {});
+    assert.deepEqual(codes(Validate.local(activityDoc, { catalog: CATALOG })), [
+      "flow.mapping.required @/graph/nodes/act/in/url"
+    ]);
+    activityDoc.setNodePath("act", ["in"], { url: "https://example.test" });
+    activityDoc.setNodePath("act", ["out"], { result: { $from: "/reply/missing" } });
+    assert.ok(
+      codes(Validate.local(activityDoc, { catalog: CATALOG })).some((code) =>
+        code.startsWith("flow.mapping.pointer @/graph/nodes/act/out/result")
+      ),
+      "activity out reads the provider reply schema"
+    );
+    activityDoc.setNodePath("act", ["out"], { result: { $from: "/reply/body" } });
+    activityDoc.setNodePath("act", ["policy"], { cache: { ttl_ms: 1 } });
+    assert.ok(
+      codes(Validate.local(activityDoc, { catalog: CATALOG })).includes(
+        "flow.activity.policy @/graph/nodes/act/policy/cache"
+      ),
+      "activity rejects cache with the backend code"
+    );
+
+    // 与后端同码拒绝 region body 内的 activity（含更深的嵌套）。
+    const regionActivity = newDoc();
+    regionActivity.addNode("value", { id: "v", out: {} });
+    regionActivity.addNode("region", {
+      id: "r",
+      mode: "sequence",
+      body: {
+        nodes: [
+          {
+            id: "inner",
+            kind: "region",
+            mode: "sequence",
+            body: {
+              nodes: [{ id: "nested-act", kind: "activity", uses: "http.get@1" }],
+              edges: []
+            }
+          }
+        ],
+        edges: []
+      }
+    });
+    regionActivity.setDocPath(["interface", "capability", "entry"], "v");
+    assert.ok(
+      codes(Validate.local(regionActivity, { catalog: CATALOG })).includes(
+        "flow.activity.region @/graph/nodes/r/body"
+      ),
+      "activity inside a region body is rejected with the backend code"
+    );
 
     // 嵌套图里的 id 与顶层重复也要报（id 全定义唯一）。
     const nested = newDoc();
@@ -840,6 +930,38 @@ if (process.argv.includes("--self-test")) {
       "本地口径漂了：valid-aggregate"
     );
   }
+
+  // 注入 10（#1192）：关掉 region body 的 activity 规则——共享夹具里的
+  // activity-inside-region 案例必须因此变红。
+  expectRed(
+    "validate.js 关掉 activity region 规则",
+    spawnBroken(
+      "FLOW_V4_VALIDATE_PATH",
+      "validate.js",
+      mutate(
+        FILES.validate,
+        "var nestedActivity = firstActivity(node.body);",
+        "var nestedActivity = null;"
+      )
+    ),
+    "activity-inside-region"
+  );
+
+  // 注入 11（#1192）：关掉 activity policy 的语义拒绝——共享夹具里的
+  // activity-policy-rejections 案例必须因此变红。
+  expectRed(
+    "validate.js 关掉 activity policy 规则",
+    spawnBroken(
+      "FLOW_V4_VALIDATE_PATH",
+      "validate.js",
+      mutate(
+        FILES.validate,
+        "if (node.kind === 'activity') activityPolicyIssues(node.policy, at + '/policy', issues);",
+        "if (false) activityPolicyIssues(node.policy, at + '/policy', issues);"
+      )
+    ),
+    "activity-policy-rejections"
+  );
 
   console.log(
     "flow-editor-v4: selftest ok（" + injections.length + " 条注入：" + injections.join("；") + "）"

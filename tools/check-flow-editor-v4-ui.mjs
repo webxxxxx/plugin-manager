@@ -819,9 +819,9 @@ function run() {
     assert.equal(crossings, 0, "after arranging no forward edge slices through an unrelated node");
   }
 
-  // ---- 8 种节点表单 / wait / 表达式模式 / 输出字段选择 --------------------
+  // ---- 9 种节点表单 / wait / 表达式模式 / 输出字段选择 --------------------
   {
-    const kinds = ["task", "value", "region", "subflow", "recursion", "human", "wait", "opaque"];
+    const kinds = ["task", "activity", "value", "region", "subflow", "recursion", "human", "wait", "opaque"];
     kinds.forEach(function (kind) {
       const state = newState();
       const node = state.addNode(kind);
@@ -837,7 +837,31 @@ function run() {
         assert.equal(state.setNodeValue(node.id, ["for"], "json", { signal: "go" }), true);
         assert.deepEqual(plain(state.doc.node(node.id)["for"]), { signal: "go" });
       }
+      if (kind === "activity") {
+        assert.ok(html.canvas.includes("(未选能力)"), "activity card shows the uses summary");
+        assert.ok(html.inspector.includes("活动策略"), "activity has its own policy label");
+        assert.ok(!html.inspector.includes("人工闸门"), "activity does not expose gate");
+      }
     });
+
+    const activityState = newState();
+    const activity = activityState.addNode("activity");
+    activityState.doc.setNodeField(activity.id, "uses", "http.get@1");
+    activityState.selectNode(activity.id);
+    assert.ok(
+      activityState.render().canvas.includes("uses: http.get@1"),
+      "activity card shows uses"
+    );
+    activityState.doc.setNodePath(activity.id, ["out"], {
+      result: { $from: "/reply/body" }
+    });
+    activityState.selectNode(activity.id);
+    activityState.openMapDialog(activity.id, "out");
+    assert.ok(
+      activityState.render().mapDialog.includes("/reply/title"),
+      "activity out offers the provider reply fields"
+    );
+    activityState.closeMapDialog();
 
     // 人工节点的表单 schema 用结构化表单，不再是一整块 JSON textarea。
     {
@@ -1347,6 +1371,7 @@ function run() {
     state.setKind("node");
     assert.ok(!state.render().catalog.includes("http.get@1"), "node chip hides capabilities");
     assert.ok(state.render().catalog.includes('data-kind="value"'), "node chip lists kinds");
+    assert.ok(state.render().catalog.includes("持久活动"), "activity row is listed");
     assert.ok(state.render().catalog.includes("占位"), "opaque row is marked placeholder");
     assert.ok(state.render().catalog.includes('data-row="node"'), "node rows selectable");
     state.setKind("capability");
@@ -1541,6 +1566,7 @@ function run() {
     const state = newState();
     const cases = {
       task: ["能力需求", "输入映射", "调用策略"],
+      activity: ["能力需求", "输入映射", "输出映射", "活动策略", "超时（秒）", "重试"],
       value: ["输出映射"],
       region: ["模式", "下一轮输入", "循环条件"],
       subflow: ["子流 id", "调用策略", "超时（秒）"],
@@ -2833,6 +2859,42 @@ if (process.argv.includes("--self-test")) {
       assertion: "subflow double-click opens the child flow",
       mutate: function (text) {
         return text.replace("if (node.kind === 'subflow') {", "if (false) {");
+      }
+    },
+    {
+      file: "view-no-activity-summary.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "activity-summary mutation did not apply",
+      assertion: "activity card shows the uses summary",
+      mutate: function (text) {
+        return text.replace(
+          "if (node.kind === 'activity') return node.uses ? 'uses: ' + node.uses : '(未选能力)';",
+          "if (false) return node.uses ? 'uses: ' + node.uses : '(未选能力)';"
+        );
+      }
+    },
+    {
+      file: "view-no-activity-reply.js",
+      env: "FLOW_V4_VIEW_PATH",
+      source: source,
+      mutation: "activity-reply mutation did not apply",
+      assertion: "activity out offers the provider reply fields",
+      mutate: function (text) {
+        return text.replace(
+          "if (section === 'out' && (node.kind === 'task' || node.kind === 'activity' || node.kind === 'human')) {",
+          "if (section === 'out' && (node.kind === 'task' || node.kind === 'human')) {"
+        );
+      }
+    },
+    {
+      file: "schema-no-activity-label.js",
+      env: "FLOW_V4_SCHEMA_PATH",
+      source: schemaSource,
+      mutation: "activity-label mutation did not apply",
+      assertion: "activity row is listed",
+      mutate: function (text) {
+        return text.replace("    activity: '持久活动',", "    activity: '能力调用',");
       }
     }
   ];

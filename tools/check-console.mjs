@@ -5723,6 +5723,107 @@ const CHECKS = [
     },
   },
   {
+    id: "parked-runs-are-cancellable",
+    run(page) {
+      for (const name of ["runControls", "renderRunGraphActions"]) {
+        const body = functionBody(page, name);
+        if (!body.includes("run.status === 'parked'")) {
+          throw new Error(name + " cannot cancel a parked run");
+        }
+      }
+      return "parked runs can be cancelled from details and the run graph";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (cancelBtn) cancelBtn.hidden = !(run && (run.status === 'running' || run.status === 'queued' || run.status === 'parked'));",
+        "if (cancelBtn) cancelBtn.hidden = !(run && (run.status === 'running' || run.status === 'queued'));",
+      );
+    },
+  },
+  {
+    id: "parked-run-tag",
+    run(page) {
+      const tag = /const RUN_TAG = \{[^}]*\};/.exec(page);
+      if (!tag || !tag[0].includes("parked:'warn'")) {
+        throw new Error("parked has no run tag class");
+      }
+      return "parked runs use the waiting tag class";
+    },
+    mutate(page) {
+      return page.replace("parked:'warn'", "parked:'off'");
+    },
+  },
+  {
+    id: "parked-run-state-copy",
+    run(page) {
+      const state = /const RUN_STATE_TEXT = \{[\s\S]*?\};/.exec(page);
+      if (!state || !state[0].includes("parked: '等待 Worker/请求'")) {
+        throw new Error("parked has no Chinese waiting label");
+      }
+      return "parked runs show a label covering both workers and requests";
+    },
+    mutate(page) {
+      return page.replace("parked: '等待 Worker/请求'", "parked: '暂停'");
+    },
+  },
+  {
+    id: "parked-runs-keep-streaming",
+    run(page) {
+      const isTerminalStatus = new Function(
+        "status",
+        "function isTerminalStatus(status) {" + functionBody(page, "isTerminalStatus") +
+          "} return isTerminalStatus(status);",
+      );
+      if (isTerminalStatus("parked")) {
+        throw new Error("parked is treated as terminal");
+      }
+      return "parked runs stay on SSE and polling until they reach a terminal status";
+    },
+    mutate(page) {
+      return page.replace(
+        "return status === 'succeeded' || status === 'failed' || status === 'cancelled';",
+        "return status === 'succeeded' || status === 'failed' || status === 'cancelled' || status === 'parked';",
+      );
+    },
+  },
+  {
+    id: "run-dialog-binds-activity-uses",
+    run(page) {
+      const usesList = new Function(
+        "definition",
+        "function usesList(definition) {" + functionBody(page, "usesList") +
+          "} return usesList(definition);",
+      );
+      const uses = usesList({
+        graph: {
+          nodes: [
+            { id: "a", kind: "activity", uses: "agent.turn@1" },
+            { id: "t", kind: "task", uses: "http.get@1" },
+            {
+              id: "r",
+              kind: "region",
+              body: {
+                nodes: [{ id: "b", kind: "activity", uses: "agent.turn@1" }],
+                edges: [],
+              },
+            },
+          ],
+          edges: [],
+        },
+      });
+      if (uses.join(",") !== "agent.turn@1,http.get@1") {
+        throw new Error("task/activity uses are not collected: " + uses.join(","));
+      }
+      return "the run dialog asks bindings for every task and activity use";
+    },
+    mutate(page) {
+      return page.replace(
+        "if ((node.kind === 'task' || node.kind === 'activity') && node.uses) {",
+        "if (node.kind === 'task' && node.uses) {",
+      );
+    },
+  },
+  {
     id: "flow-trigger-column-omits-empty-placeholder",
     run(page) {
       const cell = functionBody(page, "flowTriggerCell");
@@ -6134,6 +6235,113 @@ const CHECKS = [
       return page.replace(
         "var classes = ['frg-node', 'is-' + state];",
         "var classes = ['frg-node', 'is-idle'];",
+      );
+    },
+  },
+  {
+    id: "run-graph-knows-activity-nodes",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      if (!canvas) throw new Error("the run canvas module exports nothing");
+      if (canvas.kindLabel("activity") !== "持久活动") {
+        throw new Error("activity has no kind label");
+      }
+      const definition = {
+        graph: {
+          nodes: [{ id: "worker", kind: "activity", uses: "agent.turn@1" }],
+          edges: [],
+        },
+        layout: { positions: { worker: { x: 0, y: 0 } } },
+      };
+      const rendered = canvas.render(
+        definition,
+        { nodes: { worker: { state: "started" } } },
+        null,
+      );
+      if (!rendered.html.includes("持久活动")) throw new Error("activity has no visible label");
+      return "the run graph labels activity nodes";
+    },
+    mutate(page) {
+      return page.replace(
+        "    task: '任务',\n    activity: '持久活动',",
+        "    task: '任务',\n    activity: '任务',",
+      );
+    },
+  },
+  {
+    id: "run-graph-activity-uses",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      if (!canvas) throw new Error("the run canvas module exports nothing");
+      const definition = {
+        graph: {
+          nodes: [{ id: "worker", kind: "activity", uses: "agent.turn@1" }],
+          edges: [],
+        },
+        layout: { positions: { worker: { x: 0, y: 0 } } },
+      };
+      const rendered = canvas.render(
+        definition,
+        { nodes: { worker: { state: "started" } } },
+        null,
+      );
+      if (!rendered.html.includes("agent.turn@1")) throw new Error("activity hides its uses");
+      return "the run graph draws the activity uses subtitle";
+    },
+    mutate(page) {
+      return page.replace(
+        "if (node.kind === 'task' || node.kind === 'activity') return node.uses || '(未选能力)';",
+        "if (node.kind === 'task') return node.uses || '(未选能力)';",
+      );
+    },
+  },
+  {
+    id: "run-graph-activity-icon",
+    run(page) {
+      const start = page.indexOf("// 只读运行图的 SVG 生成");
+      const marker = "})(typeof globalThis !== 'undefined' ? globalThis : this);";
+      const end = page.indexOf(marker, start);
+      if (start < 0 || end < 0) throw new Error("the run canvas module is missing");
+      const source = page.slice(start, end + marker.length);
+      const sandbox = { console };
+      vm.runInContext(source, vm.createContext(sandbox), { filename: "run-canvas.js" });
+      const canvas = sandbox.FlowRunCanvas;
+      if (!canvas) throw new Error("the run canvas module exports nothing");
+      const definition = {
+        graph: {
+          nodes: [{ id: "worker", kind: "activity", uses: "agent.turn@1" }],
+          edges: [],
+        },
+        layout: { positions: { worker: { x: 0, y: 0 } } },
+      };
+      const rendered = canvas.render(
+        definition,
+        { nodes: { worker: { state: "started" } } },
+        null,
+      );
+      if (!rendered.html.includes("M3 12h4l2-5 4 10 2-5h6")) {
+        throw new Error("activity does not use the shared icon");
+      }
+      return "the run graph draws the shared activity icon";
+    },
+    mutate(page) {
+      return page.replace(
+        "  // 颜色只由状态决定。运行图不共享编辑器状态，所以路径抄一份。\n  var NODE_ICONS = {\n    task: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',\n    activity: 'M3 12h4l2-5 4 10 2-5h6',",
+        "  // 颜色只由状态决定。运行图不共享编辑器状态，所以路径抄一份。\n  var NODE_ICONS = {\n    task: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',\n    activity: 'M13 3 5 14h5l-1 7 8-11h-5l1-7',",
       );
     },
   },

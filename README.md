@@ -141,7 +141,7 @@ flow show-run <run-id>           # 节点状态、preview、失败类别
 
 ![控制台「编排」页：流名称、版本、启用开关、校验状态、触发器、最新状态与耗时、更新时间，右侧是编辑 / 起 run / 历史 / 删除；顶部有搜索、日志、清空数据与新建](docs/images/orchestration-console.png)
 
-点流名称或「编辑」打开 v4 编辑器：左边是节点面板（`task` / `value` / `region` / `subflow` / `recursion` / `human` / `wait` / `opaque`）与流、能力、MCP 工具搜索，中间画布（拖节点、从右侧端口拉线、双击 `region` / `recursion` 进 body），右边是选中节点的属性。顶栏「校验」跑的规则与 `flow validate` 同一套，「保存」写回定义。
+点流名称或「编辑」打开 v4 编辑器：左边是节点面板（`task` / `activity` / `value` / `region` / `subflow` / `recursion` / `human` / `wait` / `opaque`）与流、能力、MCP 工具搜索，中间画布（拖节点、从右侧端口拉线、双击 `region` / `recursion` 进 body），右边是选中节点的属性。顶栏「校验」跑的规则与 `flow validate` 同一套，「保存」写回定义。`activity` 只能在根 run 顶层平铺图使用，检查器提供 `uses`、`in`、`out` 与 `policy` 的 `timeout_secs` / `retry`；它由 Worker 插件领取执行，需先有实现 `flow.worker.*` 的 provider。
 
 ![flow 编辑器：左边节点面板与搜索，中间是 aggregate 这条流的画布（io、sum、serial、loop、part、approve、pause、final），右边是 loop 节点的属性（递归、iterate、首轮状态 {n:0,sum:0}、最大轮数 200），顶栏校验 / 保存 / 表达式参考 / 导入 / 导出](docs/images/flow-editor.png)
 
@@ -187,7 +187,7 @@ flow logs [--lines N] / flow logs clear / flow clear [--flow ID]
 
 ### 运行期
 
-- **状态**：`queued` → `running` → `paused`（`gate` / `wait_input` / `wait` / `interrupted` / `manual` / `journal_limit`）/ `succeeded` / `failed` / `cancelled`。
+- **状态**：`queued` → `running` → `parked`（等待 Worker / Request，无 `pause_reason`）/ `paused`（`gate` / `wait_input` / `wait` / `interrupted` / `manual` / `journal_limit`）/ `succeeded` / `failed` / `cancelled`。含 durable activity 的根 run 可能进入 `parked`，控制台显示「等待 Worker/请求」并允许取消。
 - **journal 是唯一权威**（[ADR-0055](docs/adr/0055-flow-journal-is-the-authority.md)）：`<data>/run/flow/<run>/` 下 append-only，起跑时冻结文档快照；恢复用快照。重启时 `queued` 重新入队、`paused` 恢复等待、`running` 里未知的在飞调用写成 `paused(interrupted)`，由 `flow recover` 裁决；子 run 由父引擎驱动（[docs/flow-subflows.md](docs/flow-subflows.md)）。
 - **上限**：`flow_max_runs`（根 run 并发，默认 4）、journal 的事件 / 字节上限（默认 `pause`，`flow compact` 继续）、求值上限（`flow_eval_max_*`，按部署档夹取）。
 - **输出**：超过 `flow_output_inline_bytes` 的节点输入 / 输出写内容寻址 blob，事件与视图只留引用 + preview；`flow_retention_*` 决定循环项与 run 终态之后释放哪些。

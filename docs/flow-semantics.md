@@ -18,6 +18,11 @@ flow 是一份 `flow/2.0` 工作流定义：加载期校验并编译成 Plan，�
 - 节点 `kind`：`task`（`uses` 调用）、`activity`（根 run 顶层平铺图里的 durable
   activity，见 §4.2）、`value`（只求值 `out`）、`region`（子图 / loop）、`subflow`、
   `recursion`、`human`、`wait`、`opaque`（编辑器保留未知节点）。
+- v4 编辑器已收录 `activity` 节点：节点面板可添加，检查器提供 `uses` / `in` /
+  `out` / `policy`（仅 `timeout_secs` / `retry`），画布与运行图使用「持久活动」标签。
+  region body 内的 activity 由编辑器与 `flow validate` 同码 `flow.activity.region`
+  拒绝；activity 的 `cache`/`gate`/`stream` 由编辑器与后端同码 `flow.activity.policy`
+  拒绝；控制台运行页显示 `parked`（「等待 Worker/请求」）并允许取消。
 - `task.uses` 是 `<capability>@<major>`；`bindings` 在 run 起点解析成 provider 并写进
   `run.bound`，飞行中不替换。应用 flow 可以把 `uses → provider` 固定写在顶层
   `bindings` 里（加载期按 `flow.bindings` 校验必须恰好覆盖所有 `uses`）：这种 flow
