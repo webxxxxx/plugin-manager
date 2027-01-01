@@ -20,6 +20,19 @@ mod validate;
 use self::args::*;
 use self::validate::validate;
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RequestFilter {
+    run: Option<String>,
+    flow: Option<String>,
+    kind: Option<String>,
+    provider: Option<String>,
+    status: Option<String>,
+    deadline: Option<Value>,
+    work_unit_id: Option<String>,
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     List,
@@ -88,6 +101,18 @@ enum Command {
         output: Option<Value>,
         note: Option<String>,
     },
+    Requests(RequestFilter),
+    ShowRequest {
+        id: String,
+        run: Option<String>,
+    },
+    AnswerRequest {
+        run: Option<String>,
+        group_id: Option<String>,
+        request_id: Option<String>,
+        submission_id: String,
+        answers: Value,
+    },
     Logs {
         lines: Option<usize>,
         level: Option<Level>,
@@ -151,6 +176,22 @@ pub fn run(args: Vec<String>) -> i32 {
             output,
             note,
         } => recover(&config, &run, &node, &action, output, note),
+        Command::Requests(filter) => requests(&config, &filter),
+        Command::ShowRequest { id, run } => show_request(&config, &id, run.as_deref()),
+        Command::AnswerRequest {
+            run,
+            group_id,
+            request_id,
+            submission_id,
+            answers,
+        } => answer_request(
+            &config,
+            run.as_deref(),
+            group_id.as_deref(),
+            request_id.as_deref(),
+            &submission_id,
+            answers,
+        ),
         Command::Logs { lines, level } => logs(&config, lines, level),
         Command::LogsClear => logs_clear(&config),
         Command::Clear {
@@ -446,6 +487,111 @@ fn recover(
     accepted(config, "flow.runs.recover", params, "recovered")
 }
 
+fn requests(config: &Config, filter: &RequestFilter) -> i32 {
+    let mut params = serde_json::Map::new();
+    for (key, value) in [
+        ("run", &filter.run),
+        ("flow", &filter.flow),
+        ("kind", &filter.kind),
+        ("provider", &filter.provider),
+        ("status", &filter.status),
+        ("work_unit_id", &filter.work_unit_id),
+        ("cursor", &filter.cursor),
+    ] {
+        if let Some(value) = value {
+            params.insert(key.to_string(), json!(value));
+        }
+    }
+    if let Some(deadline) = &filter.deadline {
+        params.insert("deadline".to_string(), deadline.clone());
+    }
+    if let Some(limit) = filter.limit {
+        params.insert("limit".to_string(), json!(limit));
+    }
+    let result = match request(config, "flow.requests.list", Value::Object(params)) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let Some(requests) = result.get("requests").and_then(Value::as_array) else {
+        eprintln!("flow: the daemon returned no request list");
+        return EXIT_SERVICE_ERROR;
+    };
+    if requests.is_empty() {
+        println!("no flow requests");
+    } else {
+        println!("ID\tGROUP\tRUN\tFLOW\tKIND\tSTATUS\tPROVIDER\tWORK_UNIT\tDEADLINE");
+        for item in requests {
+            let deadline = item
+                .get("deadline_ms")
+                .and_then(Value::as_u64)
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                text(item, "id"),
+                text(item, "group_id"),
+                text(item, "run_id"),
+                text(item, "flow"),
+                text(item, "kind"),
+                text(item, "status"),
+                text(item, "provider"),
+                text(item, "work_unit_id"),
+                deadline,
+            );
+        }
+    }
+    if let Some(next) = result.get("next").and_then(Value::as_str) {
+        println!("next\t{next}");
+    }
+    EXIT_OK
+}
+
+fn show_request(config: &Config, id: &str, run: Option<&str>) -> i32 {
+    let mut params = json!({ "id": id });
+    if let Some(run) = run {
+        params["run"] = json!(run);
+    }
+    match request(config, "flow.requests.get", params) {
+        Ok(result) => print_json(&result, "request"),
+        Err(code) => code,
+    }
+}
+
+fn answer_request(
+    config: &Config,
+    run: Option<&str>,
+    group_id: Option<&str>,
+    request_id: Option<&str>,
+    submission_id: &str,
+    answers: Value,
+) -> i32 {
+    let mut params = json!({
+        "submission_id": submission_id,
+        "answers": answers,
+    });
+    if let Some(run) = run {
+        params["run"] = json!(run);
+    }
+    if let Some(group_id) = group_id {
+        params["group_id"] = json!(group_id);
+    }
+    if let Some(request_id) = request_id {
+        params["request_id"] = json!(request_id);
+    }
+    match request(config, "flow.requests.answer", params) {
+        Ok(result) => {
+            println!(
+                "answered {} {} {}",
+                text(&result, "run_id"),
+                text(&result, "group_id"),
+                text(&result, "submission_id")
+            );
+            EXIT_OK
+        }
+        Err(code) => code,
+    }
+}
+
 fn logs(config: &Config, lines: Option<usize>, level: Option<Level>) -> i32 {
     let mut params = json!({});
     if let Some(lines) = lines {
@@ -591,6 +737,12 @@ fn usage() {
          \x20 signal <run> <wait_id> [--payload JSON]\n\
          \x20                                  向等待中的节点投递信号\n\
          \x20 recover <run> <node> --action retry|fail|success [--output JSON] [--note TEXT]\n\
+         \x20 requests [--run ID] [--flow ID] [--kind KIND] [--provider ID] [--status STATUS]\n\
+         \x20          [--deadline N|true|false] [--work-unit-id ID] [--cursor CURSOR] [--limit N]\n\
+         \x20                                  列出 durable activity 的 Request 待办（operator 全局）\n\
+         \x20 show-request <id> [--run RUN]    显示一条 Request\n\
+         \x20 answer (--group-id ID | --request-id ID) --submission-id ID --answers JSON [--run RUN]\n\
+         \x20                                  回答一个 RequestGroup（整组原子提交）\n\
          \x20 logs [--lines N] [--level L]     查看 flows.log\n\
          \x20 logs clear                       清空 flows.log\n\
          \x20 clear [--flow ID] [--include-active]
@@ -763,6 +915,89 @@ mod tests {
             }
         );
         assert_eq!(
+            parse(&args(&["requests"])).expect("requests"),
+            Command::Requests(RequestFilter::default())
+        );
+        assert_eq!(
+            parse(&args(&[
+                "requests",
+                "--run",
+                "r-1",
+                "--flow",
+                "digest",
+                "--kind",
+                "question",
+                "--provider",
+                "agent",
+                "--status",
+                "pending",
+                "--deadline",
+                "true",
+                "--work-unit-id",
+                "w-1",
+                "--cursor",
+                "cur-1",
+                "--limit",
+                "5",
+            ]))
+            .expect("requests filters"),
+            Command::Requests(RequestFilter {
+                run: Some("r-1".into()),
+                flow: Some("digest".into()),
+                kind: Some("question".into()),
+                provider: Some("agent".into()),
+                status: Some("pending".into()),
+                deadline: Some(json!(true)),
+                work_unit_id: Some("w-1".into()),
+                cursor: Some("cur-1".into()),
+                limit: Some(5),
+            })
+        );
+        assert_eq!(
+            parse(&args(&["show-request", "q-1", "--run", "r-1"])).expect("show-request"),
+            Command::ShowRequest {
+                id: "q-1".into(),
+                run: Some("r-1".into()),
+            }
+        );
+        assert_eq!(
+            parse(&args(&[
+                "answer",
+                "--group-id",
+                "g-1",
+                "--submission-id",
+                "sub-1",
+                "--answers",
+                "{\"q-1\":true}",
+                "--run",
+                "r-1",
+            ]))
+            .expect("answer group"),
+            Command::AnswerRequest {
+                run: Some("r-1".into()),
+                group_id: Some("g-1".into()),
+                request_id: None,
+                submission_id: "sub-1".into(),
+                answers: json!({"q-1": true}),
+            }
+        );
+        assert_eq!(
+            parse(&args(&[
+                "answer",
+                "--request-id=q-1",
+                "--submission-id=sub-1",
+                "--answers={\"q-1\":true}",
+            ]))
+            .expect("answer request"),
+            Command::AnswerRequest {
+                run: None,
+                group_id: None,
+                request_id: Some("q-1".into()),
+                submission_id: "sub-1".into(),
+                answers: json!({"q-1": true}),
+            }
+        );
+        assert_eq!(
             parse(&args(&["logs", "--lines", "10", "--level", "warn"])).expect("logs"),
             Command::Logs {
                 lines: Some(10),
@@ -821,6 +1056,33 @@ mod tests {
             vec!["recover", "r-1", "call", "--action", "maybe"],
             vec![
                 "recover", "r-1", "call", "--action", "retry", "--output", "oops",
+            ],
+            vec!["requests", "extra"],
+            vec!["requests", "--limit", "0"],
+            vec!["requests", "--deadline", "tomorrow"],
+            vec!["show-request"],
+            vec!["show-request", "q-1", "--run"],
+            vec!["answer", "--submission-id", "s", "--answers", "{}"],
+            vec![
+                "answer",
+                "--group-id",
+                "g",
+                "--request-id",
+                "q",
+                "--submission-id",
+                "s",
+                "--answers",
+                "{}",
+            ],
+            vec!["answer", "--group-id", "g", "--answers", "{}"],
+            vec![
+                "answer",
+                "--group-id",
+                "g",
+                "--submission-id",
+                "s",
+                "--answers",
+                "[]",
             ],
             vec!["logs", "--lines", "2001"],
             vec!["logs", "--level", "loud"],

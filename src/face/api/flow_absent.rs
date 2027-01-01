@@ -97,6 +97,15 @@ impl ApiFace {
     pub(super) fn flow_retry(&self, call: &ApiCall<'_>) -> Response {
         absent(call)
     }
+    pub(super) fn flow_requests(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_request(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
+    pub(super) fn flow_request_answer(&self, call: &ApiCall<'_>) -> Response {
+        absent(call)
+    }
 }
 
 /// 无编排构建统一回 404；错误码和文案与完整构建的缺省分支一致。

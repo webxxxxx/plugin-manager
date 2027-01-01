@@ -578,6 +578,33 @@ pub const FLOW_TOOLS: &[ManagementTool] = &[
         effect: ToolEffect::Write,
         idempotent: false,
     },
+    ManagementTool {
+        name: "svcd.flow_requests_list",
+        description: "全局查询 durable activity 的 Request 待办：按 run/flow/kind/provider/status/deadline/work_unit_id 过滤，稳定游标分页；operator 可见全部并可按待办回答。",
+        input_schema: r#"{"type":"object","properties":{"run":{"type":"string"},"flow":{"type":"string"},"kind":{"type":"string","enum":["question","approval","gate","recovery"]},"provider":{"type":"string"},"status":{"type":"string","enum":["pending","open","resolved","cancelled","closed","all"]},"deadline":{"oneOf":[{"type":"integer","minimum":0},{"type":"boolean"}]},"work_unit_id":{"type":"string"},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":1000}}}"#,
+        method: "flow.requests.list",
+        tier: Endpoint::User,
+        effect: ToolEffect::Read,
+        idempotent: true,
+    },
+    ManagementTool {
+        name: "svcd.flow_request",
+        description: "按 request id 读取一条 durable activity Request；跨 run 重名时带 run。",
+        input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"run":{"type":"string"}},"required":["id"]}"#,
+        method: "flow.requests.get",
+        tier: Endpoint::User,
+        effect: ToolEffect::Read,
+        idempotent: true,
+    },
+    ManagementTool {
+        name: "svcd.flow_request_answer",
+        description: "回答一个 RequestGroup（group_id 或 request_id 二选一）并原子提交全部答案；submission_id 是幂等键，recovery 组只能由 operator 裁决。",
+        input_schema: r#"{"type":"object","properties":{"run":{"type":"string"},"group_id":{"type":"string"},"request_id":{"type":"string"},"submission_id":{"type":"string"},"answers":{"type":"object"}},"required":["submission_id","answers"]}"#,
+        method: "flow.requests.answer",
+        tier: Endpoint::User,
+        effect: ToolEffect::Write,
+        idempotent: false,
+    },
 ];
 
 #[cfg(not(feature = "flow"))]

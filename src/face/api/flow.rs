@@ -99,6 +99,15 @@ pub(super) static ROUTES: &[routes::ApiRouteDef] = &[
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/signal", "flow_signal"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/recover", "flow_recover"),
     routes::ApiRouteDef::json("POST", "/api/v1/runs/{id}/retry", "flow_retry"),
+    // durable activity 的 Request 待办：operator 全局查询/回答，Worker 插件仍走
+    // 保留服务 flow（不能经 HTTP 管理入口越权）。
+    routes::ApiRouteDef::api("GET", "/api/v1/flow/requests", "flow_requests", false),
+    routes::ApiRouteDef::api("GET", "/api/v1/flow/requests/{id}", "flow_request", false),
+    routes::ApiRouteDef::json(
+        "POST",
+        "/api/v1/flow/requests/answer",
+        "flow_request_answer",
+    ),
 ];
 
 /// 用文件流应答的 API handler：路由表仍把它们声明成普通 API 行（`ROUTES`），
@@ -179,6 +188,15 @@ pub(super) static HANDLERS: &[(&str, HandlerKind)] = &[
     ("flow_signal", HandlerKind::Response(ApiFace::flow_signal)),
     ("flow_recover", HandlerKind::Response(ApiFace::flow_recover)),
     ("flow_retry", HandlerKind::Response(ApiFace::flow_retry)),
+    (
+        "flow_requests",
+        HandlerKind::Response(ApiFace::flow_requests),
+    ),
+    (
+        "flow_request_answer",
+        HandlerKind::Response(ApiFace::flow_request_answer),
+    ),
+    ("flow_request", HandlerKind::Response(ApiFace::flow_request)),
 ];
 
 #[cfg(feature = "flow")]
@@ -640,6 +658,43 @@ impl ApiFace {
         )
     }
 
+    /// `GET /api/v1/flow/requests?run=&flow=&kind=&provider=&status=&deadline=&work_unit_id=&cursor=&limit=`：
+    /// durable activity 的全局 Request 待办。operator 可见全部；结果按
+    /// `(deadline_ms, run_id, request_id)` 排序，`next` 是下一页的不透明游标。
+    pub(super) fn flow_requests(&self, call: &ApiCall<'_>) -> Response {
+        let params = match request_list_params(call.query()) {
+            Ok(params) => params,
+            Err(message) => return bad_request(message),
+        };
+        flow_rpc(self, call, "flow.requests.list", params)
+    }
+
+    /// `GET /api/v1/flow/requests/{id}?run=`：读取一条 Request；跨 run 重名时
+    /// 必须带 `run`，否则 daemon 回 `ambiguous_request`。
+    pub(super) fn flow_request(&self, call: &ApiCall<'_>) -> Response {
+        let mut params = json!({ "id": call.param("id") });
+        if let Some(run) = support::query_value(call.query(), "run") {
+            params["run"] = json!(run);
+        }
+        flow_rpc(self, call, "flow.requests.get", params)
+    }
+
+    /// `POST /api/v1/flow/requests/answer`：`{group_id 或 request_id, run?,
+    /// submission_id, answers}`。整组一次校验/一次 commit；`submission_id`
+    /// 幂等，相同 id 与相同答案重放返回原结果，迟到或不同答案拒绝。
+    pub(super) fn flow_request_answer(&self, call: &ApiCall<'_>) -> Response {
+        let body = match json_object(call.body()) {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        flow_rpc_accepted(
+            self,
+            call,
+            "flow.requests.answer",
+            request_answer_params(&body),
+        )
+    }
+
     /// `POST /api/v1/runs/{id}/recover`：`{node, action, output?, note?}`。
     /// 只对 `paused(interrupted)` 的 run 有效，三种裁决由引擎执行。
     pub(super) fn flow_recover(&self, call: &ApiCall<'_>) -> Response {
@@ -684,4 +739,66 @@ impl ApiFace {
             json!({"id": call.param("id"), "node": node}),
         )
     }
+}
+
+/// `GET /api/v1/flow/requests` 的 query → `flow.requests.list` 参数。
+/// 放在 impl 外，便于单测在无控制通道时校验全部过滤字段的类型投影。
+#[cfg(feature = "flow")]
+pub(super) fn request_list_params(query: &str) -> Result<Value, &'static str> {
+    let mut params = serde_json::Map::new();
+    for key in [
+        "run",
+        "flow",
+        "kind",
+        "provider",
+        "status",
+        "work_unit_id",
+        "cursor",
+    ] {
+        if let Some(value) = support::query_value(query, key) {
+            params.insert(key.to_string(), json!(value));
+        }
+    }
+    if let Some(deadline) = support::query_value(query, "deadline") {
+        let value = match deadline.as_str() {
+            "true" => json!(true),
+            "false" => json!(false),
+            _ => match deadline.parse::<u64>() {
+                Ok(deadline) => json!(deadline),
+                Err(_) => return Err("deadline must be a non-negative integer or boolean"),
+            },
+        };
+        params.insert("deadline".to_string(), value);
+    }
+    if let Some(limit) = support::query_value(query, "limit") {
+        match limit.parse::<u64>() {
+            Ok(limit) if (1..=1000).contains(&limit) => {
+                params.insert("limit".to_string(), json!(limit));
+            }
+            _ => return Err("limit must be between 1 and 1000"),
+        }
+    }
+    Ok(Value::Object(params))
+}
+
+/// `POST /api/v1/flow/requests/answer` 的 body → `flow.requests.answer` 参数。
+/// 只投影方法认得的键（包含 `group`/`id`/`run_id` 这些别名），其余丢弃。
+#[cfg(feature = "flow")]
+pub(super) fn request_answer_params(body: &Value) -> Value {
+    let mut params = serde_json::Map::new();
+    for key in [
+        "run",
+        "run_id",
+        "group_id",
+        "group",
+        "request_id",
+        "id",
+        "submission_id",
+        "answers",
+    ] {
+        if let Some(value) = body.get(key) {
+            params.insert(key.to_string(), value.clone());
+        }
+    }
+    Value::Object(params)
 }
