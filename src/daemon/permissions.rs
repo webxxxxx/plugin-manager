@@ -31,6 +31,7 @@ use crate::platform::paths::Paths;
 use crate::wire::control::channel::Endpoint;
 use crate::wire::control::management::ManagementTool;
 
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 const OWNERS_FILE: &str = "plugin-flow-owners.json";
 const AUDIT_DIR: &str = "audit";
 const AUDIT_FILE: &str = "svcd-calls.jsonl";
@@ -126,12 +127,14 @@ pub fn tier_label(tool: &ManagementTool) -> &'static str {
 }
 
 /// 取一条 flow 的作者插件。没有登记 = 用户自建（或应用安装）的 flow。
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 pub fn flow_owner(paths: &Paths, flow_id: &str) -> Option<String> {
     load_owners(paths).remove(flow_id)
 }
 
 /// flow 派发时的主体：有插件 owner 就用该插件，否则按操作员处理（不误伤
 /// 用户自建/应用安装的 flow）。
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 pub fn principal_for_flow(paths: &Paths, flow_id: &str) -> Principal {
     match flow_owner(paths, flow_id) {
         Some(plugin) => Principal::Plugin(plugin),
@@ -140,6 +143,7 @@ pub fn principal_for_flow(paths: &Paths, flow_id: &str) -> Principal {
 }
 
 /// 登记一条插件自有 flow（新 flow 或插件更新自己的 flow）。
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 pub fn set_flow_owner(paths: &Paths, flow_id: &str, plugin: &str) -> Result<(), String> {
     let mut owners = load_owners(paths);
     let changed = owners.insert(flow_id.to_string(), plugin.to_string()) != Some(plugin.to_string());
@@ -150,6 +154,7 @@ pub fn set_flow_owner(paths: &Paths, flow_id: &str, plugin: &str) -> Result<(), 
 }
 
 /// 删除一条 flow 时清掉它的 owner（仅供 flow.def.delete 成功后调用）。
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 pub fn remove_flow_owner(paths: &Paths, flow_id: &str) -> Result<(), String> {
     let mut owners = load_owners(paths);
     if owners.remove(flow_id).is_some() {
@@ -159,6 +164,7 @@ pub fn remove_flow_owner(paths: &Paths, flow_id: &str) -> Result<(), String> {
 }
 
 /// flow 改名成功后把 owner 搬到新 id。
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 pub fn rename_flow_owner(paths: &Paths, from: &str, to: &str) -> Result<(), String> {
     let mut owners = load_owners(paths);
     let Some(plugin) = owners.remove(from) else {
@@ -168,10 +174,12 @@ pub fn rename_flow_owner(paths: &Paths, from: &str, to: &str) -> Result<(), Stri
     save_owners(paths, &owners)
 }
 
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 fn owners_path(paths: &Paths) -> PathBuf {
     paths.data_dir.join(OWNERS_FILE)
 }
 
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 fn load_owners(paths: &Paths) -> BTreeMap<String, String> {
     let path = owners_path(paths);
     let Ok(bytes) = fs::read(&path) else {
@@ -180,6 +188,7 @@ fn load_owners(paths: &Paths) -> BTreeMap<String, String> {
     serde_json::from_slice::<BTreeMap<String, String>>(&bytes).unwrap_or_default()
 }
 
+#[cfg_attr(not(feature = "flow"), allow(dead_code))]
 fn save_owners(paths: &Paths, owners: &BTreeMap<String, String>) -> Result<(), String> {
     fs::create_dir_all(&paths.data_dir).map_err(|error| error.to_string())?;
     let path = owners_path(paths);

@@ -369,6 +369,7 @@ pub fn validate_files(manifest: &Manifest, files: &[(&str, &[u8])]) -> Result<()
 
 /// 把完整索引投影给插件列表：只保留徽标/详情所需的稳定摘要，不把模型贡献
 /// 与入口路径塞进每秒刷新的控制台快照。
+#[cfg_attr(not(feature = "http"), allow(dead_code))]
 pub fn compact_summary(value: &Value) -> Option<Value> {
     let object = value.as_object()?;
     let count = object.get("count").and_then(Value::as_u64)? as usize;
