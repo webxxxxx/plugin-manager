@@ -47,6 +47,70 @@ fn daemon() -> Daemon {
     )
 }
 
+fn flow_bridge(daemon: &mut Daemon, plugin: &str, capability: &str, arguments: Value) -> Value {
+    let (request, rx) = call_as(plugin, "flow", capability, arguments);
+    daemon.handle_bridge(&clock(), request);
+    frame(&rx)
+}
+
+fn start_activity_run(daemon: &mut Daemon, id: &str) -> String {
+    let doc = crate::flow::validate::parse(json!({
+        "ir": "flow/2.0",
+        "id": id,
+        "version": "1.0.0",
+        "contract": {},
+        "interface": {},
+        "graph": {
+            "nodes": [{"id": "act", "kind": "activity", "uses": "echo@1"}],
+            "edges": []
+        }
+    }))
+    .expect("flow doc");
+    let request = crate::daemon::flow_runtime::StartRequest {
+        flow: id.to_string(),
+        version: None,
+        input: None,
+        params: None,
+        bindings: json!({"echo@1": {"provider": "worker-a"}}),
+        trigger: None,
+    };
+    let Daemon { flow, host, .. } = daemon;
+    flow.start_doc(host, doc, request).expect("start activity")
+}
+
+fn wait_run_status(daemon: &mut Daemon, run: &str, want: crate::flow::run::RunStatus) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        {
+            let Daemon {
+                flow,
+                host,
+                blocking,
+                jobs,
+                ..
+            } = daemon;
+            let control = flow.pump(host, blocking, jobs);
+            for call in control {
+                (call.done)(Ok(crate::kernel::contract::Reply::Value(
+                    json!({"ok": true}),
+                )));
+            }
+        }
+        if daemon
+            .flow
+            .view(run)
+            .is_some_and(|view| view.status == want)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "run {run} never reached {want:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn frame(rx: &mpsc::Receiver<String>) -> Value {
     let line = rx.try_recv().expect("one reply frame");
     serde_json::from_str(&line).expect("frame json")
@@ -506,6 +570,209 @@ fn the_host_capability_catalog_advances_with_registry_changes() {
     );
     assert!(names.contains(&"extra.ping".to_string()), "{names:?}");
     assert!(!names.contains(&"svcd.capability_catalog".to_string()));
+}
+
+#[test]
+fn a_plugin_reaches_the_reserved_flow_worker_and_request_services_through_the_bridge() {
+    let mut daemon = daemon();
+    daemon
+        .host
+        .registry
+        .insert(live_plugin("worker-a", &["echo"]))
+        .expect("worker provider");
+    let (request, rx) = call_as(
+        "worker-a",
+        "flow",
+        "worker.register",
+        json!({"provider": "worker-a", "capacity": 2}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let registered = frame(&rx);
+    assert!(
+        registered["result"]["session_id"].is_string(),
+        "{registered}"
+    );
+    assert_eq!(registered["result"]["capacity"], 2);
+
+    let (request, rx) = call_as(
+        "worker-b",
+        "flow",
+        "worker.register",
+        json!({"provider": "worker-a"}),
+    );
+    daemon.handle_bridge(&clock(), request);
+    let denied = frame(&rx);
+    assert!(denied.get("error").is_some(), "{denied}");
+    assert_eq!(denied["error"]["code"], -32000);
+
+    let (request, rx) = call_as("worker-a", "flow", "requests.list", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let listed = frame(&rx);
+    assert_eq!(listed["result"]["requests"], json!([]), "{listed}");
+
+    let (request, rx) = call_as("worker-a", "flow", "no_such_capability", json!({}));
+    daemon.handle_bridge(&clock(), request);
+    let unknown = frame(&rx);
+    assert_eq!(unknown["error"]["code"], -32601, "{unknown}");
+}
+
+#[test]
+fn a_bridge_worker_claims_answers_and_finishes_an_activity_run() {
+    let mut daemon = daemon();
+    let mut provider = live_plugin("worker-a", &["echo"]);
+    provider.version = "1.0.0".into();
+    provider.contract.version = "1.0.0".into();
+    daemon
+        .host
+        .registry
+        .insert(provider.clone())
+        .expect("worker provider");
+    let run = start_activity_run(&mut daemon, "bridge-activity");
+    wait_run_status(&mut daemon, &run, crate::flow::run::RunStatus::Parked);
+    let registered = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "worker.register",
+        json!({"provider": "worker-a", "capacity": 1}),
+    );
+    let session = registered["result"]["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    let claimed = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "worker.claim",
+        json!({"session_id": session, "request_id": "claim-1"}),
+    );
+    let grants = claimed["result"]["grants"].as_array().expect("grants");
+    assert_eq!(grants.len(), 1, "{claimed}");
+    let grant = &grants[0];
+    let heartbeat = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "worker.heartbeat",
+        json!({
+            "session_id": session,
+            "leases": [{
+                "attempt_id": grant["attempt_id"],
+                "lease_id": grant["lease_id"],
+                "fence": grant["fence"],
+            }],
+        }),
+    );
+    assert_eq!(heartbeat["result"]["leases"][0]["cancel_requested"], false);
+    let needs_input = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "worker.finish",
+        json!({
+            "session_id": session,
+            "attempt_id": grant["attempt_id"],
+            "lease_id": grant["lease_id"],
+            "fence": grant["fence"],
+            "status": "needs_input",
+            "request_group": {
+                "id": "g-1",
+                "kind": "question",
+                "requests": [{
+                    "id": "q-1",
+                    "kind": "question",
+                    "title": "continue?",
+                    "schema": {"type": "string"}
+                }]
+            }
+        }),
+    );
+    assert_eq!(needs_input["result"]["accepted"], true, "{needs_input}");
+    let listed = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "requests.list",
+        json!({"run": run, "kind": "question"}),
+    );
+    assert_eq!(listed["result"]["requests"][0]["id"], "q-1");
+    let answered = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "requests.answer",
+        json!({
+            "run": run,
+            "group_id": "g-1",
+            "submission_id": "sub-1",
+            "answers": {"q-1": "yes"}
+        }),
+    );
+    assert_eq!(answered["result"]["accepted"], true, "{answered}");
+    assert_eq!(
+        answered["result"]["attempt_id"].as_str().is_some(),
+        true,
+        "{answered}"
+    );
+    let next = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "worker.claim",
+        json!({"session_id": session, "request_id": "claim-2"}),
+    );
+    let grants = next["result"]["grants"].as_array().expect("grants");
+    assert_eq!(grants.len(), 1, "{next}");
+    assert_eq!(grants[0]["input"], json!({"answers": {"q-1": "yes"}}));
+    let finished = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "worker.finish",
+        json!({
+            "session_id": session,
+            "attempt_id": grants[0]["attempt_id"],
+            "lease_id": grants[0]["lease_id"],
+            "fence": grants[0]["fence"],
+            "status": "completed",
+            "output": {"ok": true}
+        }),
+    );
+    assert_eq!(finished["result"]["accepted"], true, "{finished}");
+    wait_run_status(&mut daemon, &run, crate::flow::run::RunStatus::Succeeded);
+
+    // provider 契约版本升级后，旧 binding.version 的排队 Attempt 不能被领取。
+    let stale_run = start_activity_run(&mut daemon, "bridge-stale-version");
+    wait_run_status(&mut daemon, &stale_run, crate::flow::run::RunStatus::Parked);
+    let mut upgraded = provider.clone();
+    upgraded.version = "2.0.0".into();
+    upgraded.contract.version = "2.0.0".into();
+    daemon
+        .host
+        .registry
+        .replace(upgraded)
+        .expect("replace provider");
+    let stale = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "worker.claim",
+        json!({"session_id": session, "request_id": "claim-stale"}),
+    );
+    assert!(stale["result"]["grants"]
+        .as_array()
+        .expect("grants")
+        .is_empty());
+    daemon
+        .host
+        .registry
+        .replace(provider)
+        .expect("restore provider");
+    let claimed = flow_bridge(
+        &mut daemon,
+        "worker-a",
+        "worker.claim",
+        json!({"session_id": session, "request_id": "claim-restored"}),
+    );
+    assert_eq!(
+        claimed["result"]["grants"]
+            .as_array()
+            .expect("grants")
+            .len(),
+        1
+    );
 }
 
 #[test]

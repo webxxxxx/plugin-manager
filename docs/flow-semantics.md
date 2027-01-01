@@ -175,7 +175,10 @@ flow/2.0 的向后兼容扩展，不提高 IR 版本。
 
 WorkUnit / Attempt / RequestGroup / Request 的状态与 work 事件由同一条 run journal 投影
 （ADR-0083 §2），有 work 的 snapshot 写 `{run, work}`。Worker 经 `svcd.call` 的保留服务
-`flow` 调用 `worker.register/claim/heartbeat/finish`，不进入 flow target 目录。finish 的
+`flow` 调用 `worker.register/claim/heartbeat/finish`，不进入 flow target、管理工具表或
+服务表；worker session 是启动代次内的临时会话，重启全部失效，旧 session 的 heartbeat/finish
+被拒绝。claim 只领取 `WorkUnit.binding.version` 与当前注册 provider 契约版本一致的
+WorkUnit（不匹配时保留排队，不切换 provider），每个 grant 递增持久 fence。finish 的
 `completed` / `failed` / `cancelled` 是节点结算依据：协调器重新起一个短促图线程，引擎写
 `run.resumed`，按 WorkView 的状态结算 activity 节点（`out` 映射、`on_error`、成功/失败边与
 旧节点一致）后结束或进入下一个 parked；相同 finish 幂等，节点只结算一次。`needs_input`
@@ -234,7 +237,8 @@ pending Request 与未结算 Attempt 都留在 journal；活跃 Attempt 的 leas
 `flow.requests.list` / `flow.requests.get` / `flow.requests.answer` 是全局查询与回答入口：
 operator 通过控制通道调用（`flow.requests.*`），Worker 插件通过 `svcd.call` 的保留服务
 `flow` 调用同名能力（完整方法名也是 `flow.requests.*`）。operator 可读全部；Worker 插件只能
-看到和回答 `WorkUnit.binding.provider` 等于自己插件 id 的 Request。索引每次都从
+看到和回答 `WorkUnit.binding.provider` 等于自己插件 id 的 Request，但 `recovery` 组只能
+由 operator 回答。索引每次都从
 work-bearing journal 的 WorkView 重建，不落第二份状态。
 
 - `list` 支持 `run` / `flow` / `kind` / `provider` / `status` / `deadline` 与
@@ -343,7 +347,7 @@ work-bearing journal 的 WorkView 重建，不落第二份状态。
   journal，run 仍可读），再删 journal 与起跑文档快照；`flow.runs.clear [--flow] [--include-active]`
   清掉 run 的 journal、起跑文档快照与 `<run>/blobs/`，默认只清终态，未结束的 run
   留在结果 `skipped` 里；带 `--include-active`（HTTP `?include_active=true`）时
-  先取消未结束的 run（含 running / queued / paused）再删。删 `flow.def.delete`
+  先取消未结束的 run（含 running / queued / paused / parked）再删。删 `flow.def.delete`
   也会清掉该 flow 的全部 run（含未结束的同理先取消），并从 `data/flows` 一起删除
   `<id>.config.json`；应用卸载/升级时不再声明的 flow 在定义删除后走同一套运行数据清理。blob 归属
   run 目录，不做跨 run GC；daemon 启动时清扫没有 journal 文件的孤儿 run 目录
@@ -399,7 +403,13 @@ work-bearing journal 的 WorkView 重建，不落第二份状态。
 `flow.requests.list` / `flow.requests.get` / `flow.requests.answer`。
 
 Request 方法目前经控制通道；Worker 插件经 `svcd.call` 的保留服务 `flow` 调用
-`requests.list` / `requests.get` / `requests.answer`。
+`worker.register` / `worker.claim` / `worker.heartbeat` / `worker.finish` 与
+`requests.list` / `requests.get` / `requests.answer`。`worker.*` 不在管理工具、服务表或
+flow target 目录里；worker session 只在启动代次内有效，claim 只授予
+`WorkUnit.binding.version` 与当前注册 provider 契约版本匹配的 Attempt（不匹配保留排队，
+不切换 provider），finish 只有 session/lease/fence 匹配时生效且相同内容幂等；`requests.*`
+对 Worker 按 provider 隔离，recovery 组只能由 operator 回答。HTTP/CLI/MCP/WebXUI 的
+Request 管理入口尚未接入（后续票）。
 HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`、`/api/v1/editor/descriptors`）与 CLI
 （`flow …`）是同一层投影；MCP 工具名见 `src/wire/control/management.rs` 的
 `FLOW_TOOLS`。run 的外部契约（起跑快照、同步校验错误、wait_id 幂等、固定 bindings、
@@ -412,3 +422,9 @@ HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`、`/api/v1/editor/descriptors`）�
 - 不做 v1 文档迁移或 v2 checkpoint 兼容：旧数据不读不写。
 - 不做跨机器调度：run 与 journal 都在本机。
 - 不做 v1 步骤文档、复合服务入口或 launcher。
+- durable activity 首期只支持根 run 顶层平铺图：activity 出现在 region body 在加载期拒绝，
+  出现在 subflow/recursion 的子 run 中运行期以 `activity_nested_unsupported` 失败；不支持
+  run 内并行、`region.parallel` 或同一 run 同时多个 active durable activity。
+- 不做 gate/recovery 专用节点；recovery 只由失败/租约丢失/超时自动生成的 RequestGroup 驱动。
+- 不做 Worker 控制面或 Request 的 HTTP/CLI/MCP/WebXUI 入口、Agent managed-turn worker、资源
+  租约（worktree/合并/发布串行）、prompt 目录解析与版本固定；这些属于 ADR-0186 后续票。

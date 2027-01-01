@@ -104,6 +104,9 @@ struct WorkerSession {
 pub(crate) struct WorkerRuntime {
     journal: JournalStore,
     slots: BTreeMap<String, usize>,
+    /// 当前注册 provider 的契约版本（`None` = provider 已不存在）；桥接层每次
+    /// 调用前刷新。没有观察过版本的直接测试/嵌入调用不启用版本门。
+    provider_versions: BTreeMap<String, Option<String>>,
     sessions: BTreeMap<String, WorkerSession>,
     leases: BTreeMap<String, LeaseRecord>,
     boot: String,
@@ -117,6 +120,7 @@ impl WorkerRuntime {
         WorkerRuntime {
             journal,
             slots,
+            provider_versions: BTreeMap::new(),
             sessions: BTreeMap::new(),
             leases: BTreeMap::new(),
             boot: boot_id(),
@@ -132,6 +136,17 @@ impl WorkerRuntime {
             .copied()
             .unwrap_or(DEFAULT_WORKER_SLOTS)
             .clamp(1, 1024)
+    }
+
+    pub(crate) fn observe_provider_version(&mut self, provider: &str, version: Option<String>) {
+        self.provider_versions.insert(provider.to_string(), version);
+    }
+
+    fn version_matches(&self, unit: &crate::flow::work::WorkUnit) -> bool {
+        match self.provider_versions.get(&unit.binding.provider) {
+            Some(current) => current.as_deref() == Some(unit.binding.version.as_str()),
+            None => true,
+        }
     }
 
     pub(crate) fn command(
@@ -270,6 +285,9 @@ impl WorkerRuntime {
                     continue;
                 };
                 if unit.state.is_terminal() || unit.binding.provider != session.provider {
+                    continue;
+                }
+                if !self.version_matches(unit) {
                     continue;
                 }
                 if self.leases.contains_key(&attempt.id) {
