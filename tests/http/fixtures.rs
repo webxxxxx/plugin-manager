@@ -639,6 +639,19 @@ pub(crate) fn daemon_with_web_event_plugin(key_byte: u8) -> (Sandbox, String) {
     daemon_with_web_event_plugin_conf(key_byte, "")
 }
 
+/// 把由真实 FlowRuntime 生成的 Request 工作日志装进沙箱数据目录；调用方在
+/// `start_daemon` 之前调用，daemon 启动恢复时会读出两个 parked run 的待办。
+pub(crate) fn install_request_fixture(sandbox: &Sandbox) {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/request-journal");
+    let target = sandbox.data.join("run").join("flow");
+    fs::create_dir_all(&target).expect("journal 目录");
+    for entry in fs::read_dir(source).expect("夹具目录") {
+        let entry = entry.expect("夹具条目");
+        fs::copy(entry.path(), target.join(entry.file_name())).expect("复制夹具");
+    }
+}
+
 /// [`daemon_with_web_event_plugin`] with extra document lines, so a test can pin
 /// a setting whose value would otherwise follow the host's derived shape.
 pub(crate) fn daemon_with_web_event_plugin_conf(key_byte: u8, extra: &str) -> (Sandbox, String) {

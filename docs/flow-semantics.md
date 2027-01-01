@@ -240,7 +240,7 @@ pending Request 与未结算 Attempt 都留在 journal；活跃 Attempt 的 leas
 ### 4.3 Request 查询与回答（#1188）
 
 `flow.requests.list` / `flow.requests.get` / `flow.requests.answer` 是全局查询与回答入口：
-operator 通过控制通道调用（`flow.requests.*`），Worker 插件通过 `svcd.call` 的保留服务
+operator 通过控制通道、HTTP、CLI 或 MCP 调用（见 §9），Worker 插件通过 `svcd.call` 的保留服务
 `flow` 调用同名能力（完整方法名也是 `flow.requests.*`）。operator 可读全部；Worker 插件只能
 看到和回答 `WorkUnit.binding.provider` 等于自己插件 id 的 Request，但 `recovery` 组只能
 由 operator 回答。索引每次都从
@@ -407,15 +407,24 @@ work-bearing journal 的 WorkView 重建，不落第二份状态。
 `flow.runs.compact` / `flow.runs.delete` / `flow.runs.clear` / `flow.runs.retry` /
 `flow.requests.list` / `flow.requests.get` / `flow.requests.answer`。
 
-Request 方法目前经控制通道；Worker 插件经 `svcd.call` 的保留服务 `flow` 调用
+Request 方法经控制通道与 operator 的 HTTP/CLI/MCP 投影：HTTP 为
+`GET /api/v1/flow/requests`（列表；query 支持 `run` / `flow` / `kind` / `provider` /
+`status` / `deadline` / `work_unit_id` / `cursor` / `limit`）、
+`GET /api/v1/flow/requests/{id}?run=` 与 `POST /api/v1/flow/requests/answer`（202）；
+answer 的 body 与 `flow.requests.answer` 同形并接受 §4.3 列出的字段别名。
+CLI 为 `flow requests` / `flow show-request` / `flow answer`；MCP 工具为
+`svcd.flow_requests_list` / `svcd.flow_request` / `svcd.flow_request_answer`。
+这些管理入口是 operator 作用域，插件 principal 不能经 `svcd.*` 管理工具越权；Worker 插件经
+`svcd.call` 的保留服务 `flow` 调用
 `worker.register` / `worker.claim` / `worker.heartbeat` / `worker.finish` 与
 `requests.list` / `requests.get` / `requests.answer`。`worker.*` 不在管理工具、服务表或
 flow target 目录里；worker session 只在启动代次内有效，claim 只授予
 `WorkUnit.binding.version` 与当前注册 provider 契约版本匹配的 Attempt（不匹配保留排队，
 不切换 provider），finish 只有 session/lease/fence 匹配时生效且相同内容幂等；`requests.*`
-对 Worker 按 provider 隔离，recovery 组只能由 operator 回答。HTTP/CLI/MCP/WebXUI 的
-Request 管理入口尚未接入（后续票）。
-HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`、`/api/v1/editor/descriptors`）与 CLI
+对 Worker 按 provider 隔离，recovery 组只能由 operator 回答。WebXUI Request/恢复 UI 属
+ADR-0186 后续票；本切片只提供其 operator 入口。
+HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`、`/api/v1/flow/requests*`、
+`/api/v1/editor/descriptors`）与 CLI
 （`flow …`）是同一层投影；MCP 工具名见 `src/wire/control/management.rs` 的
 `FLOW_TOOLS`。run 的外部契约（起跑快照、同步校验错误、wait_id 幂等、固定 bindings、
 暂停/继续/取消与共享事件夹具）见 [run-contract.md](run-contract.md)。唯一例外是
@@ -431,5 +440,6 @@ HTTP 面（`/api/v1/flows*`、`/api/v1/runs*`、`/api/v1/editor/descriptors`）�
   出现在 subflow/recursion 的子 run 中运行期以 `activity_nested_unsupported` 失败；不支持
   run 内并行、`region.parallel` 或同一 run 同时多个 active durable activity。
 - 不做 gate/recovery 专用节点；recovery 只由失败/租约丢失/超时自动生成的 RequestGroup 驱动。
-- 不做 Worker 控制面或 Request 的 HTTP/CLI/MCP/WebXUI 入口、Agent managed-turn worker、资源
-  租约（worktree/合并/发布串行）、prompt 目录解析与版本固定；这些属于 ADR-0186 后续票。
+- 不把 Worker 控制面（`flow.worker.*`）投影到 HTTP/CLI/MCP 或 flow target；Agent managed-turn
+  worker、资源租约（worktree/合并/发布串行）、prompt 目录解析与版本固定、WebXUI Request/恢复
+  UI 属于 ADR-0186 后续票。

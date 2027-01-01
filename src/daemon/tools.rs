@@ -39,6 +39,11 @@ pub(super) fn host_catalog_tool_allowed(name: &str) -> bool {
                 | "restart_daemon"
                 | "shutdown"
                 | "upgrade"
+                // Request 待办是 operator 管理入口；Worker 插件只经保留服务
+                // flow 访问自己 provider 的 Request。
+                | "flow_requests_list"
+                | "flow_request"
+                | "flow_request_answer"
         ) {
             return false;
         }

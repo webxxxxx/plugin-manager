@@ -437,6 +437,24 @@ mod tests {
     }
 
     #[test]
+    fn request_management_tools_are_operator_only() {
+        let operator = Principal::Operator;
+        for name in [
+            "svcd.flow_requests_list",
+            "svcd.flow_request",
+            "svcd.flow_request_answer",
+        ] {
+            assert!(svcd_tool_allowed(&operator, tool(name)), "{name}");
+            for plugin in ["webxui", "agent", "other"] {
+                assert!(
+                    !svcd_tool_allowed(&Principal::Plugin(plugin.into()), tool(name)),
+                    "{plugin} must not use {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn flow_owners_round_trip_and_rename() {
         let paths = temp_paths();
         assert_eq!(flow_owner(&paths, "webxui.workbench_flow"), None);

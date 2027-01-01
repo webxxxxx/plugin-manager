@@ -362,6 +362,214 @@ fn http_mcp_lists_and_calls_the_daemon_management_tools() {
     assert!(tool_payload(&logs)["text"].is_string(), "{logs}");
 }
 
+/// Request 待办的管理入口也在 `tools/list`：operator MCP 可直接列、读、回答；
+/// 过滤/游标与错误是工具错误，不会杀掉会话。
+#[test]
+fn http_mcp_exposes_flow_request_tools() {
+    let (sandbox, address) = daemon_with_web_event_plugin_conf(77, "");
+    set_password(&sandbox, TEST_PASSWORD);
+
+    let listed = mcp_post(&address, "tools/list", None, json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for name in [
+        "svcd.flow_requests_list",
+        "svcd.flow_request",
+        "svcd.flow_request_answer",
+    ] {
+        assert!(names.contains(&name), "missing {name}: {names:?}");
+    }
+
+    let listing = mcp_call(
+        &address,
+        "svcd.flow_requests_list",
+        json!({"kind": "question", "status": "pending", "deadline": true, "limit": 5}),
+    );
+    assert_eq!(listing["result"]["isError"], false, "{listing}");
+    assert_eq!(tool_payload(&listing)["requests"], json!([]));
+
+    let bad_filter = mcp_call(
+        &address,
+        "svcd.flow_requests_list",
+        json!({"kind": "weird"}),
+    );
+    assert_eq!(bad_filter["result"]["isError"], true, "{bad_filter}");
+    assert!(
+        bad_filter["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("kind"),
+        "{bad_filter}"
+    );
+    let missing = mcp_call(&address, "svcd.flow_request", json!({"id": "q-1"}));
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    assert!(
+        missing["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("没有 request q-1"),
+        "{missing}"
+    );
+    let incomplete = mcp_call(
+        &address,
+        "svcd.flow_request_answer",
+        json!({"group_id": "g-1", "submission_id": "sub-1"}),
+    );
+    assert_eq!(incomplete["result"]["isError"], true, "{incomplete}");
+    assert!(
+        incomplete["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("answers"),
+        "{incomplete}"
+    );
+    let absent = mcp_call(
+        &address,
+        "svcd.flow_request_answer",
+        json!({"group_id": "g-1", "submission_id": "sub-1", "answers": {}}),
+    );
+    assert_eq!(absent["result"]["isError"], true, "{absent}");
+    assert!(
+        absent["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("没有匹配的 RequestGroup"),
+        "{absent}"
+    );
+}
+
+/// 真实 Request journal 夹具经 MCP：游标分页、过滤列表、get、answer、重放与
+/// 冲突/迟到答案。
+#[cfg(feature = "flow")]
+#[test]
+fn http_mcp_lists_paginates_and_answers_a_real_request_fixture() {
+    let mut sandbox = Sandbox::new();
+    install_request_fixture(&sandbox);
+    sandbox.start_daemon();
+    let address = sandbox.wait_for_http();
+    set_password(&sandbox, TEST_PASSWORD);
+
+    let last = std::cell::RefCell::new(Value::Null);
+    wait_until_within(
+        &sandbox,
+        "MCP Request 夹具一直没有出现",
+        Duration::from_secs(20),
+        || {
+            let listed = mcp_call(&address, "svcd.flow_requests_list", json!({}));
+            *last.borrow_mut() = listed;
+            last.borrow()["result"]["isError"] == json!(false)
+                && tool_payload(&last.borrow())["requests"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == 4)
+        },
+        || format!("last: {}", last.borrow()),
+    );
+
+    let first = mcp_call(&address, "svcd.flow_requests_list", json!({"limit": 2}));
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let first = tool_payload(&first);
+    let first_ids: Vec<&str> = first["requests"]
+        .as_array()
+        .expect("requests")
+        .iter()
+        .map(|row| row["id"].as_str().expect("request id"))
+        .collect();
+    assert_eq!(first_ids, ["q-b1", "q-b2"]);
+    let cursor = first["next"].as_str().expect("next cursor").to_string();
+    let second = mcp_call(
+        &address,
+        "svcd.flow_requests_list",
+        json!({"limit": 2, "cursor": cursor}),
+    );
+    assert_eq!(second["result"]["isError"], false, "{second}");
+    let second = tool_payload(&second);
+    let second_ids: Vec<&str> = second["requests"]
+        .as_array()
+        .expect("requests")
+        .iter()
+        .map(|row| row["id"].as_str().expect("request id"))
+        .collect();
+    assert_eq!(second_ids, ["q-a1", "q-a2"]);
+    assert!(second.get("next").is_none(), "{second}");
+
+    let filtered = mcp_call(
+        &address,
+        "svcd.flow_requests_list",
+        json!({"flow": "fixture-a", "status": "pending"}),
+    );
+    assert_eq!(filtered["result"]["isError"], false, "{filtered}");
+    let filtered = tool_payload(&filtered);
+    let ids: Vec<&str> = filtered["requests"]
+        .as_array()
+        .expect("requests")
+        .iter()
+        .map(|row| row["id"].as_str().expect("request id"))
+        .collect();
+    assert_eq!(ids, ["q-a1", "q-a2"]);
+    let got = mcp_call(&address, "svcd.flow_request", json!({"id": "q-a1"}));
+    assert_eq!(got["result"]["isError"], false, "{got}");
+    let got = tool_payload(&got);
+    assert_eq!(got["id"], "q-a1");
+    assert_eq!(got["group_id"], "group-a");
+
+    let answer = json!({
+        "group_id": "group-a",
+        "submission_id": "sub-mcp",
+        "answers": {"q-a1": "yes", "q-a2": "no"}
+    });
+    let answered = mcp_call(&address, "svcd.flow_request_answer", answer.clone());
+    assert_eq!(answered["result"]["isError"], false, "{answered}");
+    let answered = tool_payload(&answered);
+    assert_eq!(answered["accepted"], true);
+    assert_eq!(answered["group_id"], "group-a");
+    assert_eq!(answered["submission_id"], "sub-mcp");
+    assert!(answered["attempt_id"].as_str().is_some());
+    let replay = mcp_call(&address, "svcd.flow_request_answer", answer.clone());
+    assert_eq!(replay["result"]["isError"], false, "{replay}");
+    assert_eq!(tool_payload(&replay), answered);
+
+    let mut different = answer.clone();
+    different["answers"] = json!({"q-a1": "no", "q-a2": "no"});
+    let different = mcp_call(&address, "svcd.flow_request_answer", different);
+    assert_eq!(different["result"]["isError"], true, "{different}");
+    assert!(
+        different["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("submission_id 已用于不同的答案"),
+        "{different}"
+    );
+    let mut late = answer;
+    late["submission_id"] = json!("sub-mcp-2");
+    let late = mcp_call(&address, "svcd.flow_request_answer", late);
+    assert_eq!(late["result"]["isError"], true, "{late}");
+    assert!(
+        late["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("已由另一个 submission_id 解决"),
+        "{late}"
+    );
+    let resolved = mcp_call(
+        &address,
+        "svcd.flow_requests_list",
+        json!({"status": "resolved"}),
+    );
+    assert_eq!(resolved["result"]["isError"], false, "{resolved}");
+    let resolved = tool_payload(&resolved);
+    let ids: Vec<&str> = resolved["requests"]
+        .as_array()
+        .expect("requests")
+        .iter()
+        .map(|row| row["id"].as_str().expect("request id"))
+        .collect();
+    assert_eq!(ids, ["q-a1", "q-a2"]);
+}
+
 /// The plugin-only management verbs are part of the same `svcd.*` table and
 /// run through the manage layer, so the payload is the one the CLI prints
 /// (#425).

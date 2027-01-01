@@ -972,6 +972,8 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
         ("GET", "/api/v1/runs/r-1/input"),
         ("DELETE", "/api/v1/runs"),
         ("DELETE", "/api/v1/runs/r-1"),
+        ("GET", "/api/v1/flow/requests"),
+        ("GET", "/api/v1/flow/requests/q-1"),
     ] {
         let route = face
             .route(method, path)
@@ -992,6 +994,7 @@ fn orchestration_routes_are_registered_with_the_console_contract() {
         ("POST", "/api/v1/runs/r-1/approve"),
         ("POST", "/api/v1/runs/r-1/signal"),
         ("POST", "/api/v1/runs/r-1/recover"),
+        ("POST", "/api/v1/flow/requests/answer"),
     ] {
         let route = face
             .route(method, path)
@@ -1037,6 +1040,201 @@ fn flow_validate_rejects_a_body_that_is_not_a_definition() {
     }
 }
 
+#[cfg(feature = "flow")]
+#[test]
+fn flow_request_params_project_filters_and_answer_bodies() {
+    use super::flow::{request_answer_params, request_list_params};
+
+    let params = request_list_params(
+        "run=r-1&flow=demo&kind=question&provider=agent&status=pending&deadline=1234&work_unit_id=w-1&cursor=cur-1&limit=5",
+    )
+    .expect("合法查询");
+    assert_eq!(
+        params,
+        json!({
+            "run": "r-1",
+            "flow": "demo",
+            "kind": "question",
+            "provider": "agent",
+            "status": "pending",
+            "deadline": 1234,
+            "work_unit_id": "w-1",
+            "cursor": "cur-1",
+            "limit": 5
+        })
+    );
+    assert_eq!(
+        request_list_params("deadline=true").expect("布尔 deadline")["deadline"],
+        json!(true)
+    );
+    assert_eq!(
+        request_list_params("deadline=false").expect("布尔 deadline")["deadline"],
+        json!(false)
+    );
+    assert!(request_list_params("deadline=tomorrow").is_err());
+    assert!(request_list_params("limit=0").is_err());
+    assert!(request_list_params("limit=1001").is_err());
+
+    let body = json!({
+        "run": "r-1",
+        "group_id": "g-1",
+        "request_id": "q-1",
+        "submission_id": "sub-1",
+        "answers": {"q-1": "yes"},
+        "unknown": true
+    });
+    assert_eq!(
+        request_answer_params(&body),
+        json!({
+            "run": "r-1",
+            "group_id": "g-1",
+            "request_id": "q-1",
+            "submission_id": "sub-1",
+            "answers": {"q-1": "yes"}
+        }),
+        "回答体只投影控制方法认得的键"
+    );
+}
+
+/// operator 的 Request 路由是控制方法的薄投影：过滤与游标到达
+/// `flow.requests.list`，答案体到达 `flow.requests.answer`，list/get 回 200、
+/// answer 回 202。
+///
+/// 只在 Unix 跑：这里的假控制服务用 `spawn_control_only`，它本身是 Unix-only；
+/// Windows 的控制管道由 HTTP server 循环持有，没有独立的停止句柄，Windows 上
+/// 的投影由真实 daemon 的 HTTP/MCP 夹具测试覆盖。
+#[cfg(all(feature = "flow", unix))]
+#[test]
+fn flow_request_routes_project_to_the_operator_control_methods() {
+    let config = test_config("face-requests");
+    std::fs::create_dir_all(config.paths.control_dir()).expect("控制目录");
+    let (sender, receiver) =
+        std::sync::mpsc::sync_channel::<crate::wire::control::channel::PendingCall>(8);
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured = Arc::clone(&seen);
+    let responder = std::thread::spawn(move || {
+        for call in receiver {
+            let value: Value = serde_json::from_str(&call.line).expect("控制请求");
+            let id = value.get("id").cloned();
+            let method = value["method"].as_str().unwrap_or("").to_string();
+            let result = match method.as_str() {
+                "flow.requests.list" => json!({
+                    "requests": [{"id": "q-1", "run_id": "r-1"}],
+                    "next": "cursor-2"
+                }),
+                "flow.requests.get" => json!({"id": "q-1", "run_id": "r-1"}),
+                "flow.requests.answer" => json!({
+                    "accepted": true,
+                    "run_id": "r-1",
+                    "group_id": "g-1",
+                    "submission_id": "sub-1"
+                }),
+                other => panic!("意外的控制方法 {other}"),
+            };
+            captured.lock().expect("记录请求").push(value);
+            call.reply.send(crate::wire::message::rpc::to_line(
+                &crate::wire::message::rpc::ok(id, result),
+            ));
+        }
+    });
+    let control = crate::wire::control::channel::bind_server(
+        config.paths.control_dir(),
+        sender,
+        Arc::new(crate::platform::host::wake::Wake::new()),
+        64 * 1024,
+    )
+    .expect("控制通道");
+    let server = crate::server::control::spawn_control_only(
+        control,
+        Arc::new(crate::platform::limits::test_default()),
+    )
+    .expect("控制服务");
+    let face = ApiFace::new(config, lan(), Arc::new(ConsoleHub::new()), host_events());
+    let dispatch = |method: &str, path: &str, body: &[u8]| -> Response {
+        let route = face.route(method, path).expect("路由");
+        let mut call = request(method, path);
+        call.body = body.to_vec();
+        match dispatch_blocking_now(&face, &route, call, face.config.limits.control_timeout)
+            .expect("分发")
+        {
+            Exchange::Response(response) => response,
+            _ => panic!("Request 路由应在内存中应答"),
+        }
+    };
+
+    let listing = dispatch(
+        "GET",
+        "/api/v1/flow/requests?run=r-1&flow=demo&kind=question&provider=agent&status=pending&deadline=1234&work_unit_id=w-1&cursor=cur-1&limit=5",
+        b"",
+    );
+    assert_eq!(listing.status, 200);
+    let body: Value = serde_json::from_slice(&listing.body).expect("JSON");
+    assert_eq!(body["requests"][0]["id"], "q-1");
+    assert_eq!(body["next"], "cursor-2");
+    let first = seen.lock().expect("已记录")[0].clone();
+    assert_eq!(first["method"], "flow.requests.list");
+    assert_eq!(
+        first["params"],
+        json!({
+            "run": "r-1",
+            "flow": "demo",
+            "kind": "question",
+            "provider": "agent",
+            "status": "pending",
+            "deadline": 1234,
+            "work_unit_id": "w-1",
+            "cursor": "cur-1",
+            "limit": 5
+        })
+    );
+
+    let boolean = dispatch("GET", "/api/v1/flow/requests?deadline=true", b"");
+    assert_eq!(boolean.status, 200);
+    assert_eq!(
+        seen.lock().expect("已记录").last().expect("已捕获")["params"]["deadline"],
+        json!(true)
+    );
+    let invalid = dispatch("GET", "/api/v1/flow/requests?deadline=tomorrow", b"");
+    assert_eq!(invalid.status, 400);
+    assert!(String::from_utf8_lossy(&invalid.body).contains("deadline"));
+    let invalid = dispatch("GET", "/api/v1/flow/requests?limit=0", b"");
+    assert_eq!(invalid.status, 400);
+    assert!(String::from_utf8_lossy(&invalid.body).contains("limit"));
+
+    let detail = dispatch("GET", "/api/v1/flow/requests/q-1?run=r-1", b"");
+    assert_eq!(detail.status, 200);
+    let last = seen.lock().expect("已记录").last().expect("已捕获").clone();
+    assert_eq!(last["method"], "flow.requests.get");
+    assert_eq!(last["params"], json!({"id": "q-1", "run": "r-1"}));
+
+    let answer = dispatch(
+        "POST",
+        "/api/v1/flow/requests/answer",
+        &serde_json::to_vec(&json!({
+            "run": "r-1",
+            "group_id": "g-1",
+            "submission_id": "sub-1",
+            "answers": {"q-1": "yes"}
+        }))
+        .expect("回答体"),
+    );
+    assert_eq!(answer.status, 202);
+    let last = seen.lock().expect("已记录").last().expect("已捕获").clone();
+    assert_eq!(last["method"], "flow.requests.answer");
+    assert_eq!(
+        last["params"],
+        json!({
+            "run": "r-1",
+            "group_id": "g-1",
+            "submission_id": "sub-1",
+            "answers": {"q-1": "yes"}
+        })
+    );
+
+    server.shutdown();
+    responder.join().expect("应答线程");
+}
+
 /// The console hides its 编排 tab when `GET /api/v1/flows` answers 404, so an
 /// http-only build must answer 404 instead of dropping the route (a routing
 /// hole would be a 404 too, but the method miss would be a 405).
@@ -1069,6 +1267,9 @@ fn orchestration_routes_answer_404_without_the_feature() {
         ("POST", "/api/v1/runs/r-1/approve"),
         ("POST", "/api/v1/runs/r-1/signal"),
         ("POST", "/api/v1/runs/r-1/recover"),
+        ("GET", "/api/v1/flow/requests"),
+        ("GET", "/api/v1/flow/requests/q-1"),
+        ("POST", "/api/v1/flow/requests/answer"),
     ] {
         let route = face
             .route(method, path)

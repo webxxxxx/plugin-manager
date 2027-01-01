@@ -1,0 +1,55 @@
+{
+  "ir": "flow/2.0",
+  "id": "fixture-b",
+  "version": "1.0.0",
+  "meta": null,
+  "contract": {
+    "input": null,
+    "output": null,
+    "params": {},
+    "secrets": [],
+    "effect": "read",
+    "idempotent": false,
+    "limits": {
+      "max_nodes": null,
+      "max_depth": null
+    },
+    "requirements": {
+      "ui": "optional",
+      "event_ingress": "optional",
+      "network": "none",
+      "memory": "normal",
+      "storage": "local"
+    },
+    "recursion": null
+  },
+  "interface": {
+    "capability": null,
+    "triggers": []
+  },
+  "const": {},
+  "graph": {
+    "nodes": [
+      {
+        "kind": "activity",
+        "id": "act",
+        "on_error": "fail",
+        "extensions": {},
+        "uses": "echo@1",
+        "in": {},
+        "out": null,
+        "policy": {
+          "timeout_secs": null,
+          "retry": null,
+          "cache": null,
+          "gate": false,
+          "stream": null
+        }
+      }
+    ],
+    "edges": []
+  },
+  "extensions": {},
+  "requires": [],
+  "layout": null
+}

@@ -180,10 +180,16 @@ flow recover <run> <node> --action retry|fail|success [--output JSON]
 flow submit <run> <wait_id> --values JSON     # 人工表单
 flow approve <run> <wait_id>                  # 人工闸门
 flow signal <run> <wait_id> [--payload JSON]
+flow requests [--run ID] [--flow ID] [--kind KIND] [--provider ID] [--status STATUS]
+             [--deadline N|true|false] [--work-unit-id ID] [--cursor CURSOR] [--limit N]
+flow show-request <id> [--run RUN]
+flow answer (--group-id ID | --request-id ID) --submission-id ID --answers JSON [--run RUN]
 flow logs [--lines N] / flow logs clear / flow clear [--flow ID]
 ```
 
 同一批动作在控制面是 `flow.runs.*` 方法，在 MCP 是 `svcd.flow_*` 工具（见「接入 MCP」）。
+
+durable activity 的 Request 待办经 operator 入口查询/回答：HTTP `GET /api/v1/flow/requests`、`GET /api/v1/flow/requests/{id}`、`POST /api/v1/flow/requests/answer`，CLI `flow requests` / `flow show-request` / `flow answer`，MCP `svcd.flow_requests_list` / `svcd.flow_request` / `svcd.flow_request_answer`。`submission_id` 是幂等键，整组答案一次校验/一次提交；recovery 组只能由 operator 裁决，Worker 插件仍经保留服务 `flow` 只访问自己 provider 的 Request。
 
 ### 运行期
 
@@ -253,7 +259,7 @@ headers:
 `tools/list` 三部分：每个插件的 `<id>.start`、插件按契约声明的能力（`<id>.<capability>`）、svcd 自己的工具表（按名字稳定排序，不按连接裁剪）：
 
 - **23 条管理工具**：`svcd.services` `describe` `start` `stop` `restart` `enable` `disable` `reload` `logs` `logs_clear` `install` `uninstall` `where` `config` `config_write` `export` `verify` `bundle` `compat` `auth_status` `auth_password` `restart_daemon` `shutdown`。每条就是一条控制方法，参数与返回体原样透传。
-- **24 条编排工具**（只在 `flow` 构建里）：`svcd.flow_defs` / `flow_def` / `flow_def_put` / `flow_def_delete` / `flow_def_validate` / `flow_def_arm` / `flow_targets` / `flow_logs` / `flow_logs_clear` / `flow_runs_start` / `flow_runs_list` / `flow_run` / `flow_run_input` / `flow_run_submit` / `flow_run_approve` / `flow_run_signal` / `flow_run_recover` / `flow_run_retry` / `flow_cancel` / `flow_pause` / `flow_continue` / `flow_compact` / `flow_run_delete` / `flow_runs_clear`，与上面的 `flow` 子命令一一对应。
+- **30 条编排工具**（只在 `flow` 构建里）：`svcd.flow_defs` / `flow_def` / `flow_def_put` / `flow_def_delete` / `flow_def_rename` / `flow_def_validate` / `flow_def_arm` / `flow_targets` / `flow_descriptors` / `flow_logs` / `flow_logs_clear` / `flow_runs_start` / `flow_runs_list` / `flow_run` / `flow_run_input` / `flow_run_definition` / `flow_run_submit` / `flow_run_approve` / `flow_run_signal` / `flow_run_recover` / `flow_run_retry` / `flow_cancel` / `flow_pause` / `flow_continue` / `flow_compact` / `flow_run_delete` / `flow_runs_clear` / `flow_requests_list` / `flow_request` / `flow_request_answer`，与上面的 `flow` 子命令同属一层控制面投影（`flow_def_rename` / `flow_descriptors` / `flow_run_definition` 由编辑器与控制台使用）。
 
 准入两条路，和调用方是不是管理员无关：HTTP `/mcp` 与 `/api/v1` 同一个准入（判据只有 `bind`），stdio 桥按方法分 User / Admin 档（[ADR-0038](docs/adr/0038-management-tools-are-the-control-surface.md)）。失败是工具执行失败（`isError` + 文本），档位不够时得到点名 `tool.tier` 的错误而不是断会话。
 

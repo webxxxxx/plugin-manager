@@ -20,6 +20,9 @@ pub(super) fn parse(args: &[String]) -> Result<Command, ()> {
         Some("approve") => parse_approve(&args[1..]),
         Some("signal") => parse_signal(&args[1..]),
         Some("recover") => parse_recover(&args[1..]),
+        Some("requests") => parse_requests(&args[1..]),
+        Some("show-request") => parse_show_request(&args[1..]),
+        Some("answer") => parse_answer_request(&args[1..]),
         Some("logs") => parse_logs(&args[1..]),
         Some("clear") => parse_clear(&args[1..]),
         Some("validate") => parse_validate(&args[1..]),
@@ -51,6 +54,38 @@ fn binding(value: &str) -> Result<(String, String), ()> {
 
 fn json_value(value: &str) -> Result<Value, ()> {
     serde_json::from_str(value).map_err(|_| ())
+}
+
+/// 取当前参数上的 `--flag value` 或 `--flag=value`；不是 flag 时返回 `None`。
+fn take_flag<'a>(
+    args: &[String],
+    index: &mut usize,
+    arg: &'a str,
+) -> Result<Option<(&'a str, String)>, ()> {
+    let (flag, inline) = match arg.split_once('=') {
+        Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
+        _ => (arg, None),
+    };
+    if !flag.starts_with("--") {
+        return Ok(None);
+    }
+    let value = match inline {
+        Some(value) => value.to_string(),
+        None => take_value(args, index)?.to_string(),
+    };
+    if value.is_empty() {
+        return Err(());
+    }
+    Ok(Some((flag, value)))
+}
+
+fn deadline_arg(value: &str) -> Result<Value, ()> {
+    let parsed = json_value(value)?;
+    match &parsed {
+        Value::Bool(_) => Ok(parsed),
+        Value::Number(number) if number.as_u64().is_some() => Ok(parsed),
+        _ => Err(()),
+    }
 }
 
 pub(super) fn parse_upsert(args: &[String]) -> Result<Command, ()> {
@@ -282,6 +317,91 @@ pub(super) fn parse_recover(args: &[String]) -> Result<Command, ()> {
         action: action.ok_or(())?,
         output,
         note,
+    })
+}
+
+pub(super) fn parse_requests(args: &[String]) -> Result<Command, ()> {
+    let mut filter = RequestFilter::default();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let Some((flag, value)) = take_flag(args, &mut index, arg)? else {
+            return Err(());
+        };
+        match flag {
+            "--run" => filter.run = Some(value),
+            "--flow" => filter.flow = Some(value),
+            "--kind" => filter.kind = Some(value),
+            "--provider" => filter.provider = Some(value),
+            "--status" => filter.status = Some(value),
+            "--work-unit-id" => filter.work_unit_id = Some(value),
+            "--cursor" => filter.cursor = Some(value),
+            "--deadline" => filter.deadline = Some(deadline_arg(&value)?),
+            "--limit" => filter.limit = Some(limit_arg(&value)?),
+            _ => return Err(()),
+        }
+        index += 1;
+    }
+    Ok(Command::Requests(filter))
+}
+
+pub(super) fn parse_show_request(args: &[String]) -> Result<Command, ()> {
+    let mut id = None;
+    let mut run = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if let Some((flag, value)) = take_flag(args, &mut index, arg)? {
+            if flag == "--run" {
+                run = Some(value);
+            } else {
+                return Err(());
+            }
+        } else if arg.starts_with('-') || id.is_some() {
+            return Err(());
+        } else {
+            id = Some(arg.clone());
+        }
+        index += 1;
+    }
+    Ok(Command::ShowRequest {
+        id: id.ok_or(())?,
+        run,
+    })
+}
+
+pub(super) fn parse_answer_request(args: &[String]) -> Result<Command, ()> {
+    let mut run = None;
+    let mut group_id = None;
+    let mut request_id = None;
+    let mut submission_id = None;
+    let mut answers = None;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        let Some((flag, value)) = take_flag(args, &mut index, arg)? else {
+            return Err(());
+        };
+        match flag {
+            "--run" => run = Some(value),
+            "--group-id" => group_id = Some(value),
+            "--request-id" => request_id = Some(value),
+            "--submission-id" => submission_id = Some(value),
+            "--answers" => answers = Some(json_value(&value)?),
+            _ => return Err(()),
+        }
+        index += 1;
+    }
+    let answers = answers.ok_or(())?;
+    if !answers.is_object() || group_id.is_some() == request_id.is_some() {
+        return Err(());
+    }
+    Ok(Command::AnswerRequest {
+        run,
+        group_id,
+        request_id,
+        submission_id: submission_id.ok_or(())?,
+        answers,
     })
 }
 

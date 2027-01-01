@@ -185,8 +185,10 @@
 - `flow.requests.list` / `get` / `answer` 是全局待办入口：operator 走控制通道，Worker
   插件经保留服务 `flow` 只能查询/回答自己 provider 的 WorkUnit；`recovery` 组只能由
   operator 裁决。索引由 work-bearing journal 重建（无第二套存储）；answer 以
-  `submission_id` 幂等、整组一次校验/一次 commit，迟到/不一致答案拒绝。HTTP/CLI/MCP/
-  WebXUI 的 Request 管理入口不在本切片。
+  `submission_id` 幂等、整组一次校验/一次 commit，迟到/不一致答案拒绝。operator 的
+  HTTP/CLI/MCP 入口为 `/api/v1/flow/requests*`、`flow requests|show-request|answer` 与
+  `svcd.flow_requests_list|flow_request|flow_request_answer`；插件 principal 不能经
+  `svcd.*` 管理工具访问，WebXUI Request/恢复 UI 在后续票接入。
 - 恢复语义：只读/幂等失败（含 lease 丢失、worker 崩溃导致的租约过期、活动 `timeout_secs`
   到期与 Request 到期）在固定预算内自动重试并继承失败 Attempt 的输入/上下文快照；非幂等
   写的失败/lease 丢失/超时不自动重跑，而是打开 `recovery` RequestGroup（retry / fail /

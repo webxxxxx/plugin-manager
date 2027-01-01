@@ -436,42 +436,48 @@ mod tests {
             // A renamed or dropped control method must fail here, not at call
             // time: the table and the wire parser are two spellings of one
             // capability set.
+            let base = std::env::temp_dir().join("svcd-mcp-table");
+            let mut params = json!({
+                "id": "demo",
+                "path": "demo.spk",
+                "password": "p",
+                "dir": base.join("src").to_string_lossy().to_string(),
+                "out": base.join("demo.spkb").to_string_lossy().to_string(),
+                "pubkey": "release.pem",
+                "text": "x=1",
+                "strategy": "replace",
+                "flow": "demo",
+                // 改名：旧 id 与新 id 都是必填。
+                "from": "demo",
+                "to": "demo-renamed",
+                "older_than_days": 1,
+                "definition": {},
+                // v4 控制方法的必填参数。
+                "action": "retry",
+                "wait_id": "w-1",
+                "node": "call",
+                "armed": true,
+                "bindings": {"svc.version@1": {"provider": "svc"}},
+                "values": {},
+                "submission_id": "sub-1",
+                "answers": {},
+                // svcd.job_* 的必填/可选参数。
+                "service": "demo",
+                "capability": "version",
+                "timeout_ms": 1000,
+                "wait_ms": 1000,
+                "limit": 10
+            });
+            if tool.method == "flow.requests.answer" {
+                // answer 的 id 是 request_id 的别名，和 group_id 二选一。
+                params.as_object_mut().expect("object").remove("id");
+                params["group_id"] = json!("g-1");
+            }
             let request = rpc::Request {
                 jsonrpc: "2.0".into(),
                 id: Some(json!(1)),
                 method: tool.method.into(),
-                params: {
-                    let base = std::env::temp_dir().join("svcd-mcp-table");
-                    json!({
-                        "id": "demo",
-                        "path": "demo.spk",
-                        "password": "p",
-                        "dir": base.join("src").to_string_lossy().to_string(),
-                        "out": base.join("demo.spkb").to_string_lossy().to_string(),
-                        "pubkey": "release.pem",
-                        "text": "x=1",
-                        "strategy": "replace",
-                        "flow": "demo",
-                        // 改名：旧 id 与新 id 都是必填。
-                        "from": "demo",
-                        "to": "demo-renamed",
-                        "older_than_days": 1,
-                        "definition": {},
-                        // v4 控制方法的必填参数。
-                        "action": "retry",
-                        "wait_id": "w-1",
-                        "node": "call",
-                        "armed": true,
-                        "bindings": {"svc.version@1": {"provider": "svc"}},
-                        "values": {},
-                        // svcd.job_* 的必填/可选参数。
-                        "service": "demo",
-                        "capability": "version",
-                        "timeout_ms": 1000,
-                        "wait_ms": 1000,
-                        "limit": 10
-                    })
-                },
+                params,
             };
             crate::face::control::parse(request)
                 .unwrap_or_else(|error| panic!("{} -> {}: {error:?}", tool.name, tool.method));
@@ -500,6 +506,19 @@ mod tests {
             .find(|tool| tool["name"] == "svcd.stop")
             .expect("svcd.stop");
         assert_eq!(stop["annotations"]["readOnlyHint"], false);
+
+        for (name, read_only) in [
+            ("svcd.flow_requests_list", true),
+            ("svcd.flow_request", true),
+            ("svcd.flow_request_answer", false),
+        ] {
+            let tool = projected
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+            assert_eq!(tool["annotations"]["readOnlyHint"], read_only, "{name}");
+        }
 
         // 表中每个工具的 effect 与投影的 readOnlyHint 必须一一对应。
         for tool in all_management_tools() {
