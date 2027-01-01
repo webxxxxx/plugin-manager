@@ -234,3 +234,24 @@ fn settings_reject_below_minimum_and_unsupported() {
         );
     }
 }
+
+#[test]
+fn worker_slots_read_per_provider_and_reject_bad_values() {
+    let flow = parse("flow_worker_slots = agent=4, webxui=2\n", Path::new("."))
+        .expect("parse")
+        .flow();
+    assert_eq!(flow.worker_slots.get("agent"), Some(&4));
+    assert_eq!(flow.worker_slots.get("webxui"), Some(&2));
+    for line in [
+        "flow_worker_slots = agent=0",
+        "flow_worker_slots = agent=1025",
+        "flow_worker_slots = agent=4,agent=2",
+        "flow_worker_slots = agent",
+        "flow_worker_slots = agent=-1",
+    ] {
+        assert!(
+            parse(&format!("{line}\n"), Path::new(".")).is_err(),
+            "{line}"
+        );
+    }
+}

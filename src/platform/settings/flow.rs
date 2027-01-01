@@ -1,8 +1,10 @@
-//! v4 运行时的配置（P4，#726）：并发根 run 上限、journal、输出保留与表达式
-//! 求值上限。
+//! v4 运行时的配置（P4，#726）：并发根 run 上限、Worker 槽、journal、输出保留
+//! 与表达式求值上限。
 //!
 //! v1 的队列、每流并发、run 记录保留、重试、target 并发与缓存键都跟着 v1
-//! 执行器删除了；这里只留 v4 `FlowRuntime` 真正读取的四组。
+//! 执行器删除了；这里只留 v4 `FlowRuntime` 真正读取的组。
+
+use std::collections::BTreeMap;
 
 use super::values::{parse_bool, parse_min, parse_range};
 use super::Settings;
@@ -184,6 +186,8 @@ impl Default for EvalSettings {
 pub struct FlowSettings {
     /// 并发根 run 数的硬顶；子流产生的子 run 不计入（#590）。
     pub max_runs: usize,
+    /// durable activity Worker 槽；未配置的 provider 使用 `DEFAULT_WORKER_SLOTS`。
+    pub worker_slots: BTreeMap<String, usize>,
     /// journal 的 fsync 与上限（#691）。
     pub journal: JournalSettings,
     /// 输出内联上限（#798）：序列化后超过它的节点/run 输出写 blob，
@@ -203,6 +207,7 @@ impl Settings {
         let eval = EvalSettings::default();
         FlowSettings {
             max_runs: self.flow_max_runs.unwrap_or(4),
+            worker_slots: self.flow_worker_slots.clone().unwrap_or_default(),
             journal: JournalSettings {
                 fsync: self.flow_journal_fsync.unwrap_or_default(),
                 max_events: self
@@ -242,6 +247,7 @@ pub(super) fn is_key(key: &str) -> bool {
     matches!(
         key,
         "flow_max_runs"
+            | "flow_worker_slots"
             | "flow_journal_fsync"
             | "flow_journal_max_events"
             | "flow_journal_max_bytes"
@@ -298,6 +304,8 @@ pub(super) fn parse(
     let result: Result<(), String> = match key {
         "flow_max_runs" => parse_min(value, key, index, 1)
             .map(|value| settings.flow_max_runs = Some(value as usize)),
+        "flow_worker_slots" => parse_worker_slots(value, key, index)
+            .map(|slots| settings.flow_worker_slots = Some(slots)),
         "flow_journal_fsync" => match JournalFsync::parse(value) {
             Some(mode) => {
                 settings.flow_journal_fsync = Some(mode);
@@ -377,4 +385,58 @@ pub(super) fn parse(
         _ => return None,
     };
     Some(result)
+}
+
+/// `flow_worker_slots = provider=capacity,provider=capacity`。
+///
+/// provider 只允许作为状态/日志标识的简单字符；重复 provider 明确拒绝，
+/// 避免后一项静默覆盖前一项。空值表示所有 provider 都用默认槽数。
+fn parse_worker_slots(
+    value: &str,
+    key: &str,
+    index: usize,
+) -> Result<BTreeMap<String, usize>, String> {
+    let mut slots = BTreeMap::new();
+    for item in value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
+        let (provider, capacity) = item.split_once('=').ok_or_else(|| {
+            format!(
+                "line {}: invalid {key} {value:?} (expected provider=capacity,...)",
+                index + 1
+            )
+        })?;
+        let provider = provider.trim();
+        if provider.is_empty()
+            || provider.chars().any(|character| {
+                !(character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-' | ':'))
+            })
+        {
+            return Err(format!(
+                "line {}: invalid {key} provider {provider:?}",
+                index + 1
+            ));
+        }
+        let capacity: usize = capacity.trim().parse().map_err(|_| {
+            format!(
+                "line {}: invalid {key} capacity for {provider:?}",
+                index + 1
+            )
+        })?;
+        if !(1..=1024).contains(&capacity) {
+            return Err(format!(
+                "line {}: {key} capacity for {provider:?} must be 1..1024",
+                index + 1
+            ));
+        }
+        if slots.insert(provider.to_string(), capacity).is_some() {
+            return Err(format!(
+                "line {}: duplicate {key} provider {provider:?}",
+                index + 1
+            ));
+        }
+    }
+    Ok(slots)
 }

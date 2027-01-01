@@ -30,6 +30,7 @@ pub(crate) const ENV_KEYS: &[&str] = &[
     "job_result_bytes_per_owner",
     "rescan_interval_ms",
     "flow_max_runs",
+    "flow_worker_slots",
     "max_in_flight",
     "plugin_workers",
     "plugin_queue",

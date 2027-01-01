@@ -168,6 +168,9 @@ bind = 127.0.0.1:8787
 # `flow_max_runs` 是并发「根 run」数的硬顶：子流（step 调另一条 flow）产生的
 # 子 run 不计入。
 # flow_max_runs = 4
+# durable activity 的 Worker 槽（ADR-0083）：provider=capacity,...；未配置默认 4。
+# 它只限制领取 Attempt 的多少，不占 flow_max_runs 的 run 线程名额。
+# flow_worker_slots = agent=4,webxui=2
 # journal（#691）：run 的持久状态是 append-only journal（<data>/run/flow/
 # <run>.journal.<first_seq>.jsonl + <run>.journal.meta），事件里的输入/输出只存
 # blob 引用。`flow_journal_fsync` 决定强制事件何时落盘：tick（默认）同一 tick

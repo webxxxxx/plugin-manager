@@ -417,6 +417,8 @@
     "src/daemon/flow_runtime/waits.rs": "daemon",
     "src/daemon/flow_runtime/worker.rs": "daemon",
     "src/daemon/flow_targets.rs": "daemon",
+    "src/daemon/flow_worker/mod.rs": "daemon",
+    "src/daemon/flow_worker/tests.rs": "daemon",
     "src/daemon/mod.rs": "daemon",
     "src/daemon/pending.rs": "daemon",
     "src/daemon/plugins.rs": "daemon",

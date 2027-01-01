@@ -48,6 +48,7 @@ use crate::flow::validate::describe_issues;
 use crate::flow::{config, doc::FlowDoc};
 use crate::kernel::contract::CapabilityName;
 use crate::kernel::events::HostEventBus;
+use crate::kernel::failure::ProblemError;
 use crate::kernel::registry::Registry;
 use crate::platform::config::Config;
 use crate::platform::host::wake::Wake;
@@ -55,6 +56,8 @@ use crate::platform::log::{record, Level};
 use crate::platform::profile::DeploymentCaps;
 use crate::supervise::ops::host::Supervisor;
 
+use super::flow_worker::WorkerRuntime;
+use super::permissions::Principal;
 use host::HostRequest;
 use worker::{Command, RunSpec};
 
@@ -106,6 +109,7 @@ pub struct StartRequest {
 
 pub struct FlowRuntime {
     journal: JournalStore,
+    workers: WorkerRuntime,
     flows: FlowStore,
     /// flows 目录：旁路配置（`<id>.config.json`）与定义同目录。
     flows_dir: PathBuf,
@@ -222,8 +226,17 @@ impl FlowRuntime {
             );
         }
         let (worker_requests, requests) = mpsc::channel();
+        let mut workers = WorkerRuntime::new(journal.clone(), config.flow.worker_slots.clone());
+        if let Err(error) = workers.recover_leases(crate::platform::clock::Clock::boot().epoch_ms())
+        {
+            record(
+                Level::Warn,
+                &format!("flow: 恢复 durable worker 租约失败：{}", error.detail),
+            );
+        }
         FlowRuntime {
             journal,
+            workers,
             flows,
             flows_dir,
             log,
@@ -247,6 +260,18 @@ impl FlowRuntime {
     pub fn with_host_events(mut self, events: Arc<HostEventBus>) -> Self {
         self.events = Some(events);
         self
+    }
+
+    /// `svcd.call` 的 `flow` 服务：durable activity 的 Worker 控制面。
+    pub(in crate::daemon) fn worker_command(
+        &mut self,
+        principal: &Principal,
+        capability: &str,
+        arguments: &Value,
+        now_ms: u64,
+    ) -> Result<Value, ProblemError> {
+        self.workers
+            .command(principal, capability, arguments, now_ms)
     }
 
     /// 起一条 run：按 id 读文档，然后走 [`FlowRuntime::start_doc`]。
