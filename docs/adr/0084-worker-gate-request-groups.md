@@ -28,3 +28,12 @@
 
 - flow 仍不提供脱离 Worker/活动编排的独立 gate 节点；这属于后续能力，本 ADR 不承诺。
 - Agent/managed 的 gate 持久化、返工和真实宿主验收在 plugins 仓的追踪票中完成；本 ADR 不把 agent 侧测试算作 plugin-manager 证据。
+
+## 实现事实与验证（票 #1194）
+
+- 实现：`src/daemon/flow_worker/request_group.rs` 的 finish 校验开放 `question` / `approval` / `gate`，组与每个 Request 分别校验；`recovery`、未知 kind、needs_input 以外携带组仍拒绝。未改 flow 引擎、旧 human/wait、activity 嵌套或 operator Request API。
+- 文档同步：`docs/flow-semantics.md`、`docs/run-contract.md`、`GLOSSARY.md` 均改为 question/approval/gate。
+- 测试：gate 打开/回答/幂等/重启恢复、回答只创建一个新 Attempt、迟到答案拒绝、gate 回答不消耗重试预算、gate-on-completed/混合组/未知 kind/错误组 kind 拒绝均有覆盖；gate budget 用例拆到 `src/daemon/flow_runtime/durable_recovery_tests/gate_budget.rs` 以守住测试文件行数预算。
+- 针对性回归（`feat/1194`）：`flow_worker` 18 passed、`flow_runtime::requests` 的 gate 测试通过、`gate_budget` 1 passed，新增拒绝矩阵通过；`cargo check --all-targets` 在 WSL 通过。
+- 全量 `cargo test --offline -- --test-threads=1`：lib/CLI/daemon 等目标通过；`tests/http.rs` 262 passed / 3 failed（`composite::a_fat_composite_package_installs_runs_configures_flows_and_uninstalls_cleanly`、`settings::settings_get_reports_values_sources_and_metadata`、`ui::plugin_web_ui_serves_assets_with_base_and_etag`），均不在本票改动模块；需在宿主环境基线上复核。`node tools/check.mjs size` 仍因本票之外的历史超限失败，本票改动文件不再新增超限。
+- 两轴 review：Spec 无剩余发现；Standards 的文件规模、文档 stale、拒绝矩阵、rustfmt 发现均已修复并复核。

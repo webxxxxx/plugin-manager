@@ -266,8 +266,10 @@ work-bearing journal 的 WorkView 重建，不落第二份状态。
   `answer`、input 为 `{answers:{...}}`、继承 WorkUnit 的 `worker_context`），然后由
   Worker 领取新 Attempt。`submission_id` 是幂等键：相同 id 与相同答案返回原结果；
   相同 id 不同答案、已解决组换 id 或已关闭组的迟到答案都拒绝，不创建新 Attempt。
-  Worker 的 `needs_input` finish 只接受 `question` / `approval` RequestGroup，且必须与
-  `needs_input` 同时出现。
+  Worker 的 `needs_input` finish 只接受 `question` / `approval` / `gate` RequestGroup
+  （组与组内每个 Request 的 kind 都必须在三者之内），且必须与 `needs_input` 同时出现。
+  gate 与 question/approval 走同一打开、回答、幂等与恢复路径；flow 不自动回答，也不把
+  gate 当作 recovery。`recovery` 组仍只由 flow 侧的恢复逻辑创建。
 - RequestGroup 带 `deadline_ms` 且到期时，`FlowRuntime` 的 tick 会关闭该组（reason
   `deadline`）、取消其 pending Request，并按 §4.2 的恢复规则自动重试、打开 recovery
   RequestGroup 或以 `request_deadline` 失败 WorkUnit；不会静默创建新 Attempt。

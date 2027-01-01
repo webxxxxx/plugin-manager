@@ -572,7 +572,7 @@ _Avoid_: 第二份工作数据库、把 WorkView 当控制帧载荷
 _Avoid_: worker 释放、后台任务、进程释放/唤起钩子
 
 **Worker 控制面（`flow.worker.*`）**:
-Worker 经 `svcd.call` 的保留服务 `flow` 调用 `worker.register/claim/heartbeat/finish`（完整方法名 `flow.worker.*`）；它不注册为服务表、管理工具或 flow target 目录，按插件 principal 授权且 provider 必须等于插件 id。session 是启动代次内的临时会话，daemon 重启全部失效；`claim` 按 provider 槽（`flow_worker_slots`，默认 4）和 `WorkUnit.binding.version` 与当前 provider 契约版本的匹配授予 lease/fence（不匹配保留排队，不切换 provider）；`heartbeat` 本身只延长内存租约并返回 `cancel_requested`，不写 journal，但调用前会先结算已过期租约/超时（结算才写 `attempt.lease_lost` / `attempt.finished` 与重试/恢复事件）；`finish` 只有 session/lease/fence 匹配才在回复前原子写 `attempt.finished`（`needs_input` 可带 question/approval RequestGroup），相同 fence/payload 重复 finish 幂等。Worker 只上报结果，不拥有 WorkUnit 状态。
+Worker 经 `svcd.call` 的保留服务 `flow` 调用 `worker.register/claim/heartbeat/finish`（完整方法名 `flow.worker.*`）；它不注册为服务表、管理工具或 flow target 目录，按插件 principal 授权且 provider 必须等于插件 id。session 是启动代次内的临时会话，daemon 重启全部失效；`claim` 按 provider 槽（`flow_worker_slots`，默认 4）和 `WorkUnit.binding.version` 与当前 provider 契约版本的匹配授予 lease/fence（不匹配保留排队，不切换 provider）；`heartbeat` 本身只延长内存租约并返回 `cancel_requested`，不写 journal，但调用前会先结算已过期租约/超时（结算才写 `attempt.lease_lost` / `attempt.finished` 与重试/恢复事件）；`finish` 只有 session/lease/fence 匹配才在回复前原子写 `attempt.finished`（`needs_input` 可带 question/approval/gate RequestGroup），相同 fence/payload 重复 finish 幂等。Worker 只上报结果，不拥有 WorkUnit 状态。
 _Avoid_: 把 Worker 控制面注册成 `svcd.*` 工具、把进程释放/唤起 seam 当作 Worker 协议
 
 **Request API（`flow.requests.*`）**:

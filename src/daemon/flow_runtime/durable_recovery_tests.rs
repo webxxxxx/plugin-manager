@@ -25,6 +25,8 @@ use crate::kernel::registry::{contract_for, Carrier, Service};
 use crate::platform::host::wake::Wake;
 use crate::platform::settings::Settings;
 
+mod gate_budget;
+
 fn write_provider(id: &str, capability: &str, version: &str) -> Service {
     let limits = crate::platform::limits::test_default();
     let contract = contract_for(
