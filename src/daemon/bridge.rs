@@ -81,6 +81,10 @@ impl Daemon {
             );
             return;
         }
+        if service == "flow" {
+            self.handle_flow_worker_bridge(clock, &plugin, request, &capability, &arguments, reply);
+            return;
+        }
         let Some(target) = self.host.service(&service).cloned() else {
             warn!(
                 "{}: svcd.call target service {} does not exist",
@@ -193,6 +197,42 @@ impl Daemon {
                 );
             }
         }
+    }
+
+    /// `flow` 是 Worker 控制面的保留服务名：能力名是
+    /// `worker.register/claim/heartbeat/finish`（完整方法名 `flow.worker.*`）。
+    /// 它不注册到服务表、管理工具表或 flow target 目录。
+    fn handle_flow_worker_bridge(
+        &mut self,
+        clock: &Clock,
+        plugin: &str,
+        request: u64,
+        capability: &str,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<String>,
+    ) {
+        let id = json!(request);
+        let principal = Principal::Plugin(plugin.to_string());
+        let frame =
+            match self
+                .flow
+                .worker_command(&principal, capability, arguments, clock.epoch_ms())
+            {
+                Ok(value) => match fit_result(&self.config.paths, value) {
+                    Ok(value) => rpc::to_line(&rpc::ok(Some(id), value)),
+                    Err(message) => error_frame(id, -32603, &message, None),
+                },
+                Err(error) => {
+                    let code = match error.problem {
+                        Problem::UnknownService => -32601,
+                        Problem::Invalid => -32602,
+                        Problem::Conflict | Problem::Timeout => -32000,
+                        _ => -32603,
+                    };
+                    error_frame(id, code, &error.detail, None)
+                }
+            };
+        send_reply(&reply, frame, plugin);
     }
 
     /// `svcd.call` 桥对管理面开放五个调用作业能力、只读的宿主能力目录查询和

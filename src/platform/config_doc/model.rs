@@ -51,6 +51,7 @@ pub enum Kind {
     SocketAddr,
     Path,
     PasswordHash,
+    Text,
 }
 
 impl Kind {
@@ -65,6 +66,7 @@ impl Kind {
             Kind::SocketAddr => "socket-addr",
             Kind::Path => "path",
             Kind::PasswordHash => "password-hash",
+            Kind::Text => "text",
         }
     }
 }

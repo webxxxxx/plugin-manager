@@ -12,6 +12,7 @@
 //! once when the document is loaded. The environment wins over the file; an
 //! empty variable means "not set".
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -77,6 +78,8 @@ pub struct Settings {
     pub boot_scan_wait_ms: Option<u64>,
     /// Global concurrent flow runs, 1..64 (#490). Requires a restart.
     pub flow_max_runs: Option<usize>,
+    /// durable activity 的按 provider Worker 槽上限；`provider=capacity,...`。
+    pub flow_worker_slots: Option<BTreeMap<String, usize>>,
     /// 每个服务同时在飞的调用上限（宿主背压闸门）。默认 64，夹在 1..=1024；
     /// 超过就回 busy。需要重启。
     pub max_in_flight: Option<usize>,

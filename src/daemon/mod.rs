@@ -54,6 +54,8 @@ mod flow_api;
 mod flow_runtime;
 #[cfg(feature = "flow")]
 mod flow_targets;
+#[cfg(feature = "flow")]
+mod flow_worker;
 mod install_bridge;
 mod job_api;
 mod jobs;

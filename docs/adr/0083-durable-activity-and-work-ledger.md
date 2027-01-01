@@ -72,12 +72,12 @@ Accepted（2027-01-01）。本文是 plugins 仓 [ADR-0186](https://github.com/w
 
 ### 5. Worker 控制面、租约与 fencing
 
-新增独立的 worker 控制面（方法名以 `flow.worker.*` 命名，不注册为 `svcd.*` 管理工具、不进入 flow target 目录），并由宿主按插件 principal 授权：
+新增独立的 worker 控制面：插件经 `svcd.call` 的保留服务 `flow` 调用能力 `worker.register/claim/heartbeat/finish`（完整方法名即 `flow.worker.*`）；它不注册为 `svcd.*` 管理工具、不进入服务表或 flow target 目录，并由宿主按插件 principal 授权：
 
-1. `flow.worker.register { provider, capacity? }` → `{ session_id, lease_ms, heartbeat_ms }`。worker session 是启动代次内的临时会话，重启后全部失效；容量由宿主按 provider 配置并夹取，不来自 flow 定义。仅 provider 所属插件可以注册；其他插件不能领取该 provider 的 Attempt。
+1. `flow.worker.register { provider, capacity? }` → `{ session_id, lease_ms, heartbeat_ms }`。worker session 是启动代次内的临时会话，重启后全部失效；容量由宿主按 provider 用 `flow_worker_slots = provider=capacity,...` 配置（未配置默认 4）并夹取，不来自 flow 定义。仅 provider 所属插件可以注册；其他插件不能领取该 provider 的 Attempt。
 2. `flow.worker.claim { session_id, request_id, max }` → `{ grants: [{ attempt_id, work_unit_id, lease_id, fence, lease_expires_at_ms, provider, uses, input, worker_context }] }`。非阻塞；无工作时返回空与可选 `retry_after_ms`。claim 在回复前 commit；同一 `request_id` 重试返回同一有效 grant。一个 Attempt 同时只能有一个有效 lease，每次新 grant 增加持久单调的 `fence`。
 3. `flow.worker.heartbeat { session_id, leases: [...] }` → 每个 lease 的 `cancel_requested` 等控制标记。心跳只在内存延长租约，不写 journal；租约过期/会话失效后心跳和 finish 都被拒绝。
-4. `flow.worker.finish { session_id, attempt_id, lease_id, fence, status, output?, error?, requests?, worker_context? }`。只有匹配 session、lease、fence 的 finish 生效；`status` 为 `completed` / `needs_input` / `failed` / `cancelled`。`requests` 只能与 `needs_input` 一起出现，且一次 finish 最多携带一个 RequestGroup。finish 在回复前 commit；相同 fence/payload 的重复 finish 幂等返回，不同 payload、过期 lease 或旧 fence 不改变任何状态。
+4. `flow.worker.finish { session_id, attempt_id, lease_id, fence, status, output?, error?, request_group?, worker_context? }`。只有匹配 session、lease、fence 的 finish 生效；`status` 为 `completed` / `needs_input` / `failed` / `cancelled`。`request_group` 只能与 `needs_input` 一起出现，且一次 finish 最多携带一个 RequestGroup。finish 在回复前 commit；相同 fence/payload 的重复 finish 幂等返回，不同 payload、过期 lease 或旧 fence 不改变任何状态。
 5. WorkUnit 创建时固定 provider 及版本；worker 只能领取与当前注册 provider 版本/契约匹配的 Attempt。升级 worker 不得让旧 WorkUnit 静默使用新契约；无法匹配时保留排队/进入恢复，而不是切换 provider。
 6. lease 过期、worker 断连或 daemon 重启时，协调器记录 `attempt.lease_lost`（一次），终止该 Attempt；恢复由重试/恢复策略决定。重启后的旧 `session_id` 一律无效；旧 job 的 `interrupted` 行为不变。
 

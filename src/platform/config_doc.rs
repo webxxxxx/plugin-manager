@@ -109,6 +109,7 @@ mod tests {
                 }
             }
             (_, Kind::PasswordHash) => "pbkdf2-sha256$10000$c2FsdA==$aGFzaA==",
+            (_, Kind::Text) => "agent=4,webxui=2",
         }
     }
 

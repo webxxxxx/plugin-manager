@@ -1,8 +1,8 @@
 //! v4 运行时的配置行（P4，#726）。
 //!
 //! v1 的队列、每流并发、run 记录保留、重试、target 并发与缓存键随 v1 执行器
-//! 删除；这里文档化 v4 `FlowRuntime` 读取的十个键：并发、journal 五键、
-//! 输出内联上限（#798）与表达式求值上限三键（#792）。
+//! 删除；这里文档化 v4 `FlowRuntime` 读取的十一个键：并发、Worker 槽
+//! （ADR-0083）、journal 五键、输出内联上限（#798）与表达式求值上限三键（#792）。
 
 use super::{ConfKey, Group, Kind};
 
@@ -15,6 +15,17 @@ pub(super) const FLOW_KEYS: &[ConfKey] = &[
         default: "4（1..64）",
         doc: "同时推进的根 run 数硬顶；子流产生的子 run 不计入。",
         recommend: "默认 4；小设备降到 1-2，跑批机器再上调。",
+        editable_in_console: true,
+        needs_restart: true,
+    },
+    ConfKey {
+        key: "flow_worker_slots",
+        label: "Worker 槽上限",
+        group: Group::Flow,
+        kind: Kind::Text,
+        default: "未配置的 provider 默认 4；格式 provider=capacity,...",
+        doc: "durable activity 按 provider 配置的 Worker 并发租约上限（1..1024）；worker.register 请求的容量会被夹到该上限。它是执行 Worker 的槽位，不是 flow_max_runs 的 run 线程名额。",
+        recommend: "例如 agent=4,webxui=2；未配置的 provider 默认 4。",
         editable_in_console: true,
         needs_restart: true,
     },

@@ -450,7 +450,7 @@ pub fn parse(text: &str, base: &Path) -> Result<Settings, String> {
                 // 误报成拼错的 unknown key。
                 if flow::removed(other) {
                     return Err(format!(
-                        "line {}: {other} 已在 P4 删除；v4 只保留 flow_max_runs、journal、输出保留与 flow_eval_* 键",
+                        "line {}: {other} 已在 P4 删除；v4 只保留 flow_max_runs、flow_worker_slots、journal、输出保留与 flow_eval_* 键",
                         index + 1
                     ));
                 }

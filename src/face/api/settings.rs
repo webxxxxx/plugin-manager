@@ -368,6 +368,13 @@ pub(super) fn effective(
         "log_level" => json!(limits.log_level.as_str().trim().to_ascii_lowercase()),
         "rescan_interval_ms" => json!(settings.rescan_interval_ms()),
         "flow_max_runs" => json!(config.flow.max_runs),
+        "flow_worker_slots" => json!(config
+            .flow
+            .worker_slots
+            .iter()
+            .map(|(provider, capacity)| format!("{provider}={capacity}"))
+            .collect::<Vec<_>>()
+            .join(",")),
         "flow_journal_fsync" => json!(match config.flow.journal.fsync {
             crate::platform::settings::JournalFsync::Event => "event",
             crate::platform::settings::JournalFsync::Tick => "tick",
