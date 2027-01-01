@@ -547,32 +547,32 @@ _Avoid_: 工作流、pipeline（英文可用 workflow）；复合服务（v1 的
 flow 图里的一项，`kind` 有 `task`（`uses` 调用）、`value`（只求值 `out`）、`region`（对数组/区域跑子图，含 loop）、`subflow`（跑另一条 flow）、`recursion`（受 `contract.recursion` 约束的自调用）、`human`（人工表单/闸门）、`wait`（等信号/超时）与 `opaque`（编辑器保留未知节点）。节点公共字段是 `id` / `join` / `on_error` / `extensions`；`task` 另有 `in`/`out`/`policy`（timeout/retry/cache/gate/stream）。
 _Avoid_: 步骤、step（v1 的名字）、任务（`task` 只是其中一种 kind）
 
-**Task（任务）**:
-flow 中持久化的逻辑工作单元，构成 Task 树：一次 flow run 是根 Task，run 的节点或子流程对应子 Task。Task 创建时固定 Revision，状态只由 flow 修改。
-_Avoid_: execution、job、把 `kind: task` 节点直接当成本词条所指的 Task
+**WorkUnit（工作单元）**:
+flow 中持久化的逻辑工作单元，构成 WorkUnit 树：一次 flow run 是根 WorkUnit，run 的节点或子流程对应子 WorkUnit。WorkUnit 创建时固定 Revision，状态只由 flow 修改。
+_Avoid_: execution、job、把 `kind: task` 节点直接当成本词条所指的 WorkUnit
 
 **Attempt（尝试）**:
-Worker 对 Task 的一次有界执行，可结束为 `completed` / `needs_input` / `failed` / `cancelled`。等待 Request 时 Attempt 已结束并释放 Worker；用户回答后由新的 Attempt 继续同一 Task。Agent 的一次 turn 是一次 Attempt。
+Worker 对 WorkUnit 的一次有界执行，可结束为 `completed` / `needs_input` / `failed` / `cancelled`。等待 Request 时 Attempt 已结束并释放 Worker；用户回答后由新的 Attempt 继续同一 WorkUnit。Agent 的一次 turn 是一次 Attempt。
 _Avoid_: 重试次数、执行记录、把 Agent session 当 Attempt
 
 **Request（等待请求）**:
-flow 中持久化的单个等待项；Task 等待人工输入时创建 RequestGroup，组内包含一个或多个 Request，kind 包括 `question`、`approval`、`gate`、`recovery`。Request 带稳定 id、schema、状态与回答；pending Request 是流程待办的唯一事实源。
+flow 中持久化的单个等待项；WorkUnit 等待人工输入时创建 RequestGroup，组内包含一个或多个 Request，kind 包括 `question`、`approval`、`gate`、`recovery`。Request 带稳定 id、schema、状态与回答；pending Request 是流程待办的唯一事实源。
 _Avoid_: wait_id、WebXUI Decision、Agent pending interaction、待办记录
 
 **RequestGroup（请求组）**:
-一次原子提交对应的一组 Request；组内一次校验、一次提交、一起解决。Task 等待整组完成，提交后 flow 恢复其执行。
+一次原子提交对应的一组 Request；组内一次校验、一次提交、一起解决。WorkUnit 等待整组完成，提交后 flow 恢复其执行。
 _Avoid_: 待办列表、表单副本
 
 **Worker（执行 worker）**:
-从 flow 领取 Attempt、执行 Task 的工作、上报结构化结果的执行者；Agent worker 执行 Agent turn，WebXUI 提供领域动作 worker。Worker 不拥有 Task 状态。
+从 flow 领取 Attempt、执行 WorkUnit 的工作、上报结构化结果的执行者；Agent worker 执行 Agent turn，WebXUI 提供领域动作 worker。Worker 不拥有 WorkUnit 状态。
 _Avoid_: worker 释放、后台任务、进程释放/唤起钩子
 
 **托管 Agent 会话（Managed Agent session）**:
-由某个 Agent Task 独占、只用于该 Task 的后台 Agent 会话；跨该 Task 的多个 Attempt 复用，从不切换用户的 active 会话，终态后保留 transcript。
+由某个 Agent WorkUnit 独占、只用于该 WorkUnit 的后台 Agent 会话；跨该 WorkUnit 的多个 Attempt 复用，从不切换用户的 active 会话，终态后保留 transcript。
 _Avoid_: 当前会话、用户聊天会话
 
 **Prompt 资源（Prompt asset）**:
-插件 SPK 内的只读 prompt 文件，位于 `payload/prompts/<name>.md`（源码位于插件 `package/payload/prompts/<name>.md`），按插件 id + prompt 文件名解析；内容随插件版本发布，Task 创建时固定插件版本与 prompt hash。
+插件 SPK 内的只读 prompt 文件，位于 `payload/prompts/<name>.md`（源码位于插件 `package/payload/prompts/<name>.md`），按插件 id + prompt 文件名解析；内容随插件版本发布，WorkUnit 创建时固定插件版本与 prompt hash。
 _Avoid_: flow 内联提示词、prompt 管理服务
 
 **能力绑定（Capability binding）**:
