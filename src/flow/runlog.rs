@@ -7,16 +7,18 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::platform::clock::iso8601;
 
 use super::event::{
-    preview_text_within, BlobRef, Event, EventKind, NodeRecovered, NodeSucceeded, RecoveryAction,
-    RunQueued, RunSucceeded, PREVIEW_BYTES,
+    preview_text_within, AttemptFinished, AttemptQueued, BlobRef, Event, EventKind, NodeRecovered,
+    NodeSucceeded, RecoveryAction, RunQueued, RunSucceeded, WorkUnitOpened, PREVIEW_BYTES,
 };
 use super::journal::{Boundary, Error as JournalError, JournalRead, JournalStore, JournalWriter};
 use super::run::{apply, NodeView, ProjectionError, RunView, VIEW_INLINE_BUDGET_BYTES};
+use super::work::{is_work_event, WorkView};
 
 mod started;
 
@@ -24,7 +26,7 @@ mod started;
 pub enum LogError {
     Journal(JournalError),
     Projection(ProjectionError),
-    /// snapshot 里存的状态不是 `RunView`。
+    /// snapshot 里存的状态不是可识别的 `RunView`/`{run,work}`。
     Corrupt(String),
 }
 
@@ -68,6 +70,7 @@ pub type EventTap = Box<dyn Fn(&Event) + Send>;
 pub struct RunLog {
     writer: JournalWriter,
     view: RunView,
+    work: WorkView,
     /// 视图里现有内联输出的序列化字节数；[`VIEW_INLINE_BUDGET_BYTES`] 是上限。
     inline_bytes: usize,
     run_id: String,
@@ -97,6 +100,7 @@ impl RunLog {
         Ok(RunLog {
             writer,
             view,
+            work: WorkView::default(),
             inline_bytes: 0,
             run_id: run_id.to_string(),
             store: store.clone(),
@@ -107,12 +111,13 @@ impl RunLog {
     /// 打开已有 run：读 journal（或 snapshot）重建视图，再接着写。
     pub fn open(store: &JournalStore, run_id: &str) -> Result<RunLog, LogError> {
         let read = store.read(run_id)?;
-        let view = rebuild(&read)?;
+        let (view, work) = rebuild_parts(&read)?;
         let inline_bytes = view.inline_payload_bytes();
         let writer = store.writer(run_id)?;
         Ok(RunLog {
             writer,
             view,
+            work,
             inline_bytes,
             run_id: run_id.to_string(),
             store: store.clone(),
@@ -177,10 +182,20 @@ impl RunLog {
         );
         let mut next_view = self.view.clone();
         apply(&mut next_view, &candidate)?;
+        let next_work = if is_work_event(&candidate.kind) {
+            let mut work = self.work.clone();
+            work.apply(&candidate)?;
+            Some(work)
+        } else {
+            None
+        };
         let new_inline = inline_payload_bytes(&candidate.kind);
         let event = self.writer.append(kind, epoch_ms)?;
         debug_assert_eq!(event, candidate);
         self.view = next_view;
+        if let Some(work) = next_work {
+            self.work = work;
+        }
         self.inline_bytes = self.inline_bytes.saturating_sub(previous_inline) + new_inline;
         self.notify(&event);
         Ok(event)
@@ -269,8 +284,16 @@ impl RunLog {
 
     /// 当前投影的序列化状态；snapshot / compact 与边界 compact 共用一份。
     fn state(&self) -> Result<Value, LogError> {
-        serde_json::to_value(&self.view)
-            .map_err(|error| LogError::Corrupt(format!("视图无法序列化: {error}")))
+        if self.work.is_empty() {
+            serde_json::to_value(&self.view)
+                .map_err(|error| LogError::Corrupt(format!("视图无法序列化: {error}")))
+        } else {
+            serde_json::to_value(SnapshotState {
+                run: &self.view,
+                work: &self.work,
+            })
+            .map_err(|error| LogError::Corrupt(format!("工作视图无法序列化: {error}")))
+        }
     }
 
     /// compact 会追加一条 `journal.truncated`：内部事件，视图不消费内容，但
@@ -281,6 +304,12 @@ impl RunLog {
 
     pub fn view(&self) -> &RunView {
         &self.view
+    }
+
+    /// 供 #1186/#1187 的 Worker/activity 接线使用；当前由台账单测覆盖。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn work(&self) -> &WorkView {
+        &self.work
     }
 
     /// 按当前 journal 的引用回收这条 run 的输出 blob（#801）；返回删除数。
@@ -295,6 +324,12 @@ impl RunLog {
 /// `RunView` 的重放入口，测试与恢复共用。
 pub fn replay(store: &JournalStore, run_id: &str) -> Result<RunView, LogError> {
     rebuild(&store.read(run_id)?)
+}
+
+/// 只重放 work 视图；根 WorkUnit 仍由 run 本身表示。
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn replay_work(store: &JournalStore, run_id: &str) -> Result<WorkView, LogError> {
+    Ok(rebuild_parts(&store.read(run_id)?)?.1)
 }
 
 /// 用已经读出的一次 journal 重放视图；恢复入口一次读盘同时拿视图与
@@ -371,6 +406,12 @@ struct Envelope<'a> {
     max_event_bytes: usize,
 }
 
+#[derive(Serialize)]
+struct SnapshotState<'a> {
+    run: &'a RunView,
+    work: &'a WorkView,
+}
+
 impl Envelope<'_> {
     fn fits(&self, kind: &EventKind) -> bool {
         let event = Event::new(
@@ -426,8 +467,137 @@ fn project(
             view_remaining,
             envelope,
         ),
+        EventKind::WorkUnitOpened(opened) => {
+            project_workunit_opened(opened, store, run, inline_limit, envelope)
+        }
+        EventKind::AttemptQueued(queued) => {
+            project_attempt_queued(queued, store, run, inline_limit, envelope)
+        }
+        EventKind::AttemptFinished(finished) => {
+            project_attempt_finished(finished, store, run, inline_limit, envelope)
+        }
         other => Ok(other),
     }
+}
+
+fn project_workunit_opened(
+    mut opened: WorkUnitOpened,
+    store: &JournalStore,
+    run: &str,
+    inline_limit: usize,
+    envelope: &Envelope<'_>,
+) -> Result<EventKind, LogError> {
+    let input = opened.input.take();
+    let mut budget = usize::MAX;
+    opened.input = started::fit_inline(
+        input.clone(),
+        store,
+        run,
+        inline_limit,
+        &mut budget,
+        &mut opened.input_blob,
+        &mut opened.input_preview,
+    )?;
+    let kind = EventKind::WorkUnitOpened(opened.clone());
+    if envelope.fits(&kind) {
+        return Ok(kind);
+    }
+    let mut budget = 0;
+    opened.input = started::fit_inline(
+        input,
+        store,
+        run,
+        0,
+        &mut budget,
+        &mut opened.input_blob,
+        &mut opened.input_preview,
+    )?;
+    let kind = EventKind::WorkUnitOpened(opened.clone());
+    if envelope.fits(&kind) {
+        return Ok(kind);
+    }
+    opened.input_preview = None;
+    Ok(EventKind::WorkUnitOpened(opened))
+}
+
+fn project_attempt_queued(
+    mut queued: AttemptQueued,
+    store: &JournalStore,
+    run: &str,
+    inline_limit: usize,
+    envelope: &Envelope<'_>,
+) -> Result<EventKind, LogError> {
+    let input = queued.input.take();
+    let mut budget = usize::MAX;
+    queued.input = started::fit_inline(
+        input.clone(),
+        store,
+        run,
+        inline_limit,
+        &mut budget,
+        &mut queued.input_blob,
+        &mut queued.input_preview,
+    )?;
+    let kind = EventKind::AttemptQueued(queued.clone());
+    if envelope.fits(&kind) {
+        return Ok(kind);
+    }
+    let mut budget = 0;
+    queued.input = started::fit_inline(
+        input,
+        store,
+        run,
+        0,
+        &mut budget,
+        &mut queued.input_blob,
+        &mut queued.input_preview,
+    )?;
+    let kind = EventKind::AttemptQueued(queued.clone());
+    if envelope.fits(&kind) {
+        return Ok(kind);
+    }
+    queued.input_preview = None;
+    Ok(EventKind::AttemptQueued(queued))
+}
+
+fn project_attempt_finished(
+    mut finished: AttemptFinished,
+    store: &JournalStore,
+    run: &str,
+    inline_limit: usize,
+    envelope: &Envelope<'_>,
+) -> Result<EventKind, LogError> {
+    let output = finished.output.take();
+    let mut budget = usize::MAX;
+    finished.output = started::fit_inline(
+        output.clone(),
+        store,
+        run,
+        inline_limit,
+        &mut budget,
+        &mut finished.output_blob,
+        &mut finished.output_preview,
+    )?;
+    let kind = EventKind::AttemptFinished(finished.clone());
+    if envelope.fits(&kind) {
+        return Ok(kind);
+    }
+    let mut budget = 0;
+    finished.output = started::fit_inline(
+        output,
+        store,
+        run,
+        0,
+        &mut budget,
+        &mut finished.output_blob,
+        &mut finished.output_preview,
+    )?;
+    let kind = EventKind::AttemptFinished(finished.clone());
+    if envelope.fits(&kind) {
+        return Ok(kind);
+    }
+    finished.output_preview = None;
+    Ok(EventKind::AttemptFinished(finished))
 }
 
 fn project_node_succeeded(
@@ -605,15 +775,19 @@ fn blob_kind(
 
 /// 从读取结果重建视图：有 snapshot 就从 snapshot 起，否则从 `run.queued` 起。
 pub(crate) fn rebuild(read: &JournalRead) -> Result<RunView, LogError> {
-    let mut view = match &read.snapshot {
-        Some(snapshot) => serde_json::from_value::<RunView>(snapshot.state.clone())
-            .map_err(|error| LogError::Corrupt(format!("snapshot 不是 RunView: {error}")))?,
+    Ok(rebuild_parts(read)?.0)
+}
+
+/// 同时重放 RunView 和 WorkView；旧 snapshot 的 state 仍是单个 RunView。
+pub(crate) fn rebuild_parts(read: &JournalRead) -> Result<(RunView, WorkView), LogError> {
+    let (mut view, mut work) = match &read.snapshot {
+        Some(snapshot) => decode_snapshot_state(snapshot.state.clone())?,
         None => {
             let first = read
                 .events
                 .first()
                 .ok_or(LogError::Corrupt("journal 里没有 run.queued".into()))?;
-            RunView::begin(first)?
+            (RunView::begin(first)?, WorkView::default())
         }
     };
     let start = if read.snapshot.is_some() { 0 } else { 1 };
@@ -625,9 +799,29 @@ pub(crate) fn rebuild(read: &JournalRead) -> Result<RunView, LogError> {
     for event in read.events.iter().skip(start) {
         if event.seq > skip {
             apply(&mut view, event)?;
+            work.apply(event)?;
         }
     }
-    Ok(view)
+    Ok((view, work))
+}
+
+fn decode_snapshot_state(state: Value) -> Result<(RunView, WorkView), LogError> {
+    if let Some(object) = state.as_object() {
+        if object.len() == 2 && object.contains_key("run") && object.contains_key("work") {
+            let run =
+                serde_json::from_value::<RunView>(object["run"].clone()).map_err(|error| {
+                    LogError::Corrupt(format!("snapshot.run 不是 RunView: {error}"))
+                })?;
+            let work =
+                serde_json::from_value::<WorkView>(object["work"].clone()).map_err(|error| {
+                    LogError::Corrupt(format!("snapshot.work 不是 WorkView: {error}"))
+                })?;
+            return Ok((run, work));
+        }
+    }
+    let run = serde_json::from_value::<RunView>(state)
+        .map_err(|error| LogError::Corrupt(format!("snapshot 不是 RunView: {error}")))?;
+    Ok((run, WorkView::default()))
 }
 
 #[cfg(test)]

@@ -32,6 +32,16 @@ pub(super) fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::JournalTruncated(_) => "journal.truncated",
         EventKind::SignalQueued(_) => "signal.queued",
         EventKind::SignalConsumed(_) => "signal.consumed",
+        EventKind::WorkUnitOpened(_) => "workunit.opened",
+        EventKind::WorkUnitChanged(_) => "workunit.changed",
+        EventKind::AttemptQueued(_) => "attempt.queued",
+        EventKind::AttemptLeased(_) => "attempt.leased",
+        EventKind::AttemptCancelRequested(_) => "attempt.cancel_requested",
+        EventKind::AttemptFinished(_) => "attempt.finished",
+        EventKind::AttemptLeaseLost(_) => "attempt.lease_lost",
+        EventKind::RequestGroupOpened(_) => "request_group.opened",
+        EventKind::RequestGroupResolved(_) => "request_group.resolved",
+        EventKind::RequestGroupClosed(_) => "request_group.closed",
     }
 }
 
@@ -63,6 +73,10 @@ pub enum ProjectionError {
     InFlight {
         node: String,
     },
+    Work {
+        event: &'static str,
+        detail: String,
+    },
 }
 
 impl fmt::Display for ProjectionError {
@@ -88,6 +102,9 @@ impl fmt::Display for ProjectionError {
             } => write!(formatter, "节点 {node} 的 {event} 不合法：{detail}"),
             ProjectionError::InFlight { node } => {
                 write!(formatter, "run 落终态时节点 {node} 还在执行")
+            }
+            ProjectionError::Work { event, detail } => {
+                write!(formatter, "工作事件 {event} 不合法：{detail}")
             }
         }
     }

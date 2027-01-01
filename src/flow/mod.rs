@@ -26,4 +26,5 @@ pub mod stream;
 pub mod trigger;
 pub mod validate;
 pub mod wait;
+pub mod work;
 pub mod worker;

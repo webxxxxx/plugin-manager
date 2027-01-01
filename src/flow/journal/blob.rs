@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::flow::event::{blob_hex, BlobRef, EventKind};
 use crate::flow::run::RunView;
+use crate::flow::work::WorkView;
 use crate::platform::log::{record, Level};
 
 use super::store::write_atomic;
@@ -230,7 +231,7 @@ fn live_output_blobs(read: &JournalRead) -> Option<BTreeSet<String>> {
     }
     let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     if let Some(snapshot) = &read.snapshot {
-        let view: RunView = serde_json::from_value(snapshot.state.clone()).ok()?;
+        let (view, work) = snapshot_views(&snapshot.state)?;
         for (id, node) in &view.nodes {
             if let Some(blob) = &node.blob {
                 put(&mut owners, blob, format!("n:{id}"));
@@ -238,6 +239,19 @@ fn live_output_blobs(read: &JournalRead) -> Option<BTreeSet<String>> {
         }
         if let Some(blob) = &view.blob {
             put(&mut owners, blob, "run".to_string());
+        }
+        for (id, unit) in &work.work_units {
+            if let Some(blob) = &unit.input_blob {
+                put(&mut owners, blob, format!("wu:{id}:in"));
+            }
+        }
+        for (id, attempt) in &work.attempts {
+            if let Some(blob) = &attempt.input_blob {
+                put(&mut owners, blob, format!("a:{id}:in"));
+            }
+            if let Some(blob) = &attempt.output_blob {
+                put(&mut owners, blob, format!("a:{id}:out"));
+            }
         }
     }
     for event in &read.events {
@@ -258,6 +272,21 @@ fn live_output_blobs(read: &JournalRead) -> Option<BTreeSet<String>> {
                     set.remove(&owner);
                 }
             }
+            EventKind::WorkUnitOpened(opened) => {
+                if let Some(blob) = &opened.input_blob {
+                    put(&mut owners, blob, format!("wu:{}:in", opened.work_unit_id));
+                }
+            }
+            EventKind::AttemptQueued(queued) => {
+                if let Some(blob) = &queued.input_blob {
+                    put(&mut owners, blob, format!("a:{}:in", queued.attempt_id));
+                }
+            }
+            EventKind::AttemptFinished(finished) => {
+                if let Some(blob) = &finished.output_blob {
+                    put(&mut owners, blob, format!("a:{}:out", finished.attempt_id));
+                }
+            }
             _ => {}
         }
     }
@@ -268,4 +297,16 @@ fn live_output_blobs(read: &JournalRead) -> Option<BTreeSet<String>> {
             .map(|(hex, _)| hex)
             .collect(),
     )
+}
+
+fn snapshot_views(state: &Value) -> Option<(RunView, WorkView)> {
+    if let Some(object) = state.as_object() {
+        if object.len() == 2 && object.contains_key("run") && object.contains_key("work") {
+            let run = serde_json::from_value::<RunView>(object["run"].clone()).ok()?;
+            let work = serde_json::from_value::<WorkView>(object["work"].clone()).ok()?;
+            return Some((run, work));
+        }
+    }
+    let run = serde_json::from_value::<RunView>(state.clone()).ok()?;
+    Some((run, WorkView::default()))
 }

@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::binding::ResolvedBinding;
 use super::journal::LimitHit;
 use super::run::{PauseReason, RunError};
+use super::work::{AttemptCause, AttemptOutcome, RequestGroupSpec, WorkPolicy, WorkUnitState};
 
 /// 事件 schema 版本。读到别的版本按损坏处理（fail closed）。
 pub const SCHEMA: u32 = 1;
@@ -123,6 +124,16 @@ impl Event {
                 | EventKind::NodeRecovered(_)
                 | EventKind::SignalQueued(_)
                 | EventKind::SignalConsumed(_)
+                | EventKind::WorkUnitOpened(_)
+                | EventKind::WorkUnitChanged(_)
+                | EventKind::AttemptQueued(_)
+                | EventKind::AttemptLeased(_)
+                | EventKind::AttemptCancelRequested(_)
+                | EventKind::AttemptFinished(_)
+                | EventKind::AttemptLeaseLost(_)
+                | EventKind::RequestGroupOpened(_)
+                | EventKind::RequestGroupResolved(_)
+                | EventKind::RequestGroupClosed(_)
         )
     }
 }
@@ -177,6 +188,36 @@ pub enum EventKind {
     /// 一条信箱事件被等待节点消费（按入队 seq 移除）。
     #[serde(rename = "signal.consumed")]
     SignalConsumed(SignalConsumed),
+    /// activity 节点实例的持久工作单元打开（同一事件创建初始排队的 Attempt）。
+    #[serde(rename = "workunit.opened")]
+    WorkUnitOpened(WorkUnitOpened),
+    /// flow 显式结束一个没有活跃 Attempt 的 WorkUnit。
+    #[serde(rename = "workunit.changed")]
+    WorkUnitChanged(WorkUnitChanged),
+    /// 为同一 WorkUnit 创建下一次 Attempt（重试/回答/恢复）。
+    #[serde(rename = "attempt.queued")]
+    AttemptQueued(AttemptQueued),
+    /// Worker 获得 Attempt 的租约与单调 fence。
+    #[serde(rename = "attempt.leased")]
+    AttemptLeased(AttemptLeased),
+    /// 操作员/flow 要求取消一个 Attempt；Worker 在 heartbeat 响应里看到它。
+    #[serde(rename = "attempt.cancel_requested")]
+    AttemptCancelRequested(AttemptCancelRequested),
+    /// Worker finish 的结构化结果；needs_input 可原子携带一个 RequestGroup。
+    #[serde(rename = "attempt.finished")]
+    AttemptFinished(AttemptFinished),
+    /// 租约过期或 daemon 重启后结算未完成的 Attempt。
+    #[serde(rename = "attempt.lease_lost")]
+    AttemptLeaseLost(AttemptLeaseLost),
+    /// 没有活跃 Attempt 的持久等待组（门禁/恢复等）。
+    #[serde(rename = "request_group.opened")]
+    RequestGroupOpened(RequestGroupOpened),
+    /// 一次原子提交解决整个 RequestGroup。
+    #[serde(rename = "request_group.resolved")]
+    RequestGroupResolved(RequestGroupResolved),
+    /// 未回答的 RequestGroup 因取消/到期而关闭。
+    #[serde(rename = "request_group.closed")]
+    RequestGroupClosed(RequestGroupClosed),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -440,6 +481,119 @@ pub struct NodeRecovered {
     pub preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// 打开一个 activity 节点实例的持久工作单元；初始 Attempt 在同一事件排队。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkUnitOpened {
+    pub work_unit_id: String,
+    /// 根 run id；首期 activity 只在根 run 顶层。
+    pub parent_id: String,
+    pub creation_key: String,
+    pub node: String,
+    pub revision: String,
+    pub binding: ResolvedBinding,
+    pub policy: WorkPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_blob: Option<BlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_context: Option<Value>,
+    pub attempt_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkUnitChanged {
+    pub work_unit_id: String,
+    pub state: WorkUnitState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RunError>,
+}
+
+/// 为同一 WorkUnit 创建下一次 Attempt（重试/回答/恢复）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptQueued {
+    pub work_unit_id: String,
+    pub attempt_id: String,
+    pub ordinal: u32,
+    pub cause: AttemptCause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_blob: Option<BlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_context: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptLeased {
+    pub work_unit_id: String,
+    pub attempt_id: String,
+    pub session_id: String,
+    pub lease_id: String,
+    pub fence: u64,
+    pub lease_expires_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptCancelRequested {
+    pub work_unit_id: String,
+    pub attempt_id: String,
+}
+
+/// Worker finish 的结构化结果；needs_input 可原子携带一个 RequestGroup。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptFinished {
+    pub work_unit_id: String,
+    pub attempt_id: String,
+    pub fence: u64,
+    pub status: AttemptOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_blob: Option<BlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RunError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_group: Option<RequestGroupSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_context: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptLeaseLost {
+    pub work_unit_id: String,
+    pub attempt_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RunError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RequestGroupOpened {
+    pub work_unit_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    pub group: RequestGroupSpec,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RequestGroupResolved {
+    pub group_id: String,
+    pub submission_id: String,
+    pub answers: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestGroupClosed {
+    pub group_id: String,
+    pub reason: String,
 }
 
 #[cfg(test)]
