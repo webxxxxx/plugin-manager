@@ -85,4 +85,15 @@ impl FlowRuntime {
         self.spawn(run_id.to_string(), doc, plan, catalog, log, Pause::new());
         true
     }
+
+    /// 还没到终态、且仍有图线程在推进的 run 数；`flow_max_runs` 与触发跳过都读这一份。
+    pub(super) fn active_runs(&self) -> usize {
+        self.runs
+            .values()
+            .filter(|active| {
+                let view = super::lock(&active.view);
+                !view.status.is_terminal() && view.status != RunStatus::Parked
+            })
+            .count()
+    }
 }

@@ -19,6 +19,10 @@ use super::flow_runtime::{ControlError, StartError, StartRequest};
 use super::permissions::{self, Principal};
 use super::Daemon;
 
+mod request;
+mod support;
+use self::support::{accepted, flow_owned_by, plugin_guard, unknown_run};
+
 impl Daemon {
     pub(in crate::daemon) fn flow_command(
         &mut self,
@@ -173,9 +177,14 @@ impl Daemon {
                     )
                     .map_err(store_error)?;
                 if let Some(plugin) = guard {
-                    permissions::set_flow_owner(&self.config.paths, &id, plugin).map_err(|error| {
-                        ProblemError::new(Problem::Internal, format!("记录 flow owner 失败：{error}"))
-                    })?;
+                    permissions::set_flow_owner(&self.config.paths, &id, plugin).map_err(
+                        |error| {
+                            ProblemError::new(
+                                Problem::Internal,
+                                format!("记录 flow owner 失败：{error}"),
+                            )
+                        },
+                    )?;
                 }
                 // 定义变了：让调度器下一轮 tick 重扫触发器并重新武装。
                 self.flow.flows_changed();
@@ -267,9 +276,14 @@ impl Daemon {
                         &format!("flow {from} 改名后旁路配置没搬过去：{error}"),
                     );
                 }
-                permissions::rename_flow_owner(&self.config.paths, &from, &to).map_err(|error| {
-                    ProblemError::new(Problem::Internal, format!("迁移 flow owner 失败：{error}"))
-                })?;
+                permissions::rename_flow_owner(&self.config.paths, &from, &to).map_err(
+                    |error| {
+                        ProblemError::new(
+                            Problem::Internal,
+                            format!("迁移 flow owner 失败：{error}"),
+                        )
+                    },
+                )?;
                 self.flow.flows_changed();
                 Ok(json!({
                     "id": to,
@@ -357,7 +371,8 @@ impl Daemon {
                 trigger,
             } => {
                 if let Some(plugin) = guard {
-                    if let Err(reason) = permissions::check_bindings_value(plugin, Some(&bindings)) {
+                    if let Err(reason) = permissions::check_bindings_value(plugin, Some(&bindings))
+                    {
                         audit_flow_denial(
                             &self.config.paths,
                             principal,
@@ -390,9 +405,8 @@ impl Daemon {
                 if let Some(plugin) = guard {
                     if let Some(flow_id) = flow.as_deref() {
                         if !flow_owned_by(&self.config.paths, flow_id, plugin) {
-                            return Err(Problem::Conflict.error(format!(
-                                "flow {flow_id} 不属于插件 {plugin}"
-                            )));
+                            return Err(Problem::Conflict
+                                .error(format!("flow {flow_id} 不属于插件 {plugin}")));
                         }
                     }
                     rows.retain(|row| flow_owned_by(&self.config.paths, &row.flow, plugin));
@@ -510,6 +524,11 @@ impl Daemon {
                 include_active,
             } => serde_json::to_value(self.flow.clear_runs(flow.as_deref(), include_active))
                 .map_err(|error| ProblemError::new(Problem::Internal, error.to_string())),
+            command @ (FlowCommand::RequestsList { .. }
+            | FlowCommand::RequestGet { .. }
+            | FlowCommand::RequestAnswer { .. }) => {
+                request::command(self, principal, command)
+            }
             FlowCommand::DefArm { id, armed } => {
                 // 不存在的 flow 是 404，不是「写一份没人读的配置」。
                 self.flow_store().read(&id).map_err(store_error)?;
@@ -532,10 +551,6 @@ impl Daemon {
     }
 }
 
-fn accepted(run: &str) -> Value {
-    json!({ "run_id": run, "accepted": true })
-}
-
 /// 人工暂停动作的回复：新命令已接受回 `{run_id, accepted:true}`（HTTP 202），
 /// 重复 `wait_id` 直接回当前 RunView（HTTP 200）。
 fn wait_reply(run: &str, outcome: super::flow_runtime::WaitOutcome) -> Result<Value, ControlError> {
@@ -547,10 +562,6 @@ fn wait_reply(run: &str, outcome: super::flow_runtime::WaitOutcome) -> Result<Va
 
 fn show_current(view: Box<crate::flow::run::RunView>) -> Result<Value, ControlError> {
     serde_json::to_value(&*view).map_err(|error| ControlError::Io(error.to_string()))
-}
-
-fn unknown_run(run: &str) -> ProblemError {
-    ProblemError::new(Problem::UnknownService, format!("没有 run {run}"))
 }
 
 /// 旁路配置的错误投影：id 不合法是客户端错误，读写文件失败是 daemon 的问题。
@@ -645,19 +656,6 @@ fn control_error(run: &str, error: ControlError) -> ProblemError {
     }
 }
 
-/// 需要 flow 归属校验的主体：用户/操作员与 Agent（旧行为）返回 None。
-fn plugin_guard(principal: &Principal) -> Option<&str> {
-    match principal {
-        Principal::Plugin(plugin) if plugin != "agent" => Some(plugin.as_str()),
-        _ => None,
-    }
-}
-
-/// 插件是否拥有这条 flow（归属表里登记的作者就是它）。
-fn flow_owned_by(paths: &crate::platform::paths::Paths, id: &str, plugin: &str) -> bool {
-    permissions::flow_owner(paths, id).as_deref() == Some(plugin)
-}
-
 /// 记录一条 flow 控制面的拒绝审计（不带 run）。
 fn audit_flow_denial(
     paths: &crate::platform::paths::Paths,
@@ -713,9 +711,7 @@ fn denied_flow(
             let _ = id;
             None
         }
-        Def { id } | DefDelete { id } | DefArm { id, .. } => {
-            (!owned(id)).then(|| id.clone())
-        }
+        Def { id } | DefDelete { id } | DefArm { id, .. } => (!owned(id)).then(|| id.clone()),
         RunsStart { flow, .. } => (!owned(flow)).then(|| flow.clone()),
         Run { id }
         | RunSubmit { id, .. }

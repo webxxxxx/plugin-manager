@@ -240,7 +240,10 @@ impl Endpoint {
             | "flow.runs.cancel"
             | "flow.runs.pause"
             | "flow.runs.continue"
-            | "flow.runs.compact" => Endpoint::User,
+            | "flow.runs.compact"
+            | "flow.requests.list"
+            | "flow.requests.get"
+            | "flow.requests.answer" => Endpoint::User,
             _ => Endpoint::Admin,
         }
     }
@@ -655,6 +658,9 @@ mod tests {
             "flow.runs.start",
             "flow.runs.list",
             "flow.runs.definition",
+            "flow.requests.list",
+            "flow.requests.get",
+            "flow.requests.answer",
         ] {
             assert_eq!(Endpoint::for_method(method), Endpoint::User, "{method}");
         }

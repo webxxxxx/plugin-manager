@@ -17,6 +17,7 @@ mod host;
 mod log;
 mod parked;
 mod recovery;
+mod requests;
 mod waits;
 mod worker;
 
@@ -142,6 +143,8 @@ pub struct FlowRuntime {
     events: Option<Arc<HostEventBus>>,
     /// worker.finish 已持久化、等待旧图线程退出后再由 daemon 起恢复线程的 run。
     pending_resumes: BTreeSet<String>,
+    /// parked run 的最早 RequestGroup deadline 缓存（journal 派生，不是权威）。
+    request_deadlines: BTreeMap<String, u64>,
 }
 
 struct ActiveRun {
@@ -257,6 +260,7 @@ impl FlowRuntime {
             eval: config.flow.eval.into(),
             events: None,
             pending_resumes: BTreeSet::new(),
+            request_deadlines: BTreeMap::new(),
         }
     }
 
@@ -281,6 +285,7 @@ impl FlowRuntime {
         if finish {
             if let Some(run_id) = result.get("run_id").and_then(Value::as_str) {
                 self.pending_resumes.insert(run_id.to_string());
+                self.refresh_request_deadline(run_id);
             }
             // finish 已经 commit；旧图线程若还没发 done，交给下一次 tick 继续。
             self.reap();
@@ -472,6 +477,7 @@ impl FlowRuntime {
     /// 测试注入时钟的 [`FlowRuntime::tick`]；生产固定走 [`SystemClock`]。
     pub fn tick_at(&mut self, host: &Supervisor, now_ms: u64) {
         self.reap();
+        self.expire_requests(now_ms);
         self.resume_pending_parked();
         self.scan_triggers(now_ms);
         self.fire_triggers(host, now_ms);
@@ -490,6 +496,7 @@ impl FlowRuntime {
         for fire in self.triggers.values() {
             next = next.min(*fire);
         }
+        next = self.cap_wait_with_request_deadline(next);
         Duration::from_millis(next.saturating_sub(now_ms))
     }
 
@@ -688,17 +695,6 @@ impl FlowRuntime {
                 self.skip_trigger(&doc.id, &schedule.id, Level::Warn, &detail);
             }
         }
-    }
-
-    /// 还没到终态的 run 数；`flow_max_runs` 与触发跳过都读这一份。
-    fn active_runs(&self) -> usize {
-        self.runs
-            .values()
-            .filter(|active| {
-                let view = lock(&active.view);
-                !view.status.is_terminal() && view.status != RunStatus::Parked
-            })
-            .count()
     }
 
     /// active 优先；已结束的从 journal 重放。

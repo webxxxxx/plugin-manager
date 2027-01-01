@@ -18,9 +18,8 @@ use crate::flow::run::RunError;
 use crate::flow::runlog::{replay_work, RunLog};
 use crate::flow::work::{AttemptOutcome, AttemptState, RequestGroupSpec, WorkView};
 use crate::kernel::failure::{Problem, ProblemError};
-
 use super::permissions::Principal;
-
+mod request_group;
 /// 未在 `flow_worker_slots` 中声明的 provider 的默认槽数。
 pub(crate) const DEFAULT_WORKER_SLOTS: usize = 4;
 const DEFAULT_LEASE_MS: u64 = 60_000;
@@ -497,6 +496,7 @@ impl WorkerRuntime {
     ) -> Result<Value, ProblemError> {
         let args: FinishArgs = serde_json::from_value(arguments.clone())
             .map_err(|error| invalid(error.to_string()))?;
+        request_group::validate_finish_group(args.status, args.request_group.as_ref())?;
         self.expire_leases(now_ms)?;
         let session = self
             .sessions

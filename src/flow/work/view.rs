@@ -368,7 +368,7 @@ impl WorkView {
                 if !fence_ok {
                     return Err(fail("attempt.finished", "fence 不匹配"));
                 }
-                if finished.status == AttemptOutcome::Failed && finished.request_group.is_some() {
+                if finished.status != AttemptOutcome::NeedsInput && finished.request_group.is_some() {
                     return Err(fail(
                         "attempt.finished",
                         "只有 needs_input 可以携带 RequestGroup",

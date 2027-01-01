@@ -126,6 +126,29 @@ pub(crate) enum FlowCommand {
         flow: Option<String>,
         include_active: bool,
     },
+    /// durable activity 的待办查询。`status` 省略时包含全部状态。
+    RequestsList {
+        run: Option<String>,
+        flow: Option<String>,
+        kind: Option<String>,
+        provider: Option<String>,
+        status: Option<String>,
+        deadline: Option<Value>,
+        work_unit_id: Option<String>,
+        cursor: Option<String>,
+        limit: Option<usize>,
+    },
+    RequestGet {
+        id: String,
+        run: Option<String>,
+    },
+    RequestAnswer {
+        run: Option<String>,
+        group_id: Option<String>,
+        request_id: Option<String>,
+        submission_id: String,
+        answers: Value,
+    },
     /// 触发器开关：写 `<flows>/<id>.config.json` 并让调度器重扫。
     DefArm {
         id: String,
@@ -342,6 +365,79 @@ pub(crate) fn parse(
                 "flow.runs.clear include_active must be a boolean",
             )?,
         })),
+        "flow.requests.list" => {
+            let deadline = match params.get("deadline") {
+                None | Some(Value::Null) => None,
+                Some(value) if value.is_u64() || value.is_boolean() => Some(value.clone()),
+                Some(_) => {
+                    return Err(rpc::err_data(
+                        id,
+                        -32602,
+                        "flow.requests.list deadline must be a non-negative integer or boolean",
+                        Problem::Invalid.error_data(),
+                    ))
+                }
+            };
+            Ok(v4(FlowCommand::RequestsList {
+                run: optional_string(params, "run").or_else(|| optional_string(params, "run_id")),
+                flow: optional_string(params, "flow"),
+                kind: optional_string(params, "kind"),
+                provider: optional_string(params, "provider"),
+                status: optional_string(params, "status"),
+                deadline,
+                work_unit_id: optional_string(params, "work_unit_id")
+                    .or_else(|| optional_string(params, "work_unit")),
+                cursor: optional_string(params, "cursor"),
+                limit: run_limit(id.clone(), params)?,
+            }))
+        }
+        "flow.requests.get" => {
+            let request_id = optional_string(params, "id")
+                .or_else(|| optional_string(params, "request_id"))
+                .ok_or_else(|| {
+                    rpc::err_data(
+                        id.clone(),
+                        -32602,
+                        "flow.requests.get requires id",
+                        Problem::Invalid.error_data(),
+                    )
+                })?;
+            Ok(v4(FlowCommand::RequestGet {
+                id: request_id,
+                run: optional_string(params, "run").or_else(|| optional_string(params, "run_id")),
+            }))
+        }
+        "flow.requests.answer" => {
+            let group_id =
+                optional_string(params, "group_id").or_else(|| optional_string(params, "group"));
+            let request_id =
+                optional_string(params, "request_id").or_else(|| optional_string(params, "id"));
+            if group_id.is_some() == request_id.is_some() {
+                return Err(rpc::err_data(
+                    id,
+                    -32602,
+                    "flow.requests.answer requires exactly one of group_id or request_id",
+                    Problem::Invalid.error_data(),
+                ));
+            }
+            Ok(v4(FlowCommand::RequestAnswer {
+                run: optional_string(params, "run").or_else(|| optional_string(params, "run_id")),
+                group_id,
+                request_id,
+                submission_id: required_string(
+                    id.clone(),
+                    params,
+                    "submission_id",
+                    "flow.requests.answer requires submission_id",
+                )?,
+                answers: required_object(
+                    id.clone(),
+                    params,
+                    "answers",
+                    "flow.requests.answer requires answers object",
+                )?,
+            }))
+        }
         "flow.def.arm" => Ok(v4(FlowCommand::DefArm {
             id: required_string(id.clone(), params, "id", "flow.def.arm requires id")?,
             armed: required_bool(rpc_id, params, "armed", "flow.def.arm requires armed")?,

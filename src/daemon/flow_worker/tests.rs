@@ -441,6 +441,65 @@ fn needs_input_finish_persists_a_pending_request_group() {
 }
 
 #[test]
+fn worker_finish_only_accepts_question_or_approval_groups_with_needs_input() {
+    let dir = TempDir::new();
+    let store = store(&dir);
+    seed(&store, "run-1", "worker-a", "impl");
+    let mut runtime = WorkerRuntime::new(store.clone(), BTreeMap::new());
+    let session = register(&mut runtime, "worker-a", Some(1));
+    let grants = claim(&mut runtime, "worker-a", &session, "claim-1", 1_000);
+    let base = json!({
+        "session_id": session,
+        "attempt_id": grants[0]["attempt_id"],
+        "lease_id": grants[0]["lease_id"],
+        "fence": grants[0]["fence"],
+    });
+    let mut completed_with_group = base.clone();
+    completed_with_group["status"] = json!("completed");
+    completed_with_group["request_group"] = json!({
+        "id": "g-1",
+        "kind": "question",
+        "requests": [{"id": "q-1", "kind": "question", "title": "?"}]
+    });
+    assert!(runtime
+        .command(
+            &principal("worker-a"),
+            "worker.finish",
+            &completed_with_group,
+            1_000,
+        )
+        .is_err());
+    let mut missing_group = base.clone();
+    missing_group["status"] = json!("needs_input");
+    assert!(runtime
+        .command(
+            &principal("worker-a"),
+            "worker.finish",
+            &missing_group,
+            1_000,
+        )
+        .is_err());
+    let mut recovery_group = base;
+    recovery_group["status"] = json!("needs_input");
+    recovery_group["request_group"] = json!({
+        "id": "g-2",
+        "kind": "recovery",
+        "requests": [{"id": "r-1", "kind": "recovery", "title": "retry?"}]
+    });
+    assert!(runtime
+        .command(
+            &principal("worker-a"),
+            "worker.finish",
+            &recovery_group,
+            1_000,
+        )
+        .is_err());
+    let work = replay_work(&store, "run-1").expect("work");
+    assert_eq!(work.request_groups.len(), 0);
+    assert_eq!(work.attempts["att-run-1-1"].state, AttemptState::Leased);
+}
+
+#[test]
 fn worker_control_is_not_registered_as_a_management_tool() {
     assert!(crate::wire::control::management::all().all(|tool| !tool.name.contains("worker")));
     assert!(crate::wire::control::management::named("svcd.flow_worker_register").is_none());

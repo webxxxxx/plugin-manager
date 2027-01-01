@@ -162,6 +162,7 @@ impl FlowRuntime {
             );
             self.spawn(run_id, doc, plan, catalog.clone(), log, pause);
         }
+        self.rebuild_request_deadlines();
     }
 
     /// 父 run 判定：`run.queued.parent` > `<run>.parent` 旁注 > run id 前缀。
