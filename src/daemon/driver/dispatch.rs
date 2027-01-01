@@ -23,6 +23,9 @@ impl Daemon {
         command: control::Command,
         principal: &crate::daemon::permissions::Principal,
     ) -> rpc::Response {
+        // 只有 flow 控制命令使用 principal；lean 构建没有这些命令。
+        #[cfg(not(feature = "flow"))]
+        let _ = principal;
         let now = clock.now();
         match command {
             control::Command::Ping => rpc::ok(id, json!({"ok": true})),

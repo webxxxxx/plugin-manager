@@ -154,7 +154,8 @@ allowlist 配置；能调什么由「你是谁」决定。
    全部失效；claim 只能领取 `binding.version` 与当前注册 provider 契约版本匹配的
    Attempt（不匹配保留排队，不切换 provider），finish 只接受匹配的 session/lease/fence，
    相同 fence/payload 幂等。`flow` 不注册到服务表、管理工具或 flow target 目录，也不是
-   插件页面/HTTP 可调用的服务。
+   插件页面/HTTP 可调用的服务。未编译 `flow` feature 的 lean 构建没有这个保留服务，
+   `service:"flow"` 与未知服务一样以 `-32001` 拒绝。
   插件页面经 `/plugin-ui/{id}/{token}/rpc` 的显式 `jobs.*` 方法提交的作业 owner 是
   页面作用域 `JobOwner::Ui(scope)`（ADR-0072），与插件进程作业互不可见；页面桥不改变
   `tools/call` 契约。
