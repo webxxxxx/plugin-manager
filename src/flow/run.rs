@@ -29,6 +29,8 @@ pub enum RunStatus {
     Queued,
     Running,
     Paused,
+    /// 停在 durable activity 上，图线程已退出；不是终态，也不是旧的 paused。
+    Parked,
     Succeeded,
     Failed,
     Cancelled,
@@ -166,6 +168,11 @@ pub struct RunView {
     /// 暂停所在的节点。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_node: Option<String>,
+    /// Parked 所在的 activity 节点与子 WorkUnit；只有 `status = parked` 时出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_work_unit_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_id: Option<String>,
     /// human 表单 schema，或 wait 显式 `form.schema`，原样来自 `run.paused`。
@@ -277,6 +284,8 @@ impl RunView {
             status: RunStatus::Queued,
             pause_reason: None,
             pause_node: None,
+            parked_node: None,
+            parked_work_unit_id: None,
             wait_id: None,
             form: None,
             display: None,

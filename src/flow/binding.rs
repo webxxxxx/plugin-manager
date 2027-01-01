@@ -131,6 +131,9 @@ fn collect(graph: &Graph, found: &mut BTreeSet<String>) {
             Node::Task(task) => {
                 found.insert(task.uses.clone());
             }
+            Node::Activity(activity) => {
+                found.insert(activity.uses.clone());
+            }
             Node::Human(human) => {
                 if let Some(on_pause) = &human.on_pause {
                     found.insert(on_pause.uses.clone());

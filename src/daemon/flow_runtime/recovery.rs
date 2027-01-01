@@ -122,6 +122,13 @@ impl FlowRuntime {
                     continue;
                 }
             };
+            if view.status == RunStatus::Parked {
+                if !log.work().parked_ready(view.parked_work_unit_id.as_deref()) {
+                    // 等待 Worker/Request 的 parked run 不占图线程；重启后仍以
+                    // journal 为准，等 finish 或 Request 回答再起恢复线程。
+                    continue;
+                }
+            }
             resumable.push((run_id.clone(), view, doc, plan, log));
         }
         // 唤起通知先于恢复：平台侧的状态外化在 journal 之前，恢复本身仍以

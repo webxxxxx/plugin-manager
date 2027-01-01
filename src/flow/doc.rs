@@ -242,6 +242,7 @@ pub struct Graph {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Node {
     Task(TaskNode),
+    Activity(ActivityNode),
     Value(ValueNode),
     Region(RegionNode),
     Subflow(SubflowNode),
@@ -255,6 +256,7 @@ impl Node {
     pub fn common(&self) -> &NodeCommon {
         match self {
             Node::Task(node) => &node.common,
+            Node::Activity(node) => &node.common,
             Node::Value(node) => &node.common,
             Node::Region(node) => &node.common,
             Node::Subflow(node) => &node.common,
@@ -268,6 +270,7 @@ impl Node {
     pub fn common_mut(&mut self) -> &mut NodeCommon {
         match self {
             Node::Task(node) => &mut node.common,
+            Node::Activity(node) => &mut node.common,
             Node::Value(node) => &mut node.common,
             Node::Region(node) => &mut node.common,
             Node::Subflow(node) => &mut node.common,
@@ -285,6 +288,7 @@ impl Node {
     pub fn kind(&self) -> &'static str {
         match self {
             Node::Task(_) => "task",
+            Node::Activity(_) => "activity",
             Node::Value(_) => "value",
             Node::Region(_) => "region",
             Node::Subflow(_) => "subflow",
@@ -316,6 +320,20 @@ pub struct NodeCommon {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct TaskNode {
+    #[serde(flatten)]
+    pub common: NodeCommon,
+    pub uses: String,
+    #[serde(default = "empty_object", rename = "in")]
+    pub input: Value,
+    #[serde(default, rename = "out")]
+    pub output: Option<Value>,
+    #[serde(default)]
+    pub policy: Policy,
+}
+
+/// 根 run 顶层平铺图里的 durable activity（ADR-0083 §1）。
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ActivityNode {
     #[serde(flatten)]
     pub common: NodeCommon,
     pub uses: String,

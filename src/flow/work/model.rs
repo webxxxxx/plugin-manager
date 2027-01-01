@@ -111,6 +111,10 @@ pub struct WorkUnit {
     pub parent_id: String,
     pub creation_key: String,
     pub node: String,
+    /// 解析前的能力引用（`<capability>@<major>`）。ADR-0083 §4 要求旧
+    /// work-bearing journal/snapshot 仍可重放，所以缺少该字段时按空串读。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uses: String,
     pub revision: String,
     pub binding: ResolvedBinding,
     pub policy: WorkPolicy,

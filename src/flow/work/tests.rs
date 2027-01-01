@@ -34,6 +34,7 @@ fn opened(seq: u64) -> Event {
             parent_id: "run-1".into(),
             creation_key: "run-1/impl/1".into(),
             node: "impl".into(),
+            uses: "demo@1".into(),
             revision: "sha256:rev".into(),
             binding: binding(),
             policy: WorkPolicy::default(),

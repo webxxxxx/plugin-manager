@@ -35,6 +35,7 @@ fn seed(store: &JournalStore, run_id: &str, provider: &str, node: &str) {
             parent_id: run_id.into(),
             creation_key: format!("{run_id}/{node}"),
             node: node.into(),
+            uses: "demo@1".into(),
             revision: "sha256:rev".into(),
             binding: ResolvedBinding {
                 provider: provider.into(),

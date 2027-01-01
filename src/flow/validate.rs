@@ -17,7 +17,7 @@ use legacy::legacy;
 
 use super::catalog::CapabilityCatalog;
 
-use super::doc::{Edge, EdgeOn, FlowDoc, Graph, Join, Node, RegionMode, TaskNode};
+use super::doc::{ActivityNode, Edge, EdgeOn, FlowDoc, Graph, Join, Node, RegionMode, TaskNode};
 use super::stream::StreamPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -497,6 +497,7 @@ fn validate_node(
     }
     match node {
         Node::Task(task) => validate_task(task, &node_path, issues),
+        Node::Activity(activity) => validate_activity(activity, &node_path, issues),
         Node::Value(value) => {
             if !value.output.is_object() {
                 issues.push(Issue::new(
@@ -507,6 +508,15 @@ fn validate_node(
             }
         }
         Node::Region(region) => {
+            if let Some(activity) = first_activity(&region.body) {
+                issues.push(Issue::new(
+                    format!("{node_path}/body"),
+                    "flow.activity.region",
+                    format!(
+                        "activity 节点 {activity} 不能在 region body 中；首期只支持根 run 顶层平铺图"
+                    ),
+                ));
+            }
             match region.mode {
                 RegionMode::Map if region.over.is_none() => issues.push(Issue::new(
                     format!("{node_path}/over"),
@@ -725,27 +735,8 @@ fn validate_node(
 }
 
 fn validate_task(task: &TaskNode, path: &str, issues: &mut Vec<Issue>) {
-    let Some((capability, major)) = task.uses.rsplit_once('@') else {
-        issues.push(Issue::new(
-            format!("{path}/uses"),
-            "flow.uses",
-            "uses 必须是 <capability>@<major>",
-        ));
+    if !validate_uses(&task.uses, path, issues) {
         return;
-    };
-    if capability.trim().is_empty() || capability.chars().any(char::is_whitespace) {
-        issues.push(Issue::new(
-            format!("{path}/uses"),
-            "flow.uses",
-            "uses 的能力名不能为空或含空白",
-        ));
-    }
-    if major.parse::<u32>().is_err() {
-        issues.push(Issue::new(
-            format!("{path}/uses"),
-            "flow.uses",
-            "uses 的 major 必须是整数",
-        ));
     }
     if task.policy.gate && task.policy.stream.is_some() {
         issues.push(Issue::new(
@@ -786,6 +777,100 @@ fn validate_task(task: &TaskNode, path: &str, issues: &mut Vec<Issue>) {
             ));
         }
     }
+}
+
+fn validate_activity(activity: &ActivityNode, path: &str, issues: &mut Vec<Issue>) {
+    if !validate_uses(&activity.uses, path, issues) {
+        return;
+    }
+    if activity.policy.cache.is_some() {
+        issues.push(Issue::new(
+            format!("{path}/policy/cache"),
+            "flow.activity.policy",
+            "activity 不支持 cache",
+        ));
+    }
+    if activity.policy.gate {
+        issues.push(Issue::new(
+            format!("{path}/policy/gate"),
+            "flow.activity.policy",
+            "activity 不支持 gate",
+        ));
+    }
+    if activity.policy.stream.is_some() {
+        issues.push(Issue::new(
+            format!("{path}/policy/stream"),
+            "flow.activity.policy",
+            "activity 不支持 stream",
+        ));
+    }
+    if activity.policy.timeout_secs == Some(0) {
+        issues.push(Issue::new(
+            format!("{path}/policy/timeout_secs"),
+            "flow.activity.policy",
+            "activity 的 timeout_secs 必须大于 0",
+        ));
+    }
+    if activity
+        .policy
+        .retry
+        .as_ref()
+        .is_some_and(|retry| retry.attempts == Some(0))
+    {
+        issues.push(Issue::new(
+            format!("{path}/policy/retry/attempts"),
+            "flow.activity.policy",
+            "activity 的 retry.attempts 至少为 1",
+        ));
+    }
+}
+
+fn validate_uses(uses: &str, path: &str, issues: &mut Vec<Issue>) -> bool {
+    let Some((capability, major)) = uses.rsplit_once('@') else {
+        issues.push(Issue::new(
+            format!("{path}/uses"),
+            "flow.uses",
+            "uses 必须是 <capability>@<major>",
+        ));
+        return false;
+    };
+    if capability.trim().is_empty() || capability.chars().any(char::is_whitespace) {
+        issues.push(Issue::new(
+            format!("{path}/uses"),
+            "flow.uses",
+            "uses 的能力名不能为空或含空白",
+        ));
+    }
+    if major.parse::<u32>().is_err() {
+        issues.push(Issue::new(
+            format!("{path}/uses"),
+            "flow.uses",
+            "uses 的 major 必须是整数",
+        ));
+    }
+    true
+}
+
+/// region body 里出现 activity 就加载期拒绝；嵌套 region/recursion 一并看，
+/// 因为首期只开放根 run 顶层平铺图。
+fn first_activity(graph: &Graph) -> Option<&str> {
+    for node in &graph.nodes {
+        match node {
+            Node::Activity(activity) => return Some(&activity.common.id),
+            Node::Region(region) => {
+                if let Some(id) = first_activity(&region.body) {
+                    return Some(id);
+                }
+            }
+            Node::Recursion(recursion) => {
+                if let Some(id) = first_activity(&recursion.body) {
+                    return Some(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn validate_edge(edge: &Edge, path: &str, nodes: &[Node], issues: &mut Vec<Issue>) {

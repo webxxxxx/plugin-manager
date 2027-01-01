@@ -15,11 +15,12 @@ mod compact;
 mod control;
 mod host;
 mod log;
+mod parked;
 mod recovery;
 mod waits;
 mod worker;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -139,6 +140,8 @@ pub struct FlowRuntime {
     eval: Limits,
     /// 宿主事件总线；run worker 用它发布 `service.flow_run_changed`。
     events: Option<Arc<HostEventBus>>,
+    /// worker.finish 已持久化、等待旧图线程退出后再由 daemon 起恢复线程的 run。
+    pending_resumes: BTreeSet<String>,
 }
 
 struct ActiveRun {
@@ -253,6 +256,7 @@ impl FlowRuntime {
             deployment: config.deployment,
             eval: config.flow.eval.into(),
             events: None,
+            pending_resumes: BTreeSet::new(),
         }
     }
 
@@ -270,8 +274,19 @@ impl FlowRuntime {
         arguments: &Value,
         now_ms: u64,
     ) -> Result<Value, ProblemError> {
-        self.workers
-            .command(principal, capability, arguments, now_ms)
+        let finish = capability == "worker.finish";
+        let result = self
+            .workers
+            .command(principal, capability, arguments, now_ms)?;
+        if finish {
+            if let Some(run_id) = result.get("run_id").and_then(Value::as_str) {
+                self.pending_resumes.insert(run_id.to_string());
+            }
+            // finish 已经 commit；旧图线程若还没发 done，交给下一次 tick 继续。
+            self.reap();
+            self.resume_pending_parked();
+        }
+        Ok(result)
     }
 
     /// 起一条 run：按 id 读文档，然后走 [`FlowRuntime::start_doc`]。
@@ -457,6 +472,7 @@ impl FlowRuntime {
     /// 测试注入时钟的 [`FlowRuntime::tick`]；生产固定走 [`SystemClock`]。
     pub fn tick_at(&mut self, host: &Supervisor, now_ms: u64) {
         self.reap();
+        self.resume_pending_parked();
         self.scan_triggers(now_ms);
         self.fire_triggers(host, now_ms);
     }
@@ -464,6 +480,9 @@ impl FlowRuntime {
     /// 下一次需要唤醒的等待时长（按 epoch 毫秒算），并入 daemon 事件循环的
     /// wait：整秒触发不会被心跳粒度拖后。定义待重扫或触发到点时返回 0。
     pub fn next_wait(&self, now_ms: u64) -> Duration {
+        if self.resume_wait_needed() {
+            return Duration::ZERO;
+        }
         let mut next = match self.triggers_scan_at_ms {
             None => return Duration::ZERO,
             Some(scanned) => scanned.saturating_add(TRIGGER_SCAN_MS),
@@ -472,6 +491,22 @@ impl FlowRuntime {
             next = next.min(*fire);
         }
         Duration::from_millis(next.saturating_sub(now_ms))
+    }
+
+    /// 待恢复的 parked run 是否值得立刻再试一次：旧图线程还占着名额，或
+    /// 当前推进名额还没满。满员时返回 false，避免空转等待。
+    fn resume_wait_needed(&self) -> bool {
+        if self.pending_resumes.is_empty() {
+            return false;
+        }
+        if self
+            .pending_resumes
+            .iter()
+            .any(|run| self.runs.contains_key(run))
+        {
+            return true;
+        }
+        self.active_runs() < self.max_runs
     }
 
     /// 回收已经结束的 run 线程；控制方法只需读 journal，不必再持有线程。
@@ -659,7 +694,10 @@ impl FlowRuntime {
     fn active_runs(&self) -> usize {
         self.runs
             .values()
-            .filter(|active| !lock(&active.view).status.is_terminal())
+            .filter(|active| {
+                let view = lock(&active.view);
+                !view.status.is_terminal() && view.status != RunStatus::Parked
+            })
             .count()
     }
 
@@ -1111,6 +1149,8 @@ fn lock(view: &Mutex<RunView>) -> std::sync::MutexGuard<'_, RunView> {
     view.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+#[cfg(test)]
+mod activity_tests;
 #[cfg(test)]
 mod clear_tests;
 #[cfg(test)]
