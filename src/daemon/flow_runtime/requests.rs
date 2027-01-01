@@ -6,17 +6,18 @@
 
 mod expiry;
 mod query;
+mod recovery;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::flow::event::{AttemptQueued, EventKind, RequestGroupResolved};
+use crate::flow::event::{EventKind, RequestGroupResolved};
 use crate::flow::form;
 use crate::flow::run::{RunStatus, RunView};
 use crate::flow::runlog::RunLog;
 use crate::flow::work::{
-    activity_attempt_id, AttemptCause, Request, RequestGroup, RequestGroupState, RequestKind,
+    queued_attempt, AttemptCause, Request, RequestGroup, RequestGroupState, RequestKind,
     RequestState, WorkUnitState, WorkView,
 };
 use crate::kernel::failure::{Problem, ProblemError};
@@ -357,6 +358,12 @@ impl FlowRuntime {
         let (index, group_id) = visible.remove(0);
         let run_id = runs[index].run_id.clone();
         let group = runs[index].work.request_groups[&group_id].clone();
+        if group.kind == RequestKind::Recovery && !matches!(principal, Principal::Operator) {
+            return Err(conflict(
+                "request_forbidden",
+                format!("recovery RequestGroup {group_id} 只能由操作员裁决，worker 不能自答"),
+            ));
+        }
         if let Some(reply) =
             settled_group_reply(&run_id, &runs[index].work, &group, &submission_id, &answers)?
         {
@@ -397,38 +404,35 @@ impl FlowRuntime {
                 format!("WorkUnit {} 不在等待 Request 的状态", unit.id),
             ));
         }
-        let ordinal = log
-            .work()
-            .attempts
-            .values()
-            .filter(|attempt| attempt.work_unit_id == unit.id)
-            .map(|attempt| attempt.ordinal)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let attempt_id = activity_attempt_id(&unit.id, ordinal);
-        let input = json!({ "answers": answers });
-        log.append_many(
-            vec![
-                EventKind::RequestGroupResolved(RequestGroupResolved {
-                    group_id: group_id.clone(),
-                    submission_id: submission_id.clone(),
-                    answers: answers.clone(),
-                }),
-                EventKind::AttemptQueued(AttemptQueued {
-                    work_unit_id: unit.id.clone(),
-                    attempt_id: attempt_id.clone(),
-                    ordinal,
-                    cause: AttemptCause::Answer,
-                    input: Some(input),
-                    input_blob: None,
-                    input_preview: None,
-                    worker_context: unit.worker_context.clone(),
-                }),
-            ],
-            now_ms,
-        )
-        .map_err(|error| {
+        let (followups, reply_attempt, resume) = if current.kind == RequestKind::Recovery {
+            let plan = recovery::plan(log.work(), &current, &unit, &answers)?;
+            (plan.followups, plan.attempt_id, plan.resume)
+        } else {
+            let input = json!({ "answers": answers });
+            let queued = queued_attempt(
+                log.work(),
+                &unit,
+                AttemptCause::Answer,
+                None,
+                Some(input),
+                0,
+                0,
+            );
+            let attempt_id = queued.attempt_id.clone();
+            (
+                vec![EventKind::AttemptQueued(queued)],
+                Some(attempt_id),
+                false,
+            )
+        };
+        let mut events = Vec::with_capacity(followups.len() + 1);
+        events.push(EventKind::RequestGroupResolved(RequestGroupResolved {
+            group_id: group_id.clone(),
+            submission_id: submission_id.clone(),
+            answers: answers.clone(),
+        }));
+        events.extend(followups);
+        log.append_many(events, now_ms).map_err(|error| {
             ProblemError::new(
                 Problem::Internal,
                 format!("写入 RequestGroup 回答失败：{error}"),
@@ -440,17 +444,24 @@ impl FlowRuntime {
                 format!("提交 RequestGroup 回答失败：{error}"),
             )
         })?;
+        if resume {
+            self.pending_resumes.insert(run_id.clone());
+        }
         self.refresh_request_deadline(&run_id);
+        if resume {
+            self.reap();
+            self.resume_pending_parked();
+        }
         Ok(answer_reply(
             &run_id,
             &current,
             &submission_id,
-            Some(attempt_id),
+            reply_attempt,
         ))
     }
 
     /// parked 图线程在写完 `run.parked` 后立即退出；回答前完成这次交接。
-    fn settle_parked_handoff(&mut self, run_id: &str) -> Result<(), ProblemError> {
+    pub(super) fn settle_parked_handoff(&mut self, run_id: &str) -> Result<(), ProblemError> {
         self.reap();
         let Some(active) = self.runs.get(run_id) else {
             return Ok(());
@@ -581,7 +592,12 @@ fn answer_attempt_id(work: &WorkView, group: &RequestGroup) -> Option<String> {
         .filter(|attempt| {
             attempt.work_unit_id == group.work_unit_id
                 && attempt.ordinal > source_ordinal
-                && attempt.cause == AttemptCause::Answer
+                && attempt.cause
+                    == if group.kind == RequestKind::Recovery {
+                        AttemptCause::Recovery
+                    } else {
+                        AttemptCause::Answer
+                    }
         })
         .min_by_key(|attempt| attempt.ordinal)
         .map(|attempt| attempt.id.clone())

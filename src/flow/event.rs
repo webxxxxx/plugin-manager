@@ -17,7 +17,9 @@ use serde_json::Value;
 use super::binding::ResolvedBinding;
 use super::journal::LimitHit;
 use super::run::{PauseReason, RunError};
-use super::work::{AttemptCause, AttemptOutcome, RequestGroupSpec, WorkPolicy, WorkUnitState};
+use super::work::{
+    AttemptCause, AttemptOutcome, RequestGroupSpec, WorkOutput, WorkPolicy, WorkUnitState,
+};
 
 /// 事件 schema 版本。读到别的版本按损坏处理（fail closed）。
 pub const SCHEMA: u32 = 1;
@@ -529,6 +531,8 @@ pub struct WorkUnitChanged {
     pub state: WorkUnitState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<RunError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<WorkOutput>,
 }
 
 /// 为同一 WorkUnit 创建下一次 Attempt（重试/回答/恢复）。
@@ -546,6 +550,8 @@ pub struct AttemptQueued {
     pub input_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_context: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

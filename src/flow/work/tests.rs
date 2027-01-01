@@ -226,6 +226,7 @@ fn needs_input_waits_then_answer_resumes_in_a_new_attempt() {
             input_blob: None,
             input_preview: None,
             worker_context: Some(json!({"session": "s-1"})),
+            not_before_ms: None,
         }),
     );
     view.apply(&queued).expect("queue attempt");
@@ -342,6 +343,7 @@ fn failed_attempt_waits_for_recovery_then_retries_with_next_ordinal() {
             input_blob: None,
             input_preview: None,
             worker_context: None,
+            not_before_ms: None,
         }),
     );
     assert!(view.apply(&wrong_ordinal).is_err());
@@ -359,6 +361,7 @@ fn failed_attempt_waits_for_recovery_then_retries_with_next_ordinal() {
             input_blob: None,
             input_preview: None,
             worker_context: None,
+            not_before_ms: None,
         }),
     );
     view.apply(&retry).expect("retry queued");
@@ -395,6 +398,7 @@ fn lease_loss_cancellation_and_workunit_close_are_terminal() {
             work_unit_id: "wu-1".into(),
             state: WorkUnitState::Cancelled,
             error: None,
+            output: None,
         }),
     );
     view.apply(&cancel).expect("cancel unit");
@@ -414,6 +418,7 @@ fn lease_loss_cancellation_and_workunit_close_are_terminal() {
             input_blob: None,
             input_preview: None,
             worker_context: None,
+            not_before_ms: None,
         }),
     );
     assert!(view.apply(&reopen).is_err());
@@ -512,6 +517,7 @@ fn standalone_request_group_and_workunit_failure_are_projected() {
                 class: "operator_fail".into(),
                 detail: "operator chose fail".into(),
             }),
+            output: None,
         }),
     );
     view.apply(&failed).expect("fail unit");
@@ -646,4 +652,155 @@ fn large_work_output_spills_to_blob_and_survives_snapshot() {
     // WorkView live blob 必须计入 GC，不能被当成无引用删除。
     let _ = store.gc_run_blobs("run-1").expect("gc");
     assert!(store.read_blob_value("run-1", &blob).is_ok());
+}
+
+#[test]
+fn workunit_changed_completed_requires_explicit_output_and_accepts_null() {
+    let mut view = apply_all(&[
+        opened(1),
+        leased(2, "att-1", 1),
+        Event::new(
+            3,
+            "2027-01-01T00:00:00Z".into(),
+            "run-1".into(),
+            EventKind::AttemptLeaseLost(AttemptLeaseLost {
+                work_unit_id: "wu-1".into(),
+                attempt_id: "att-1".into(),
+                error: None,
+            }),
+        ),
+    ]);
+    let missing = Event::new(
+        4,
+        "2027-01-01T00:00:00Z".into(),
+        "run-1".into(),
+        EventKind::WorkUnitChanged(WorkUnitChanged {
+            work_unit_id: "wu-1".into(),
+            state: WorkUnitState::Completed,
+            error: None,
+            output: None,
+        }),
+    );
+    assert!(view.apply(&missing).is_err());
+    let completed = Event::new(
+        4,
+        "2027-01-01T00:00:00Z".into(),
+        "run-1".into(),
+        EventKind::WorkUnitChanged(WorkUnitChanged {
+            work_unit_id: "wu-1".into(),
+            state: WorkUnitState::Completed,
+            error: None,
+            output: Some(WorkOutput {
+                value: serde_json::Value::Null,
+                blob: None,
+                preview: None,
+            }),
+        }),
+    );
+    view.apply(&completed).expect("explicit null output");
+    assert_eq!(view.work_units["wu-1"].state, WorkUnitState::Completed);
+    assert_eq!(
+        view.work_units["wu-1"]
+            .output
+            .as_ref()
+            .expect("output")
+            .value,
+        serde_json::Value::Null
+    );
+    assert!(view.work_units["wu-1"].last_error.is_none());
+}
+
+#[test]
+fn attempt_queued_keeps_its_retry_backoff_instant() {
+    let finished = Event::new(
+        3,
+        "2027-01-01T00:00:00Z".into(),
+        "run-1".into(),
+        EventKind::AttemptFinished(AttemptFinished {
+            work_unit_id: "wu-1".into(),
+            attempt_id: "att-1".into(),
+            fence: 1,
+            status: AttemptOutcome::Failed,
+            output: None,
+            output_blob: None,
+            output_preview: None,
+            error: None,
+            request_group: None,
+            worker_context: None,
+        }),
+    );
+    let queued = Event::new(
+        4,
+        "2027-01-01T00:00:00Z".into(),
+        "run-1".into(),
+        EventKind::AttemptQueued(AttemptQueued {
+            work_unit_id: "wu-1".into(),
+            attempt_id: "att-2".into(),
+            ordinal: 2,
+            cause: AttemptCause::Retry,
+            input: None,
+            input_blob: None,
+            input_preview: None,
+            worker_context: None,
+            not_before_ms: Some(5_000),
+        }),
+    );
+    let view = apply_all(&[opened(1), leased(2, "att-1", 1), finished, queued]);
+    assert_eq!(view.attempts["att-2"].not_before_ms, Some(5_000));
+}
+
+#[test]
+fn completed_workunit_output_spills_to_blob() {
+    let dir = TempDir::new();
+    let store = run_store(&dir, 32);
+    let mut log = RunLog::create(&store, "run-1", queued(), 1).expect("create");
+    log.append(EventKind::RunStarted, 1).expect("started");
+    log.append(opened(0).kind, 1).expect("opened");
+    log.append(leased(0, "att-1", 1).kind, 1).expect("leased");
+    log.append(
+        EventKind::AttemptLeaseLost(AttemptLeaseLost {
+            work_unit_id: "wu-1".into(),
+            attempt_id: "att-1".into(),
+            error: None,
+        }),
+        1,
+    )
+    .expect("lost");
+    let big = json!({"pad": "x".repeat(256)});
+    log.append(
+        EventKind::WorkUnitChanged(WorkUnitChanged {
+            work_unit_id: "wu-1".into(),
+            state: WorkUnitState::Completed,
+            error: None,
+            output: Some(WorkOutput {
+                value: big.clone(),
+                blob: None,
+                preview: None,
+            }),
+        }),
+        1,
+    )
+    .expect("completed");
+    let output = log.work().work_units["wu-1"]
+        .output
+        .clone()
+        .expect("output");
+    let blob = output.blob.clone().expect("output blob");
+    assert!(output.value.is_null());
+    assert_eq!(store.read_blob_value("run-1", &blob).expect("blob"), big);
+    let _ = store.gc_run_blobs("run-1").expect("gc");
+    assert!(
+        store.read_blob_value("run-1", &blob).is_ok(),
+        "WorkUnit 输出 blob 必须计入 GC"
+    );
+    log.snapshot(1).expect("snapshot");
+    assert_eq!(
+        crate::flow::runlog::replay_work(&store, "run-1")
+            .expect("replay")
+            .work_units["wu-1"]
+            .output
+            .as_ref()
+            .and_then(|output| output.blob.clone()),
+        Some(blob)
+    );
 }

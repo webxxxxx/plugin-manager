@@ -171,8 +171,25 @@ fn run(mut spec: RunSpec) {
         }
     };
     while let Some(current) = view {
-        if current.status.is_terminal() || current.status == RunStatus::Parked {
+        if current.status.is_terminal() {
             break;
+        }
+        if current.status == RunStatus::Parked {
+            if !spec.cancel.is_cancelled() {
+                break;
+            }
+            view = match engine::cancel(
+                &mut log,
+                Some("run 已取消".to_string()),
+                SystemClock.now_ms(),
+            ) {
+                Ok(view) => Some(view),
+                Err(error) => {
+                    fail(&mut log, error, SystemClock.now_ms());
+                    None
+                }
+            };
+            continue;
         }
         let next = match wait(&spec.commands, current.deadline_ms) {
             Wait::Closed | Wait::Command(Command::Shutdown) => None,
@@ -267,6 +284,13 @@ fn run(mut spec: RunSpec) {
             },
         };
     }
+    if log.view().status == RunStatus::Parked && spec.cancel.is_cancelled() {
+        let _ = engine::cancel(
+            &mut log,
+            Some("run 已取消".to_string()),
+            SystemClock.now_ms(),
+        );
+    }
     if log.view().status.is_terminal() {
         let _ = log.snapshot(SystemClock.now_ms());
         let _ = log.commit();
@@ -319,7 +343,7 @@ fn run_progress_payload(run_id: &str, flow: &str, view: &RunView) -> Value {
 }
 
 /// 把 flow run 的终态/中断暂停转成宿主事件；事件只是失效提示，不携带 input/输出。
-fn publish_run_changed(
+pub(super) fn publish_run_changed(
     events: &Option<Arc<HostEventBus>>,
     run_id: &str,
     flow: &str,

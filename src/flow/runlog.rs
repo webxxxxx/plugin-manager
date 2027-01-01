@@ -21,6 +21,7 @@ use super::run::{apply, NodeView, ProjectionError, RunView, VIEW_INLINE_BUDGET_B
 use super::work::{is_work_event, WorkView};
 
 mod batch;
+mod changed;
 mod started;
 /// journal 写入与投影错误的合并类型。
 pub enum LogError {
@@ -475,6 +476,9 @@ fn project(
         }
         EventKind::AttemptFinished(finished) => {
             project_attempt_finished(finished, store, run, inline_limit, envelope)
+        }
+        EventKind::WorkUnitChanged(changed) => {
+            changed::project(changed, store, run, inline_limit, usize::MAX, envelope)
         }
         other => Ok(other),
     }

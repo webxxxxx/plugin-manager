@@ -720,20 +720,30 @@ pub fn cancel(
         };
         cursor = child_log.view().child_run.clone();
         if !child_log.view().is_terminal() {
-            child_log.append(
-                EventKind::RunCancelled(RunCancelled {
-                    reason: reason.clone(),
-                }),
-                epoch_ms,
-            )?;
-            child_log.commit()?;
+            mark_cancelled(&mut child_log, reason.clone(), epoch_ms)?;
             retention::prune_terminal(&mut child_log, epoch_ms)?;
         }
     }
-    log.append(EventKind::RunCancelled(RunCancelled { reason }), epoch_ms)?;
-    log.commit()?;
+    mark_cancelled(log, reason, epoch_ms)?;
     retention::prune_terminal(log, epoch_ms)?;
     Ok(log.view().clone())
+}
+
+/// 把一条 run 落为 cancelled：先收口 WorkView 里的等待/排队/活跃 Attempt，
+/// 再写 `run.cancelled`。旧 run 的 WorkView 为空，事件序列与旧实现一致。
+fn mark_cancelled(
+    log: &mut RunLog,
+    reason: Option<String>,
+    epoch_ms: u64,
+) -> Result<(), EngineError> {
+    let label = reason
+        .clone()
+        .unwrap_or_else(|| "run cancelled".to_string());
+    let mut events = crate::flow::work::cancel_events(log.work(), &label);
+    events.push(EventKind::RunCancelled(RunCancelled { reason }));
+    log.append_many(events, epoch_ms)?;
+    log.commit()?;
+    Ok(())
 }
 
 fn stale_wait(wait_id: &str, detail: &str) -> EngineError {
