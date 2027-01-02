@@ -51,9 +51,10 @@ v1 已有同一组语义（`Retry` 安全门、step cache、`stream` collect/fol
 - 解析结果写一条 `run.bound`（barrier），然后才是 `run.started`。
 - 恢复只读 `run.bound`，不重新访问注册表；`run.queued` 里的原始 bindings 只作
   审计与首次解析输入。
-- 派发前还会核对 live provider 的声明与 `run.bound` 一致（`version` /
-  `effect` / `idempotent` / `stream`）；不一致就 fail closed
-  （`provider_changed`），不按新实现继续，也不把它当成一次可重试失败。
+- 派发前还会核对 live provider 的声明与 `run.bound` 一致（`effect` /
+  `idempotent` / `stream`）；不一致就 fail closed（`provider_changed`），
+  不按新实现继续，也不把它当成一次可重试失败。（#1195 / ADR-0085 移除了
+  精确 `version` 比较，避免插件补丁升级让已绑定 run 失败。）
 - P1-A 写下的 journal 没有 `run.bound`。这类 paused run 续跑时显式拒绝
   （`binding_missing`），不迁移、不猜默认值。
 

@@ -78,7 +78,7 @@ Accepted（2027-01-01）。本文是 plugins 仓 [ADR-0186](https://github.com/w
 2. `flow.worker.claim { session_id, request_id, max }` → `{ grants: [{ attempt_id, work_unit_id, lease_id, fence, lease_expires_at_ms, provider, uses, input, worker_context }] }`。非阻塞；无工作时返回空与可选 `retry_after_ms`。claim 在回复前 commit；同一 `request_id` 重试返回同一有效 grant。一个 Attempt 同时只能有一个有效 lease，每次新 grant 增加持久单调的 `fence`。
 3. `flow.worker.heartbeat { session_id, leases: [...] }` → 每个 lease 的 `cancel_requested` 等控制标记。心跳只在内存延长租约，不写 journal；租约过期/会话失效后心跳和 finish 都被拒绝。
 4. `flow.worker.finish { session_id, attempt_id, lease_id, fence, status, output?, error?, request_group?, worker_context? }`。只有匹配 session、lease、fence 的 finish 生效；`status` 为 `completed` / `needs_input` / `failed` / `cancelled`。`request_group` 只能与 `needs_input` 一起出现，且一次 finish 最多携带一个 RequestGroup。finish 在回复前 commit；相同 fence/payload 的重复 finish 幂等返回，不同 payload、过期 lease 或旧 fence 不改变任何状态。
-5. WorkUnit 创建时固定 provider 及版本；worker 只能领取与当前注册 provider 版本/契约匹配的 Attempt。升级 worker 不得让旧 WorkUnit 静默使用新契约；无法匹配时保留排队/进入恢复，而不是切换 provider。
+5. WorkUnit 创建时固定 provider 及版本；worker 只能领取 provider id 匹配的 Attempt。升级 worker 不会让旧 WorkUnit 因精确版本变化被跳过/失效（ADR-0085）；如调用契约的能力/effect/idempotent/stream 真正不兼容，仍按 `provider_changed` 拒绝。
 6. lease 过期、worker 断连或 daemon 重启时，协调器记录 `attempt.lease_lost`（一次），终止该 Attempt；恢复由重试/恢复策略决定。重启后的旧 `session_id` 一律无效；旧 job 的 `interrupted` 行为不变。
 
 ### 6. Request、回答与全局查询

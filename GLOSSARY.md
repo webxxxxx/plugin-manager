@@ -572,7 +572,7 @@ _Avoid_: 第二份工作数据库、把 WorkView 当控制帧载荷
 _Avoid_: worker 释放、后台任务、进程释放/唤起钩子
 
 **Worker 控制面（`flow.worker.*`）**:
-Worker 经 `svcd.call` 的保留服务 `flow` 调用 `worker.register/claim/heartbeat/finish`（完整方法名 `flow.worker.*`）；它不注册为服务表、管理工具或 flow target 目录，按插件 principal 授权且 provider 必须等于插件 id。session 是启动代次内的临时会话，daemon 重启全部失效；`claim` 按 provider 槽（`flow_worker_slots`，默认 4）和 `WorkUnit.binding.version` 与当前 provider 契约版本的匹配授予 lease/fence（不匹配保留排队，不切换 provider）；`heartbeat` 本身只延长内存租约并返回 `cancel_requested`，不写 journal，但调用前会先结算已过期租约/超时（结算才写 `attempt.lease_lost` / `attempt.finished` 与重试/恢复事件）；`finish` 只有 session/lease/fence 匹配才在回复前原子写 `attempt.finished`（`needs_input` 可带 question/approval/gate RequestGroup），相同 fence/payload 重复 finish 幂等。Worker 只上报结果，不拥有 WorkUnit 状态。
+Worker 经 `svcd.call` 的保留服务 `flow` 调用 `worker.register/claim/heartbeat/finish`（完整方法名 `flow.worker.*`）；它不注册为服务表、管理工具或 flow target 目录，按插件 principal 授权且 provider 必须等于插件 id。session 是启动代次内的临时会话，daemon 重启全部失效；`claim` 按 provider 槽（`flow_worker_slots`，默认 4）授予 lease/fence，不再比较 provider 精确版本（ADR-0085）；`heartbeat` 本身只延长内存租约并返回 `cancel_requested`，不写 journal，但调用前会先结算已过期租约/超时（结算才写 `attempt.lease_lost` / `attempt.finished` 与重试/恢复事件）；`finish` 只有 session/lease/fence 匹配才在回复前原子写 `attempt.finished`（`needs_input` 可带 question/approval/gate RequestGroup），相同 fence/payload 重复 finish 幂等。Worker 只上报结果，不拥有 WorkUnit 状态。
 _Avoid_: 把 Worker 控制面注册成 `svcd.*` 工具、把进程释放/唤起 seam 当作 Worker 协议
 
 **Request API（`flow.requests.*`）**:
@@ -592,7 +592,7 @@ _Avoid_: flow 内联提示词、prompt 管理服务
 _Avoid_: target、服务 id（v1 的 `<service>.<capability>` 是另一套）
 
 **`uses`（能力引用）**:
-`task.uses` 的字符串 `<capability>@<major>`，例如 `file.read@0`。内置能力在契约里是裸能力名（`read`）；编辑器按 `<service>.<capability>` 生成（`file.read`），运行时两种写法都接受，宿主按 provider id 把 `<service>.` 前缀归一掉（`file.read` → `read`），前缀与 provider 不符时原样保留、由契约检查报错。版本段是主版本，必须与 provider 契约版本匹配。
+`task.uses` 的字符串 `<capability>@<major>`，例如 `file.read@0`。内置能力在契约里是裸能力名（`read`）；编辑器按 `<service>.<capability>` 生成（`file.read`），运行时两种写法都接受，宿主按 provider id 把 `<service>.` 前缀归一掉（`file.read` → `read`），前缀与 provider 不符时原样保留、由契约检查报错。版本段是主版本，在 run 起点/绑定解析时必须与 provider 契约版本的主版本匹配；已绑定 run 不会因 provider 后续版本变化重新按精确版本拒绝（ADR-0085）。
 _Avoid_: 把 `<service>.<capability>` 当成唯一写法、把裸能力名当成另一个字段
 
 **能力路由（Capability router）**:

@@ -8,16 +8,6 @@ use crate::platform::log::{record, Level};
 use super::{FlowRuntime, Principal};
 
 impl FlowRuntime {
-    /// daemon 桥接层调用前刷新 provider 当前契约版本；claim 只领取版本匹配的
-    /// WorkUnit，不匹配时保留排队而不是切换 provider。
-    pub(in crate::daemon) fn observe_provider_version(
-        &mut self,
-        provider: &str,
-        version: Option<String>,
-    ) {
-        self.workers.observe_provider_version(provider, version);
-    }
-
     /// `svcd.call` 的 `flow` 服务里的 `worker.*` 控制面。
     pub(in crate::daemon) fn worker_command(
         &mut self,

@@ -734,7 +734,7 @@ fn a_bridge_worker_claims_answers_and_finishes_an_activity_run() {
     assert_eq!(finished["result"]["accepted"], true, "{finished}");
     wait_run_status(&mut daemon, &run, crate::flow::run::RunStatus::Succeeded);
 
-    // provider 契约版本升级后，旧 binding.version 的排队 Attempt 不能被领取。
+    // provider 版本升级后，旧 binding.version 的排队 Attempt 仍可领取。
     let stale_run = start_activity_run(&mut daemon, "bridge-stale-version");
     wait_run_status(&mut daemon, &stale_run, crate::flow::run::RunStatus::Parked);
     let mut upgraded = provider.clone();
@@ -751,27 +751,10 @@ fn a_bridge_worker_claims_answers_and_finishes_an_activity_run() {
         "worker.claim",
         json!({"session_id": session, "request_id": "claim-stale"}),
     );
-    assert!(stale["result"]["grants"]
-        .as_array()
-        .expect("grants")
-        .is_empty());
-    daemon
-        .host
-        .registry
-        .replace(provider)
-        .expect("restore provider");
-    let claimed = flow_bridge(
-        &mut daemon,
-        "worker-a",
-        "worker.claim",
-        json!({"session_id": session, "request_id": "claim-restored"}),
-    );
     assert_eq!(
-        claimed["result"]["grants"]
-            .as_array()
-            .expect("grants")
-            .len(),
-        1
+        stale["result"]["grants"].as_array().expect("grants").len(),
+        1,
+        "provider 版本变化后旧排队 Attempt 应可领取"
     );
 }
 
