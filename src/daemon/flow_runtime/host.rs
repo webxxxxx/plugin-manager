@@ -323,8 +323,7 @@ pub(super) fn call(
     let changed = match target.contract.capability(&CapabilityName::new(name)) {
         None => true,
         Some(declared) => {
-            target.contract.version != binding.version
-                || has_effect(declared.effect) != binding.effect
+            has_effect(declared.effect) != binding.effect
                 || declared.idempotent != binding.idempotent
                 || declared.stream != binding.stream
         }
@@ -333,8 +332,8 @@ pub(super) fn call(
         let _ = reply.send(CallMessage::Done(Err(CallError::never(
             "provider_changed",
             format!(
-                "provider {} 在 run 绑定后变了（需求 {uses} / 绑定版本 {}）",
-                binding.provider, binding.version
+                "provider {} 的调用契约在 run 绑定后变了（需求 {uses} / effect {:?} / idempotent {} / stream {}）",
+                binding.provider, binding.effect, binding.idempotent, binding.stream
             ),
         ))));
         return;

@@ -148,7 +148,6 @@ impl CapabilityRouter for ProviderSet {
             ));
         };
         if decl.requirement != uses
-            || decl.version != binding.version
             || decl.effect != binding.effect
             || decl.idempotent != binding.idempotent
             || decl.stream != binding.stream
@@ -156,8 +155,8 @@ impl CapabilityRouter for ProviderSet {
             return Err(CallError::never(
                 "provider_changed",
                 format!(
-                    "provider {} 在 run 绑定后变了（需求 {uses} / 绑定 {} / effect {:?} / idempotent {} / stream {}）",
-                    binding.provider, binding.version, binding.effect, binding.idempotent, binding.stream
+                    "provider {} 在 run 绑定后调用契约变了（需求 {uses} / effect {:?} / idempotent {} / stream {}）",
+                    binding.provider, binding.effect, binding.idempotent, binding.stream
                 ),
             ));
         }

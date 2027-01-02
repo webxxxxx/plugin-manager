@@ -216,12 +216,6 @@ impl Daemon {
     ) {
         let id = json!(request);
         let principal = Principal::Plugin(plugin.to_string());
-        let version = self
-            .host
-            .registry
-            .get(plugin)
-            .map(|service| service.contract.version.clone());
-        self.flow.observe_provider_version(plugin, version);
         let frame = match self.flow.flow_service_command(
             &principal,
             capability,

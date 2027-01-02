@@ -985,7 +985,7 @@ fn a_run_that_takes_time_records_a_non_zero_duration() {
 }
 
 #[test]
-fn a_provider_changed_after_binding_is_rejected() {
+fn a_provider_version_change_after_binding_is_accepted() {
     let (doc, plan) = doc(
         json!([{"id": "t", "kind": "task", "uses": "echo@1"}]),
         json!([]),
@@ -997,6 +997,29 @@ fn a_provider_changed_after_binding_is_rejected() {
     let mut log = RunLog::open(&store, "r-1").expect("open");
     let mut changed = echo();
     changed.version = "2.0.0".into();
+    let provider = ScriptedProvider::replying(changed, json!({"ok": true}));
+    let calls = provider.calls();
+    let mut set = ProviderSet::new();
+    set.insert(provider);
+    let mut clock = FakeClock::new(AT);
+    let view = drive(&mut log, &doc, &plan, &mut set, &mut clock).expect("resume");
+    assert_eq!(view.status, RunStatus::Succeeded);
+    assert_eq!(calls.borrow().len(), 1);
+}
+
+#[test]
+fn a_provider_contract_change_after_binding_is_rejected() {
+    let (doc, plan) = doc(
+        json!([{"id": "t", "kind": "task", "uses": "echo@1"}]),
+        json!([]),
+    );
+    let dir = TempDir::new();
+    let store = JournalStore::new(&dir.0, config());
+    bound_and_in_flight(&store, "test:echo", Effect::Read, true);
+
+    let mut log = RunLog::open(&store, "r-1").expect("open");
+    let mut changed = echo();
+    changed.idempotent = false;
     let provider = ScriptedProvider::replying(changed, json!({"ok": true}));
     let calls = provider.calls();
     let mut set = ProviderSet::new();
